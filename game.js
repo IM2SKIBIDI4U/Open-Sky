@@ -5,6 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyCameraMode, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=209';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
+import { createWarfare } from './warfare.js?v=1';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -3071,9 +3072,12 @@ function applyGraphicsQuality(value=graphicsQuality) {
   resize();
 }
 function updateShadowAnchor() {
-  if(!sun.castShadow||!player)return;
-  sun.position.set(player.position.x-28,player.position.y+42,player.position.z+20);
-  sun.target.position.copy(player.position);
+  // In the cockpit the shadow box follows the aircraft, not the parked car, so
+  // the wings and gear get a real shadow on the runway and the islands.
+  const focus = flightModeActive && cityPlaneRig ? cityPlaneRig.position : player?.position;
+  if(!sun.castShadow||!focus)return;
+  sun.position.set(focus.x-28,focus.y+42,focus.z+20);
+  sun.target.position.copy(focus);
   sun.target.updateMatrixWorld();
 }
 function startGame() {
@@ -11496,6 +11500,7 @@ function resetAircraftToRunway(spawnOverride = null) {
   cityHeading = spawn.heading;
   citySpeedMps = 0;
   actualSpeed = 0;
+  warfare?.resetPlayer();
 }
 // --- crash ragdoll -----------------------------------------------------------
 // A crash no longer snaps the aircraft back to the runway. The wreck stays where
@@ -12281,6 +12286,35 @@ function updateAircraftWalkPrompt(dt) {
   }
 }
 
+// --- aerial warfare ----------------------------------------------------------
+// The war lives in warfare.js so the flight model stays readable. The module
+// reads the live aircraft state and calls back for damage, hints and sound.
+let warfare = null;
+function ensureWarfare() {
+  if (warfare) return warfare;
+  if (!cityPlaneRig) return null;
+  warfare = createWarfare({
+    scene,
+    camera,
+    getPlayer: () => ({ rig: cityPlaneRig, heading: planeHeading, grounded: planeGrounded, speed: planeSpeedMps, alive: !flightWrecked }),
+    getSites: () => cityLandingSites,
+    waterHeightAt: cityWaterHeightAt,
+    isActive: () => flightModeActive && !!cityPlaneRig,
+    isPaused: () => paused || flightChartOpen,
+    onPlayerDown: (reason) => crashCityAircraft(reason),
+    onPlayerHit: () => { cameraShake = Math.max(cameraShake, 0.35); },
+    onHint: (text, ms) => showCityHint(text, ms),
+    onComplete: () => {
+      credits += 2500;
+      save('tr-credits', credits);
+      refreshWallet();
+      showCityHint('PATROL COMPLETE \u00B7 FLEET SUNK \u00B7 \u25C6 2,500 BONUS', 7000);
+    },
+    playTone
+  });
+  window.__war = warfare;
+  return warfare;
+}
 function enterFlightSim() {
   if (!cityWorldReady || !cityPlaneRig || !cityAirport) return false;
   ensureFlightHud();
@@ -12312,6 +12346,7 @@ function enterFlightSim() {
   pilotContractCooldown = 0;
   pilotBoost = 100;
   updateFlightHud();
+  ensureWarfare()?.setActive(true);
   updateHealthHudVisibility();
   const job = pilotContract
     ? 'CONTRACT · ' + pilotLoadText(pilotContract) + ' → ' + pilotContract.destination + ' · ' + pilotDistanceLabel(pilotContractDistance(pilotContract)) + ' · LAND TO GET PAID'
@@ -12322,6 +12357,7 @@ function enterFlightSim() {
 }
 function leaveFlightSim() {
   flightModeActive = false;
+  warfare?.setActive(false);
   applyCityMinimapSize();
   passengerPeerId = null;
   if (tutorialActive || tutorialRequested) endTutorial(null);
@@ -13599,6 +13635,7 @@ function updateCityAircraft(dt, stats) {
   const airspeedFactor = THREE.MathUtils.clamp((flightIas() - 42) / 48, 0, 1);
   $('speed-lines').style.opacity = String(airspeedFactor * 0.22 + (pilotBoostActive ? 0.26 : 0));
   updateFlightHud();
+  if (warfare) warfare.update(dt);
   updateTutorial();
   updateAudio();
   updateMultiplayer(dt);

@@ -440,3 +440,40 @@ body.paused #mission-toast{display:none!important}
 body.flight-mode .mp-hud{bottom:196px}
 @media(min-width:721px){body.flight-mode #city-vehicle-hint{bottom:172px!important}}
 @media(max-width:721px){body.flight-mode #city-vehicle-hint{bottom:330px!important}}
+
+/* --- aerial warfare --------------------------------------------------------
+   Combat strip, target box, damage flash and the start banner. The vignette
+   sits under the HUD and above the 3D view, so the picture gets a filmic edge
+   without touching the renderer. */
+body.flight-mode::after{content:'';position:fixed;inset:0;z-index:45;pointer-events:none;background:radial-gradient(ellipse at 50% 44%,transparent 54%,rgba(2,8,14,.32) 100%)}
+#war-hud{position:fixed;inset:0;z-index:47;pointer-events:none;font-family:'Barlow Condensed','Arial Narrow',Arial,sans-serif;display:none}
+body.flight-mode #war-hud{display:block}
+#war-hud.hidden{display:none!important}
+body.paused #war-hud{display:none!important}
+#war-hud .war-strip{position:absolute;left:20px;top:92px;width:236px;padding:9px 11px;border:1px solid rgba(150,220,255,.28);border-radius:10px;background:linear-gradient(180deg,rgba(9,27,40,.9),rgba(6,14,22,.76));box-shadow:0 8px 24px #0006;backdrop-filter:blur(9px)}
+#war-hud .war-hull{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:7px;font-size:9px;letter-spacing:1.6px;color:#9fc4d4}
+#war-hud .war-hull b{font-size:12px;color:#eaf9ff}
+#war-hud .war-bar{height:6px;border-radius:3px;background:#ffffff1f;overflow:hidden}
+#war-hud .war-bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#39e07f,#b6ff4f);box-shadow:0 0 10px #63f78e;transition:width .15s}
+#war-hud .war-stats{display:flex;justify-content:space-between;margin-top:7px;font-size:9px;letter-spacing:1.4px;color:#8fb8c9}
+#war-hud .war-stats b{color:#f4fcff;font-size:12px;margin-left:3px}
+#war-hud .war-objective{margin-top:6px;padding-top:6px;border-top:1px solid #9bd9ff26;font-size:8px;letter-spacing:1.2px;color:#7fa6b8}
+#war-hud .war-objective b{color:#ffd166}
+#war-hud .war-lock{position:absolute;width:74px;height:74px;margin:-37px 0 0 -37px;border:1px solid #ff6a5a;box-shadow:0 0 16px #ff5a4a55;transform:rotate(45deg)}
+#war-hud .war-lock.hidden{display:none}
+#war-hud .war-lock i{position:absolute;inset:8px;border:1px solid #ff8a6b88}
+#war-hud .war-lock span{position:absolute;left:50%;top:100%;transform:translate(-50%,6px) rotate(-45deg);padding:2px 6px;border-radius:4px;background:#1a0c0acc;color:#ffb6a4;font-size:9px;letter-spacing:1.2px;white-space:nowrap}
+#war-hud .war-lock.ship{border-color:#ffd166;box-shadow:0 0 16px #ffb84d55}
+#war-hud .war-lock.ship i{border-color:#ffd16688}
+#war-hud .war-alert{position:absolute;left:50%;top:38%;transform:translateX(-50%);padding:7px 14px;border:1px solid #ff6a5a;border-radius:6px;background:#2a0b08dd;color:#ffb6a4;font-size:12px;letter-spacing:2.4px;opacity:0;transition:opacity .12s}
+#war-hud .war-alert.show{opacity:1;animation:war-alert .5s steps(2,end) infinite}
+@keyframes war-alert{50%{opacity:.35}}
+#war-hud .war-flash{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at 50% 50%,transparent 40%,rgba(255,60,40,.55) 100%);transition:opacity .1s}
+#war-hud .war-banner{position:absolute;left:50%;top:24%;transform:translateX(-50%);text-align:center;color:#eaf9ff;font-size:26px;letter-spacing:4px;text-shadow:0 2px 16px #000c;opacity:0;transition:opacity .4s}
+#war-hud .war-banner small{display:block;margin-top:6px;font-size:10px;letter-spacing:2px;color:#9fe7ff}
+#war-hud .war-banner.show{opacity:1}
+#war-hud .war-touch{display:none}
+@media(pointer:coarse){body.flight-mode #war-hud .war-touch{display:flex;gap:8px;position:absolute;right:10px;bottom:210px;pointer-events:auto}
+#war-hud .war-touch button{width:58px;height:44px;border:1px solid #9bd9ff66;border-radius:10px;background:#07141de6;color:#dff6ff;font:800 10px 'DM Sans',sans-serif;letter-spacing:.08em}
+#war-hud .war-touch button:active{background:#75e4ef33}}
+@media(max-width:721px){#war-hud .war-strip{left:8px;top:140px;width:196px;padding:7px 9px}#war-hud .war-banner{display:none}#war-hud .war-lock{width:56px;height:56px;margin:-28px 0 0 -28px}}

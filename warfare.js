@@ -1,0 +1,1296 @@
+// Aerial warfare over the archipelago: enemy fighters, warships at sea, guns,
+// missiles, smoke and fire. The flight model stays in game.js; this module only
+// adds combat around it. Every mesh is built from code so it loads fast, and the
+// models use metal and glass materials to sit in the same light as the aircraft.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const TAU = Math.PI * 2;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+// Nose along +X: yaw = heading - 90 degrees, as the game measures heading from +Z.
+const yawForHeading = (h) => h - Math.PI / 2;
+
+function makeTexture(draw, size = 128) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  draw(canvas.getContext('2d'), size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+const FIRE_TEXTURE = makeTexture((ctx, size) => {
+  const half = size / 2;
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+  g.addColorStop(0, 'rgba(255,255,240,1)');
+  g.addColorStop(0.25, 'rgba(255,214,120,0.95)');
+  g.addColorStop(0.6, 'rgba(255,120,40,0.5)');
+  g.addColorStop(1, 'rgba(120,30,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+});
+const SMOKE_TEXTURE = makeTexture((ctx, size) => {
+  const half = size / 2;
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+  g.addColorStop(0, 'rgba(255,255,255,0.85)');
+  g.addColorStop(0.5, 'rgba(220,220,220,0.4)');
+  g.addColorStop(1, 'rgba(180,180,180,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+});
+const SPLASH_TEXTURE = makeTexture((ctx, size) => {
+  const half = size / 2;
+  const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+  g.addColorStop(0, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.4, 'rgba(235,255,255,0.5)');
+  g.addColorStop(1, 'rgba(210,245,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+});
+const WAKE_TEXTURE = makeTexture((ctx, size) => {
+  // A long V of foam, drawn once and stretched behind each ship.
+  ctx.clearRect(0, 0, size, size);
+  const g = ctx.createLinearGradient(0, 0, 0, size);
+  g.addColorStop(0, 'rgba(255,255,255,0.85)');
+  g.addColorStop(0.55, 'rgba(230,248,255,0.28)');
+  g.addColorStop(1, 'rgba(220,245,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.5, 0);
+  ctx.lineTo(size * 0.06, size);
+  ctx.lineTo(size * 0.94, size);
+  ctx.closePath();
+  ctx.fill();
+}, 128);
+
+export function createWarfare(options) {
+  const {
+    scene,
+    camera,
+    getPlayer,
+    getSites,
+    waterHeightAt,
+    isActive,
+    isPaused,
+    onPlayerDown,
+    onPlayerHit,
+    onHint,
+    onComplete,
+    playTone
+  } = options;
+
+  const root = new THREE.Group();
+  root.name = 'war_zone';
+  scene.add(root);
+
+  const state = {
+    hull: 100,
+    gunAmmo: 640,
+    missileAmmo: 6,
+    kills: 0,
+    shipsSunk: 0,
+    fightersDown: 0,
+    lock: null,
+    alert: 0,
+    missileCooldown: 0,
+    missileRegen: 0,
+    gunCooldown: 0,
+    gunHeld: false,
+    hitFlash: 0,
+    started: false,
+    banner: 0
+  };
+
+  const ships = [];
+  const enemies = [];
+  const missiles = [];
+  const tracers = [];
+  const particles = [];
+  const wrecks = [];
+  const temp = new THREE.Vector3();
+  const temp2 = new THREE.Vector3();
+
+  // --- shared materials -------------------------------------------------------
+  const MAT = {
+    navy: new THREE.MeshStandardMaterial({ color: 0x7d8a93, roughness: 0.62, metalness: 0.25 }),
+    navyDark: new THREE.MeshStandardMaterial({ color: 0x5d6870, roughness: 0.66, metalness: 0.22 }),
+    deck: new THREE.MeshStandardMaterial({ color: 0x3f474c, roughness: 0.9, metalness: 0.08 }),
+    deckLine: new THREE.MeshStandardMaterial({ color: 0xd9dedf, roughness: 0.8, metalness: 0.02 }),
+    hullRed: new THREE.MeshStandardMaterial({ color: 0x6d2723, roughness: 0.7, metalness: 0.15 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x0b1a24, roughness: 0.18, metalness: 0.6 }),
+    steel: new THREE.MeshStandardMaterial({ color: 0x9aa5ac, roughness: 0.45, metalness: 0.4 }),
+    jet: new THREE.MeshStandardMaterial({ color: 0x4c545a, roughness: 0.52, metalness: 0.28, side: THREE.DoubleSide }),
+    jetDark: new THREE.MeshStandardMaterial({ color: 0x333b41, roughness: 0.55, metalness: 0.3 }),
+    jetRed: new THREE.MeshStandardMaterial({ color: 0x9d2a22, roughness: 0.55, metalness: 0.2 }),
+    canopy: new THREE.MeshStandardMaterial({ color: 0x182b33, roughness: 0.12, metalness: 0.75 }),
+    flame: new THREE.MeshBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+    missile: new THREE.MeshStandardMaterial({ color: 0xd9dfdf, roughness: 0.45, metalness: 0.35 }),
+    missileTip: new THREE.MeshStandardMaterial({ color: 0xb83a2c, roughness: 0.5, metalness: 0.2 }),
+    tracer: new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }),
+    enemyTracer: new THREE.MeshBasicMaterial({ color: 0xff8a5a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+    wake: new THREE.MeshBasicMaterial({ map: WAKE_TEXTURE, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
+    foam: new THREE.MeshBasicMaterial({ color: 0xdff6ff, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending })
+  };
+
+  // --- hull plan --------------------------------------------------------------
+  function hullGeometry(length, beam, height) {
+    const halfLength = length / 2;
+    const halfBeam = beam / 2;
+    const shape = new THREE.Shape();
+    shape.moveTo(-halfLength, -halfBeam * 0.64);
+    shape.lineTo(halfLength * 0.45, -halfBeam);
+    shape.lineTo(halfLength * 0.78, -halfBeam * 0.62);
+    shape.lineTo(halfLength, 0);
+    shape.lineTo(halfLength * 0.78, halfBeam * 0.62);
+    shape.lineTo(halfLength * 0.45, halfBeam);
+    shape.lineTo(-halfLength, halfBeam * 0.64);
+    shape.closePath();
+    const geometry = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, steps: 1, curveSegments: 3 });
+    geometry.rotateX(-Math.PI / 2);
+    geometry.translate(0, -height, 0);
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+
+  // Ships and fighters are built from many small parts. Merging the opaque
+  // parts by material turns each model into a handful of draw calls, which is
+  // what keeps a four-ship fleet cheap on the medium preset.
+  function mergeStaticParts(group) {
+    group.updateMatrixWorld(true);
+    const buckets = new Map();
+    const remove = [];
+    group.traverse((object) => {
+      if (!object.isMesh || object.material.transparent) return;
+      const key = object.material.uuid;
+      if (!buckets.has(key)) buckets.set(key, { material: object.material, geometries: [] });
+      const geometry = object.geometry.clone();
+      geometry.applyMatrix4(object.matrixWorld);
+      buckets.get(key).geometries.push(geometry);
+      remove.push(object);
+    });
+    for (const object of remove) object.parent?.remove(object);
+    for (const { material, geometries } of buckets.values()) {
+      const merged = mergeGeometries(geometries, false);
+      if (merged) group.add(new THREE.Mesh(merged, material));
+      for (const geometry of geometries) geometry.dispose();
+    }
+  }
+
+  function box(w, h, d, material, x = 0, y = 0, z = 0) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+    mesh.position.set(x, y, z);
+    return mesh;
+  }
+
+  function cylinder(radius, height, material, x = 0, y = 0, z = 0, segments = 12) {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, segments), material);
+    mesh.position.set(x, y, z);
+    return mesh;
+  }
+
+  function buildDestroyer() {
+    const group = new THREE.Group();
+    const length = 112, beam = 13, freeboard = 4.6;
+    const hull = new THREE.Mesh(hullGeometry(length, beam, freeboard + 4.4), MAT.navy);
+    group.add(hull);
+    const boot = new THREE.Mesh(hullGeometry(length + 0.2, beam + 0.2, 4.4), MAT.hullRed);
+    boot.position.y = -freeboard;
+    group.add(boot);
+    // Main deck and the raised forecastle give the hull a readable sheer line.
+    const deck = box(length * 0.66, 0.28, beam * 0.82, MAT.deck, -length * 0.08, 0.16, 0);
+    group.add(deck);
+    const forecastle = box(length * 0.2, 1.2, beam * 0.7, MAT.navyDark, length * 0.33, 0.5, 0);
+    group.add(forecastle);
+    // Bridge block with a glass window band.
+    group.add(box(15, 8.5, 9.4, MAT.navy, 2, 4.5, 0));
+    group.add(box(15.3, 1.5, 9.7, MAT.glass, 2, 7.4, 0));
+    group.add(box(9, 2.6, 6.6, MAT.navyDark, 0, 9.2, 0));
+    // Funnels with black caps.
+    for (const x of [-12, -21]) {
+      group.add(cylinder(1.8, 5.4, MAT.navyDark, x, 7.2, 0));
+      group.add(cylinder(1.85, 0.7, MAT.jetDark, x, 10.1, 0));
+    }
+    // Radar mast, lattice look from three thin legs and a yardarm.
+    for (const [x, z] of [[-2, 0], [-1.2, 1], [-1.2, -1]]) {
+      const leg = cylinder(0.16, 14, MAT.steel, x, 14, z, 6);
+      leg.rotation.z = (z === 0 ? 0 : (x < -1.5 ? 0.12 : -0.12));
+      group.add(leg);
+    }
+    group.add(box(0.5, 0.4, 8, MAT.steel, -2, 19, 0));
+    group.add(box(0.7, 2.4, 0.9, MAT.navyDark, -2, 20.6, 0));
+    // Two 5-inch turrets and one aft mount.
+    const turret = (x, facing) => {
+      const base = cylinder(2.6, 1.1, MAT.navyDark, x, 1.2, 0, 12);
+      group.add(base);
+      group.add(box(5.6, 2.2, 4.8, MAT.navy, x, 2.6, 0));
+      const barrel = cylinder(0.3, 9, MAT.steel, x + facing * 6, 3.1, 0, 8);
+      barrel.rotation.z = Math.PI / 2;
+      group.add(barrel);
+      const brake = cylinder(0.42, 0.9, MAT.jetDark, x + facing * 10, 3.1, 0, 8);
+      brake.rotation.z = Math.PI / 2;
+      group.add(brake);
+    };
+    turret(length * 0.34, 1);
+    turret(-length * 0.36, -1);
+    // Missile canisters amidships and a CIWS dome.
+    group.add(box(6.4, 2.2, 7.4, MAT.navyDark, -4, 3.0, 0));
+    for (let i = 0; i < 3; i++) group.add(box(1.2, 1.2, 6.8, MAT.jetDark, -6 + i * 2, 3.2, 0));
+    group.add(cylinder(1.5, 2.4, MAT.steel, 10, 2.0, 0, 12));
+    // Ship's boats and rail posts along the deck edge.
+    for (const side of [-1, 1]) {
+      group.add(box(6, 1.5, 2.2, MAT.navyDark, -6, 4.4, side * 4.6));
+      for (let i = -3; i <= 3; i++) group.add(cylinder(0.08, 1.4, MAT.steel, i * 12, 1.1, side * beam * 0.4, 5));
+    }
+    // Bow wake: one foam sheet that trails behind the hull.
+    const wake = new THREE.Mesh(new THREE.PlaneGeometry(14, 90), MAT.wake);
+    wake.rotation.x = -Math.PI / 2;
+    wake.position.set(-66, 0.25, 0);
+    group.add(wake);
+    const bowFoam = new THREE.Mesh(new THREE.PlaneGeometry(18, 22), MAT.foam);
+    bowFoam.rotation.x = -Math.PI / 2;
+    bowFoam.position.set(length * 0.4, 0.3, 0);
+    group.add(bowFoam);
+    group.userData.hullLength = length;
+    group.userData.beam = beam;
+    mergeStaticParts(group);
+    return group;
+  }
+
+  function buildCarrier() {
+    const group = new THREE.Group();
+    const length = 272, beam = 36, freeboard = 10;
+    group.add(new THREE.Mesh(hullGeometry(length, beam, freeboard + 6), MAT.navyDark));
+    const boot = new THREE.Mesh(hullGeometry(length + 0.3, beam + 0.3, 6), MAT.hullRed);
+    boot.position.y = -freeboard;
+    group.add(boot);
+    // Flight deck: a wide slab with an angled landing strip, 8 m over the water.
+    const deckY = 8;
+    // Hangar walls fill the space between the hull top and the flight deck.
+    group.add(box(length * 0.9, deckY, beam * 1.35, MAT.navy, -6, deckY / 2, 3));
+    group.add(box(length * 0.96, 1.4, beam * 1.7, MAT.deck, -6, deckY, 3));
+    // White deck-edge lines and the bow number.
+    for (const side of [-1, 1]) group.add(box(length * 0.9, 0.2, 0.8, MAT.deckLine, -6, deckY + 0.78, side * 29));
+    const numberTexture = makeTexture((ctx, size) => {
+      ctx.clearRect(0, 0, size, size);
+      ctx.fillStyle = '#e8eef0';
+      ctx.font = 'bold 96px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('76', size / 2, size / 2);
+    }, 128);
+    const number = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial({ map: numberTexture, transparent: true }));
+    number.rotation.x = -Math.PI / 2;
+    number.position.set(length * 0.34, deckY + 0.82, 0);
+    group.add(number);
+    const angled = box(150, 0.2, 6, MAT.deckLine, -24, deckY + 0.76, 5);
+    angled.rotation.y = -0.09;
+    group.add(angled);
+    // Dashed centreline.
+    for (let i = -7; i <= 7; i++) {
+      const dash = box(7, 0.24, 0.9, MAT.deckLine, i * 15, deckY + 0.78, -6);
+      dash.rotation.y = -0.05;
+      group.add(dash);
+    }
+    // Island on the starboard side, with the bridge glass and a mast.
+    group.add(box(34, 17, 12, MAT.navy, -18, deckY + 8.6, 26));
+    group.add(box(34.3, 2.2, 12.3, MAT.glass, -18, deckY + 14, 26));
+    group.add(box(14, 8, 9, MAT.navyDark, -24, deckY + 19.6, 26));
+    group.add(cylinder(0.3, 20, MAT.steel, -30, deckY + 26.6, 26, 6));
+    group.add(box(0.5, 0.5, 10, MAT.steel, -30, deckY + 35.6, 26));
+    for (const x of [-4, 4]) {
+      group.add(cylinder(2, 5.4, MAT.navyDark, x, deckY + 2.6, 26));
+      group.add(cylinder(2.05, 0.6, MAT.jetDark, x, deckY + 5.3, 26));
+    }
+    // Parked fighters on deck, small and dark against the markings.
+    for (const [x, z, yaw] of [[70, -10, 0.2], [42, -12, -0.1], [-6, -14, 0.15], [18, 18, 0.5]]) {
+      const jet = new THREE.Group();
+      jet.add(box(11, 1.6, 1.8, MAT.jet, 0, 0, 0));
+      const wing = box(4.4, 0.3, 8.6, MAT.jetDark, -1, 0, 0);
+      jet.add(wing);
+      jet.add(box(3.4, 0.3, 3.6, MAT.jetDark, -4.6, 0.2, 0));
+      jet.add(box(3, 1.2, 1.4, MAT.canopy, 3.2, 1.0, 0));
+      jet.position.set(x, deckY + 1.7, z);
+      jet.rotation.y = yaw;
+      group.add(jet);
+    }
+    // A deck crane gives the flight deck a sense of scale.
+    group.add(cylinder(1.6, 2.8, MAT.steel, 40, deckY + 2, 24));
+    // Wake as wide as the hull.
+    const wake = new THREE.Mesh(new THREE.PlaneGeometry(30, 170), MAT.wake);
+    wake.rotation.x = -Math.PI / 2;
+    wake.position.set(-150, 0.25, 0);
+    group.add(wake);
+    group.userData.hullLength = length;
+    group.userData.beam = beam;
+    mergeStaticParts(group);
+    return group;
+  }
+
+  // --- enemy fighter ----------------------------------------------------------
+  function buildFighter() {
+    const group = new THREE.Group();
+    // Fuselage, nose and intakes.
+    const body = cylinder(1.05, 13, MAT.jet, 0, 0, 0, 14);
+    body.rotation.z = Math.PI / 2;
+    group.add(body);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.02, 4.6, 14), MAT.jetDark);
+    nose.rotation.z = -Math.PI / 2;
+    nose.position.x = 8.6;
+    group.add(nose);
+    // Cockpit canopy sits just ahead of the wing root.
+    const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.15, 14, 10), MAT.canopy);
+    canopy.scale.set(2.5, 0.8, 0.9);
+    canopy.position.set(4.2, 1.0, 0);
+    group.add(canopy);
+    // Delta wing, swept back from the root.
+    const wingShape = new THREE.Shape();
+    wingShape.moveTo(2.6, 0);
+    wingShape.lineTo(-5.2, 0);
+    wingShape.lineTo(-3.8, 6.2);
+    wingShape.lineTo(-0.4, 6.2);
+    wingShape.closePath();
+    const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: 0.26, bevelEnabled: false });
+    wingGeo.rotateX(-Math.PI / 2);
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(wingGeo, MAT.jet);
+      wing.position.set(0, -0.2, side * 0.9);
+      if (side < 0) wing.scale.z = -1;
+      group.add(wing);
+      // Red band at each wing tip and a small missile rail.
+      group.add(box(2.2, 0.28, 1.1, MAT.jetRed, -3.2, 0, side * 6.2));
+      group.add(cylinder(0.22, 4.4, MAT.missile, 0.8, -0.55, side * 4.4, 8));
+    }
+    // Twin canted tails.
+    for (const side of [-1, 1]) {
+      const tail = box(3.6, 4.4, 0.24, MAT.jetDark, -4.6, 2.0, side * 1.6);
+      tail.rotation.z = -0.38;
+      tail.rotation.y = side * 0.32;
+      group.add(tail);
+    }
+    // Engine nozzles and afterburner cones.
+    for (const side of [-1, 1]) {
+      const nozzle = cylinder(0.78, 2.2, MAT.steel, -6.9, 0, side * 1.1, 12);
+      nozzle.rotation.z = Math.PI / 2;
+      group.add(nozzle);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.62, 3.4, 10), MAT.flame);
+      flame.rotation.z = Math.PI / 2;
+      flame.position.set(-9.4, 0, side * 1.1);
+      group.add(flame);
+      group.userData.flames = group.userData.flames || [];
+      group.userData.flames.push(flame);
+    }
+    // Red star-ish roundel on the upper wing, made from a flat disc.
+    for (const side of [-1, 1]) {
+      const roundel = cylinder(0.9, 0.08, MAT.jetRed, -1.4, 0.05, side * 3.4, 12);
+      group.add(roundel);
+    }
+    mergeStaticParts(group);
+    return group;
+  }
+
+  // --- effects ----------------------------------------------------------------
+  function addParticle(position, velocity, life, size, grow, color, opacity, texture, additive) {
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      fog: true
+    });
+    const sprite = new THREE.Sprite(material);
+    sprite.position.copy(position);
+    sprite.scale.setScalar(size);
+    root.add(sprite);
+    particles.push({ sprite, velocity: velocity.clone(), life, maxLife: life, size, grow, opacity });
+    if (particles.length > 240) removeParticle(0);
+  }
+
+  function removeParticle(index) {
+    const p = particles[index];
+    if (!p) return;
+    root.remove(p.sprite);
+    p.sprite.material.dispose();
+    particles.splice(index, 1);
+  }
+
+  function explosion(position, scale = 1, water = false) {
+    if (water) {
+      for (let i = 0; i < 10; i++) {
+        const v = new THREE.Vector3((Math.random() - 0.5) * 16, 10 + Math.random() * 20, (Math.random() - 0.5) * 16);
+        addParticle(position, v, 0.9 + Math.random() * 0.8, 6 * scale, 5, 0xdff6ff, 0.8, SPLASH_TEXTURE, true);
+      }
+      return;
+    }
+    for (let i = 0; i < 9; i++) {
+      const v = new THREE.Vector3((Math.random() - 0.5) * 26, (Math.random() - 0.2) * 22, (Math.random() - 0.5) * 26);
+      addParticle(position, v, 0.3 + Math.random() * 0.35, 10 * scale, 3.4, 0xffcf7a, 0.95, FIRE_TEXTURE, true);
+    }
+    for (let i = 0; i < 12; i++) {
+      const v = new THREE.Vector3((Math.random() - 0.5) * 10, 3 + Math.random() * 11, (Math.random() - 0.5) * 10);
+      addParticle(position, v, 1.8 + Math.random() * 2.4, 9 * scale, 4.2, 0x3b3b3c, 0.55, SMOKE_TEXTURE, false);
+    }
+    for (let i = 0; i < 7; i++) {
+      const v = new THREE.Vector3((Math.random() - 0.5) * 34, 12 + Math.random() * 18, (Math.random() - 0.5) * 34);
+      addParticle(position, v, 0.5 + Math.random() * 0.3, 3.4 * scale, 0.6, 0xfff1c4, 0.9, FIRE_TEXTURE, true);
+    }
+  }
+
+  function smokePuff(position, strength = 1) {
+    const v = new THREE.Vector3((Math.random() - 0.5) * 3, 2 + Math.random() * 3, (Math.random() - 0.5) * 3);
+    addParticle(position, v, 1.6 + Math.random() * 1.6, 2.6 * strength, 3.2, 0x2f3133, 0.5, SMOKE_TEXTURE, false);
+  }
+
+  function tracer(origin, direction, distance, enemy = false) {
+    const material = (enemy ? MAT.enemyTracer : MAT.tracer).clone();
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 7, 5), material);
+    mesh.position.copy(origin);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.clone().normalize());
+    root.add(mesh);
+    tracers.push({ mesh, direction: direction.clone().normalize(), speed: 780, travelled: 0, distance, life: 0.5 });
+  }
+
+  // --- ships ------------------------------------------------------------------
+  function findSeaSpots(anchor) {
+    const sites = getSites ? getSites() : [];
+    const found = [];
+    for (let radius = 700; radius <= 2400 && found.length < 4; radius += 130) {
+      for (let i = 0; i < 16 && found.length < 4; i++) {
+        const angle = Math.PI * 0.62 + (i / 15) * Math.PI * 0.95;
+        const x = anchor.x + Math.sin(angle) * radius;
+        const z = anchor.z + Math.cos(angle) * radius;
+        if (waterHeightAt(x, z) === null) continue;
+        if (sites.some((site) => Math.hypot(site.x - x, site.z - z) < 320)) continue;
+        if (found.some((spot) => Math.hypot(spot.x - x, spot.z - z) < 420)) continue;
+        found.push({ x, z });
+      }
+    }
+    return found;
+  }
+
+  function spawnShips() {
+    const player = getPlayer();
+    const anchor = player && player.rig ? player.rig.position : new THREE.Vector3(-20, 0, -213);
+    const spots = findSeaSpots(anchor);
+    const plan = [
+      { builder: buildCarrier, name: 'CARRIER', hp: 620, speed: 4.2, size: 1.5 },
+      { builder: buildDestroyer, name: 'DESTROYER', hp: 280, speed: 6.4, size: 1 },
+      { builder: buildDestroyer, name: 'DESTROYER', hp: 280, speed: 6.0, size: 1 },
+      { builder: buildDestroyer, name: 'DESTROYER', hp: 280, speed: 6.6, size: 1 }
+    ];
+    spots.forEach((spot, index) => {
+      const spec = plan[index];
+      const group = spec.builder();
+      const water = waterHeightAt(spot.x, spot.z);
+      const seaY = typeof water === 'number' ? water : 3.16;
+      const heading = Math.PI * 0.5 + index * 0.7;
+      group.position.set(spot.x, seaY, spot.z);
+      group.rotation.y = yawForHeading(heading);
+      group.name = 'warship_' + index;
+      root.add(group);
+      const ship = {
+        group,
+        name: spec.name,
+        hp: spec.hp,
+        maxHp: spec.hp,
+        heading,
+        speed: spec.speed,
+        seaY,
+        length: group.userData.hullLength,
+        beam: group.userData.beam,
+        sinking: false,
+        sinkTime: 0,
+        fireTimer: 0,
+        smokeTimer: 0,
+        phase: Math.random() * TAU,
+        dead: false
+      };
+      group.traverse((object) => { if (object.isMesh) object.frustumCulled = true; });
+      ships.push(ship);
+    });
+  }
+
+  function spawnEnemies() {
+    const player = getPlayer();
+    if (!player || !player.rig) return;
+    const planes = [
+      { angle: 0.4, distance: 900, altitude: 260 },
+      { angle: 2.2, distance: 1200, altitude: 340 },
+      { angle: 4.1, distance: 1500, altitude: 220 },
+      { angle: 5.4, distance: 1700, altitude: 420 }
+    ];
+    for (const spec of planes) {
+      const group = buildFighter();
+      const heading = player.heading + spec.angle;
+      const x = player.rig.position.x + Math.sin(heading) * spec.distance;
+      const z = player.rig.position.z + Math.cos(heading) * spec.distance;
+      group.position.set(x, spec.altitude, z);
+      group.rotation.y = yawForHeading(heading);
+      group.name = 'enemy_fighter';
+      root.add(group);
+      enemies.push({
+        group,
+        hp: 64,
+        maxHp: 64,
+        heading,
+        speed: 150,
+        pitch: 0,
+        roll: 0,
+        fireTimer: 1 + Math.random() * 1.5,
+        missileTimer: 9 + Math.random() * 8,
+        waypoint: new THREE.Vector3(x, spec.altitude, z),
+        alive: true,
+        falling: false,
+        fallVelocity: new THREE.Vector3(),
+        phase: Math.random() * TAU
+      });
+    }
+  }
+
+  // --- HUD --------------------------------------------------------------------
+  let hud = null;
+  let hudFields = {};
+  function ensureHud() {
+    if (hud) return;
+    hud = document.createElement('div');
+    hud.id = 'war-hud';
+    hud.innerHTML =
+      '<div class="war-strip">' +
+        '<div class="war-hull"><span>HULL</span><div class="war-bar"><i id="war-hull-fill"></i></div><b id="war-hull">100</b></div>' +
+        '<div class="war-stats">' +
+          '<span>GUN <b id="war-gun">640</b></span>' +
+          '<span>MSL <b id="war-msl">6</b></span>' +
+          '<span>KILLS <b id="war-kills">0</b></span>' +
+        '</div>' +
+        '<div class="war-objective">SINK SHIPS <b id="war-ships">0/4</b> · DOWN FIGHTERS <b id="war-fighters">0/4</b></div>' +
+      '</div>' +
+      '<div class="war-lock hidden" id="war-lock"><i></i><span id="war-lock-range"></span></div>' +
+      '<div class="war-alert" id="war-alert">MISSILE INCOMING</div>' +
+      '<div class="war-flash" id="war-flash"></div>' +
+      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>GUNS: LEFT MOUSE OR J · MISSILES: K · SINK THE FLEET · DOWN THE FIGHTERS</small></div>' +
+      '<div class="war-touch"><button type="button" id="war-touch-gun">GUN</button><button type="button" id="war-touch-msl">MSL</button></div>';
+    document.body.appendChild(hud);
+    hudFields = {
+      hull: hud.querySelector('#war-hull'),
+      hullFill: hud.querySelector('#war-hull-fill'),
+      gun: hud.querySelector('#war-gun'),
+      msl: hud.querySelector('#war-msl'),
+      kills: hud.querySelector('#war-kills'),
+      ships: hud.querySelector('#war-ships'),
+      fighters: hud.querySelector('#war-fighters'),
+      lock: hud.querySelector('#war-lock'),
+      lockRange: hud.querySelector('#war-lock-range'),
+      alert: hud.querySelector('#war-alert'),
+      flash: hud.querySelector('#war-flash'),
+      banner: hud.querySelector('#war-banner')
+    };
+    const gunButton = hud.querySelector('#war-touch-gun');
+    const mslButton = hud.querySelector('#war-touch-msl');
+    const hold = (element, value) => {
+      element.addEventListener('pointerdown', (event) => { event.preventDefault(); state.gunHeld = value; });
+      element.addEventListener('pointerup', (event) => { event.preventDefault(); if (value) state.gunHeld = false; });
+      element.addEventListener('pointercancel', () => { if (value) state.gunHeld = false; });
+      element.addEventListener('pointerleave', () => { if (value) state.gunHeld = false; });
+    };
+    if (gunButton) hold(gunButton, true);
+    if (mslButton) mslButton.addEventListener('pointerdown', (event) => { event.preventDefault(); fireMissile(); });
+  }
+
+  function setText(node, text) {
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+
+  function updateHud(dt) {
+    if (!hud) return;
+    const player = getPlayer();
+    const active = !!player && isActive();
+    hud.classList.toggle('hidden', !active);
+    if (!active) return;
+    setText(hudFields.hull, String(Math.max(0, Math.round(state.hull))));
+    hudFields.hullFill.style.width = clamp(state.hull, 0, 100) + '%';
+    setText(hudFields.gun, String(state.gunAmmo));
+    setText(hudFields.msl, String(state.missileAmmo));
+    setText(hudFields.kills, String(state.kills));
+    setText(hudFields.ships, state.shipsSunk + '/' + ships.length);
+    setText(hudFields.fighters, String(state.fightersDown));
+    // Target box over the locked contact, projected to the screen.
+    const target = state.lock;
+    if (target && !target.dead && player) {
+      const point = target.group.position.clone();
+      point.y += target.isShip ? 12 : 2;
+      const screen = point.project(camera);
+      if (screen.z < 1 && Math.abs(screen.x) < 1.15 && Math.abs(screen.y) < 1.15) {
+        hudFields.lock.classList.remove('hidden');
+        hudFields.lock.style.left = ((screen.x * 0.5 + 0.5) * innerWidth) + 'px';
+        hudFields.lock.style.top = ((-screen.y * 0.5 + 0.5) * innerHeight) + 'px';
+        const range = player.rig.position.distanceTo(target.group.position);
+        setText(hudFields.lockRange, Math.round(range) + ' M');
+        hudFields.lock.classList.toggle('ship', !!target.isShip);
+      } else {
+        hudFields.lock.classList.add('hidden');
+      }
+    } else {
+      hudFields.lock.classList.add('hidden');
+    }
+    if (state.alert > 0) {
+      state.alert = Math.max(0, state.alert - dt);
+      hudFields.alert.classList.add('show');
+    } else {
+      hudFields.alert.classList.remove('show');
+    }
+    if (state.hitFlash > 0) {
+      state.hitFlash = Math.max(0, state.hitFlash - dt);
+      hudFields.flash.style.opacity = String(state.hitFlash * 0.9);
+    } else {
+      hudFields.flash.style.opacity = '0';
+    }
+    if (state.banner > 0) {
+      state.banner -= dt;
+      hudFields.banner.classList.add('show');
+      if (state.banner <= 0) hudFields.banner.classList.remove('show');
+    }
+  }
+
+  // --- weapons ----------------------------------------------------------------
+  const WATER = 3.16;
+
+  function forwardFromHeading(h) {
+    return new THREE.Vector3(Math.sin(h), 0, Math.cos(h));
+  }
+
+  function nearestTarget(maxRange = 2600, maxAngle = 0.42) {
+    const player = getPlayer();
+    if (!player || !player.rig) return null;
+    const origin = player.rig.position;
+    const nose = forwardFromHeading(player.heading);
+    let best = null;
+    let bestScore = Infinity;
+    for (const enemy of enemies) {
+      if (!enemy.alive) continue;
+      const delta = enemy.group.position.clone().sub(origin);
+      const range = delta.length();
+      if (range > maxRange) continue;
+      const angle = Math.acos(clamp(delta.normalize().dot(nose), -1, 1));
+      if (angle > maxAngle) continue;
+      const score = range + angle * 2400;
+      if (score < bestScore) { bestScore = score; best = { ...enemy, isShip: false, range }; }
+    }
+    for (const ship of ships) {
+      if (ship.dead) continue;
+      const delta = ship.group.position.clone().sub(origin);
+      const range = delta.length();
+      if (range > maxRange) continue;
+      const angle = Math.acos(clamp(delta.normalize().dot(nose), -1, 1));
+      if (angle > maxAngle) continue;
+      const score = range + angle * 2000 + 600;
+      if (score < bestScore) { bestScore = score; best = { ...ship, isShip: true, range }; }
+    }
+    return best;
+  }
+
+  function refreshLock() {
+    if (state.lock) {
+      const stillThere = state.lock.isShip
+        ? ships.includes(state.lock) && !state.lock.dead
+        : enemies.includes(state.lock) && state.lock.alive;
+      if (stillThere) {
+        const player = getPlayer();
+        if (player && player.rig) {
+          const delta = state.lock.group.position.clone().sub(player.rig.position);
+          const range = delta.length();
+          const angle = Math.acos(clamp(delta.normalize().dot(forwardFromHeading(player.heading)), -1, 1));
+          // A lock only holds while the target stays near the nose.
+          if (range < 3000 && angle < 0.9) return;
+        }
+      }
+    }
+    const best = nearestTarget();
+    state.lock = best ? (best.isShip ? best : best) : null;
+    // nearestTarget copies enemy objects; keep the real reference for hit tracking.
+    if (best) {
+      const real = best.isShip ? ships.find((s) => s === best) || ships.find((s) => s.group === best.group) : enemies.find((e) => e.group === best.group);
+      if (real) state.lock = real;
+      state.lock.isShip = !!best.isShip;
+    }
+  }
+
+  function damageEnemy(enemy, amount) {
+    if (!enemy.alive) return;
+    enemy.hp -= amount;
+    if (enemy.hp <= 0) {
+      enemy.alive = false;
+      enemy.falling = true;
+      state.kills++;
+      state.fightersDown++;
+      const p = enemy.group.position;
+      explosion(p, 1.3);
+      enemy.fallVelocity.set((Math.random() - 0.5) * 8, -6, (Math.random() - 0.5) * 8);
+      if (playTone) playTone(180, 0.3, 'sawtooth', 0.05);
+      refreshLock();
+    }
+  }
+
+  function damageShip(ship, amount, at) {
+    if (ship.dead) return;
+    ship.hp -= amount;
+    explosion(at || ship.group.position, 0.8, false);
+    if (ship.hp <= 0) {
+      ship.dead = true;
+      ship.sinking = true;
+      ship.sinkTime = 0;
+      state.kills++;
+      state.shipsSunk++;
+      explosion(ship.group.position.clone().setY(ship.seaY + 8), 2.6);
+      if (playTone) playTone(90, 0.7, 'sawtooth', 0.08);
+      refreshLock();
+    }
+  }
+
+  function hitTest(origin, direction, maxDistance) {
+    const ray = new THREE.Ray(origin, direction.clone().normalize());
+    const point = new THREE.Vector3();
+    let best = null;
+    for (const enemy of enemies) {
+      if (!enemy.alive) continue;
+      const sphere = new THREE.Sphere(enemy.group.position.clone(), 9);
+      if (ray.intersectSphere(sphere, point)) {
+        const distance = origin.distanceTo(point);
+        if (distance <= maxDistance && (!best || distance < best.distance)) best = { enemy, distance, point: point.clone() };
+      }
+    }
+    for (const ship of ships) {
+      if (ship.dead) continue;
+      const sphere = new THREE.Sphere(ship.group.position.clone().setY(ship.seaY + 4), ship.length * 0.38);
+      if (ray.intersectSphere(sphere, point)) {
+        const distance = origin.distanceTo(point);
+        if (distance <= maxDistance && (!best || distance < best.distance)) best = { ship, distance, point: point.clone() };
+      }
+    }
+    return best;
+  }
+
+  function fireGuns() {
+    if (state.gunCooldown > 0 || state.gunAmmo <= 0) return;
+    const player = getPlayer();
+    if (!player || !player.rig || !player.alive) return;
+    state.gunCooldown = 0.07;
+    state.gunAmmo--;
+    const origin = player.rig.position.clone();
+    const nose = forwardFromHeading(player.heading);
+    const right = new THREE.Vector3(nose.z, 0, -nose.x);
+    for (const side of [-1, 1]) {
+      const muzzle = origin.clone().addScaledVector(nose, 5).addScaledVector(right, side * 2.6);
+      muzzle.y += 0.3;
+      const aim = nose.clone().add(new THREE.Vector3(
+        (Math.random() - 0.5) * 0.012,
+        (Math.random() - 0.5) * 0.012,
+        (Math.random() - 0.5) * 0.012
+      )).normalize();
+      const hit = hitTest(muzzle, aim, 950);
+      const end = hit ? hit.point : muzzle.clone().addScaledVector(aim, 950);
+      tracer(muzzle, aim, muzzle.distanceTo(end));
+      if (hit) {
+        if (hit.enemy) damageEnemy(hit.enemy, 4);
+        else if (hit.ship) damageShip(hit.ship, 3.4, hit.point);
+      }
+    }
+    if (state.gunAmmo % 6 === 0 && playTone) playTone(220 + Math.random() * 40, 0.03, 'square', 0.015);
+  }
+
+  function fireMissile() {
+    if (state.missileCooldown > 0 || state.missileAmmo <= 0) return;
+    const player = getPlayer();
+    if (!player || !player.rig || !player.alive) return;
+    refreshLock();
+    const target = state.lock;
+    if (!target) {
+      if (onHint) onHint('NO LOCK · POINT THE NOSE AT A SHIP OR FIGHTER', 2400);
+      return;
+    }
+    state.missileCooldown = 0.9;
+    state.missileAmmo--;
+    const nose = forwardFromHeading(player.heading);
+    const origin = player.rig.position.clone().addScaledVector(nose, 4);
+    origin.y -= 0.6;
+    const group = new THREE.Group();
+    const body = cylinder(0.22, 4.2, MAT.missile, 0, 0, 0, 8);
+    body.rotation.x = Math.PI / 2;
+    group.add(body);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.9, 8), MAT.missileTip);
+    tip.rotation.x = Math.PI / 2;
+    tip.position.z = 2.5;
+    group.add(tip);
+    for (const side of [-1, 1]) {
+      const fin = box(0.9, 0.08, 0.7, MAT.missileTip, 0, 0, -1.6);
+      fin.rotation.y = side * 0.5;
+      group.add(fin);
+    }
+    group.position.copy(origin);
+    root.add(group);
+    missiles.push({
+      group,
+      target,
+      targetIsShip: !!target.isShip,
+      direction: nose.clone(),
+      speed: 260,
+      life: 9,
+      age: 0,
+      smokeTimer: 0
+    });
+    if (playTone) playTone(520, 0.22, 'sawtooth', 0.04);
+  }
+
+  function hitPlayer(amount) {
+    if (state.hull <= 0) return;
+    state.hull = Math.max(0, state.hull - amount);
+    state.hitFlash = 1;
+    if (onPlayerHit) onPlayerHit(amount);
+    if (state.hull <= 0) {
+      if (onPlayerDown) onPlayerDown('SHOT DOWN OVER THE ARCHIPELAGO');
+    }
+  }
+
+  // --- enemy fire -------------------------------------------------------------
+  function enemyFire(enemy) {
+    const player = getPlayer();
+    if (!player || !player.rig || !player.alive) return;
+    const origin = enemy.group.position.clone();
+    origin.y += 0.5;
+    const lead = player.rig.position.clone().addScaledVector(forwardFromHeading(player.heading), player.speed * 0.4);
+    const direction = lead.sub(origin).normalize();
+    tracer(origin, direction, 900, true);
+    const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.35, 0.94);
+    if (Math.random() < (1 - missChance) * 0.42) {
+      hitPlayer(1.1 + Math.random() * 1.8);
+      if (playTone) playTone(300 + Math.random() * 120, 0.05, 'square', 0.02);
+      if (onHint && Math.random() < 0.16) onHint('HIT · EVADE · HULL ' + Math.round(state.hull) + '%', 1800);
+    } else {
+      // Near misses still shake the camera through the small splash sound.
+      if (playTone) playTone(140 + Math.random() * 40, 0.04, 'sawtooth', 0.01);
+    }
+  }
+
+  // --- per-frame updates ------------------------------------------------------
+  function updateEnemy(enemy, index, dt) {
+    if (!enemy.alive) return;
+    const player = getPlayer();
+    if (!player || !player.rig) return;
+    const position = enemy.group.position;
+    // Patrol far out, or press an attack run when the player is close.
+    const toPlayer = player.rig.position.clone().sub(position);
+    const range = toPlayer.length();
+    let target;
+    if (range < 1600 && !player.grounded) {
+      target = player.rig.position.clone().addScaledVector(forwardFromHeading(player.heading), 90);
+      enemy.aggression = 1;
+    } else {
+      enemy.aggression = 0;
+      if (!enemy.waypoint || position.distanceTo(enemy.waypoint) < 120) {
+        const angle = Math.random() * TAU;
+        const patrol = getPlayer() && getPlayer().rig ? getPlayer().rig.position : position;
+        enemy.waypoint = new THREE.Vector3(
+          patrol.x + Math.sin(angle) * (900 + Math.random() * 700),
+          200 + Math.random() * 260,
+          patrol.z + Math.cos(angle) * (900 + Math.random() * 700)
+        );
+      }
+      target = enemy.waypoint;
+    }
+    target = target.clone();
+    target.y = Math.max(70, target.y);
+    enemy.speed = lerp(enemy.speed, enemy.aggression ? 200 : 155, clamp(dt * 0.5, 0, 1));
+    const desired = target.clone().sub(position);
+    const desiredHeading = Math.atan2(desired.x, desired.z);
+    let delta = ((desiredHeading - enemy.heading + Math.PI * 3) % TAU) - Math.PI;
+    const turnRate = 0.55 + (enemy.aggression ? 0.45 : 0);
+    enemy.heading += clamp(delta, -turnRate * dt, turnRate * dt);
+    const desiredPitch = Math.atan2(desired.y, Math.hypot(desired.x, desired.z));
+    enemy.pitch = lerp(enemy.pitch, clamp(desiredPitch, -0.35, 0.4), clamp(dt * 1.2, 0, 1));
+    enemy.roll = lerp(enemy.roll, clamp(-delta * 1.4, -0.8, 0.8), clamp(dt * 2, 0, 1));
+    position.x += Math.sin(enemy.heading) * Math.cos(enemy.pitch) * enemy.speed * dt;
+    position.z += Math.cos(enemy.heading) * Math.cos(enemy.pitch) * enemy.speed * dt;
+    position.y += Math.sin(enemy.pitch) * enemy.speed * dt;
+    if (position.y < 60) position.y = 60;
+    // Yaw first, then pitch about the lateral axis, then bank about the nose.
+    enemy.group.rotation.set(0, yawForHeading(enemy.heading), 0);
+    enemy.group.rotateZ(enemy.pitch);
+    enemy.group.rotateX(enemy.roll);
+    // A thin contrail makes a distant fighter easy to spot against the sea.
+    enemy.contrailTimer = (enemy.contrailTimer || 0) - dt;
+    if (enemy.contrailTimer <= 0) {
+      enemy.contrailTimer = 0.12;
+      const tail = enemy.group.position.clone().addScaledVector(forwardFromHeading(enemy.heading), -8);
+      addParticle(tail, new THREE.Vector3(0, 0.4, 0), 1.5, 1.1, 2.4, 0xe6eef2, 0.2, SMOKE_TEXTURE, false);
+    }
+    // Bank and burners keep the silhouette alive.
+    if (enemy.group.userData.flames) {
+      const flicker = 0.8 + Math.random() * 0.6;
+      for (const flame of enemy.group.userData.flames) flame.scale.set(flicker, flicker, flicker);
+    }
+    // Fire only when the nose is roughly on the target and the range is sane.
+    enemy.fireTimer -= dt;
+    const aimAngle = Math.abs(((Math.atan2(toPlayer.x, toPlayer.z) - enemy.heading + Math.PI * 3) % TAU) - Math.PI);
+    if (range < 950 && aimAngle < 0.2 && enemy.fireTimer <= 0 && !player.grounded) {
+      enemy.fireTimer = 0.45 + Math.random() * 0.5;
+      enemyFire(enemy);
+    }
+    // A rare missile keeps the fight tense but does not swamp the pilot.
+    enemy.missileTimer -= dt;
+    if (range < 1500 && enemy.missileTimer <= 0 && !player.grounded) {
+      enemy.missileTimer = 16 + Math.random() * 14;
+      state.alert = 3.2;
+      if (onHint) onHint('ENEMY MISSILE · BREAK TURN', 2600);
+      if (playTone) playTone(880, 0.25, 'square', 0.03);
+      setTimeout(() => {
+        if (!isActive() || state.hull <= 0) return;
+        const chance = Math.random();
+        if (chance < 0.45) hitPlayer(14 + Math.random() * 10);
+        else if (onHint) onHint('MISSILE MISSED · GOOD EVADE', 2000);
+        explosion(state.lock && state.lock.group ? state.lock.group.position : position, 0.8);
+      }, 2600);
+    }
+  }
+
+  function updateMissiles(dt) {
+    for (let i = missiles.length - 1; i >= 0; i--) {
+      const missile = missiles[i];
+      missile.age += dt;
+      missile.life -= dt;
+      const target = missile.target;
+      const alive = target && (missile.targetIsShip ? !target.dead : target.alive);
+      if (alive) {
+        const toTarget = target.group.position.clone().sub(missile.group.position);
+        if (missile.targetIsShip) toTarget.y += 2;
+        const desired = toTarget.normalize();
+        const angle = missile.direction.angleTo(desired);
+        if (angle > 0.001) {
+          const axis = new THREE.Vector3().crossVectors(missile.direction, desired).normalize();
+          const step = Math.min(angle, 2.4 * dt);
+          missile.direction.applyAxisAngle(axis, step);
+        }
+      }
+      missile.speed = Math.min(420, missile.speed + 160 * dt);
+      missile.group.position.addScaledVector(missile.direction, missile.speed * dt);
+      missile.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), missile.direction);
+      missile.smokeTimer -= dt;
+      if (missile.smokeTimer <= 0) {
+        missile.smokeTimer = 0.045;
+        smokePuff(missile.group.position, 0.7);
+        if (Math.random() < 0.35) {
+          addParticle(missile.group.position, new THREE.Vector3(0, 0, 0), 0.18, 1.6, 1.2, 0xffc06a, 0.9, FIRE_TEXTURE, true);
+        }
+      }
+      const hit = hitTest(missile.group.position, missile.direction, 14);
+      const sea = missile.group.position.y <= WATER + 0.4;
+      if (hit || sea || missile.life <= 0) {
+        const point = hit ? hit.point : missile.group.position.clone();
+        explosion(point, hit ? 2.4 : 1.2, sea && !hit);
+        if (hit) {
+          if (hit.enemy) damageEnemy(hit.enemy, 90);
+          else if (hit.ship) damageShip(hit.ship, 150, point);
+        }
+        root.remove(missile.group);
+        missiles.splice(i, 1);
+      }
+    }
+  }
+
+  // Ships throw up flak when the pilot comes inside their air-defence ring.
+  function shipFlak(dt) {
+    const player = getPlayer();
+    if (!player || !player.rig || player.grounded) return;
+    state.flakTimer = (state.flakTimer || 0) - dt;
+    if (state.flakTimer > 0) return;
+    const near = ships.find((ship) => !ship.dead && ship.group.position.distanceTo(player.rig.position) < 900);
+    if (!near) return;
+    state.flakTimer = 1.5 + Math.random() * 1.7;
+    const burst = player.rig.position.clone().add(new THREE.Vector3(
+      (Math.random() - 0.5) * 130,
+      20 + Math.random() * 70,
+      (Math.random() - 0.5) * 130
+    ));
+    explosion(burst, 0.5);
+    if (playTone) playTone(120, 0.08, 'square', 0.012);
+    if (Math.random() < 0.12) hitPlayer(1.2);
+  }
+
+  function updateShips(dt) {
+    for (const ship of ships) {
+      if (ship.dead && !ship.sinking) continue;
+      if (ship.sinking) {
+        ship.sinkTime += dt;
+        ship.group.position.y -= 1.6 * dt;
+        ship.group.rotation.z += 0.035 * dt;
+        ship.group.rotation.x += 0.012 * dt;
+        ship.fireTimer -= dt;
+        if (ship.fireTimer <= 0) {
+          ship.fireTimer = 0.7;
+          explosion(ship.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 40, 6, (Math.random() - 0.5) * 10)), 0.8);
+        }
+        if (ship.sinkTime > 14) {
+          root.remove(ship.group);
+          ship.sinking = false;
+        }
+        continue;
+      }
+      // Slow patrol with a gentle swell.
+      ship.group.position.x += Math.sin(ship.heading) * ship.speed * dt;
+      ship.group.position.z += Math.cos(ship.heading) * ship.speed * dt;
+      ship.phase += dt * 0.7;
+      ship.group.rotation.z = Math.sin(ship.phase) * 0.02;
+      ship.group.rotation.x = Math.sin(ship.phase * 0.7 + 1) * 0.012;
+      if (ship.hp < ship.maxHp * 0.5) {
+        ship.smokeTimer -= dt;
+        if (ship.smokeTimer <= 0) {
+          ship.smokeTimer = 0.25;
+          smokePuff(ship.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * ship.length * 0.3, 8, 0)), 1.6);
+          if (ship.hp < ship.maxHp * 0.25) {
+            addParticle(ship.group.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 12, 6, 0)), new THREE.Vector3(0, 3, 0), 0.4, 5, 2, 0xff9a45, 0.85, FIRE_TEXTURE, true);
+          }
+        }
+      }
+    }
+  }
+
+  function updateEffects(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.sprite.position.addScaledVector(p.velocity, dt);
+      p.velocity.y += (p.sprite.material.blending === THREE.AdditiveBlending ? 4 : 2.5) * dt;
+      p.velocity.multiplyScalar(1 - Math.min(0.6, dt * 0.6));
+      const k = clamp(p.life / p.maxLife, 0, 1);
+      p.sprite.material.opacity = p.opacity * k;
+      p.sprite.scale.addScalar(p.grow * dt);
+      if (p.life <= 0) {
+        root.remove(p.sprite);
+        p.sprite.material.dispose();
+        particles.splice(i, 1);
+      }
+    }
+    for (let i = tracers.length - 1; i >= 0; i--) {
+      const t = tracers[i];
+      t.life -= dt;
+      const step = Math.min(t.speed * dt, t.distance - t.travelled);
+      t.mesh.position.addScaledVector(t.direction, step);
+      t.travelled += step;
+      t.mesh.material.opacity = clamp(t.life * 4, 0, 1);
+      if (t.life <= 0 || t.travelled >= t.distance) {
+        root.remove(t.mesh);
+        t.mesh.geometry.dispose();
+        t.mesh.material.dispose();
+        tracers.splice(i, 1);
+      }
+    }
+    for (let i = wrecks.length - 1; i >= 0; i--) {
+      const wreck = wrecks[i];
+      wreck.life -= dt;
+      wreck.velocity.y -= 9.8 * dt;
+      wreck.group.position.addScaledVector(wreck.velocity, dt);
+      wreck.group.rotation.x += wreck.spin.x * dt;
+      wreck.group.rotation.z += wreck.spin.z * dt;
+      wreck.smokeTimer -= dt;
+      if (wreck.smokeTimer <= 0) {
+        wreck.smokeTimer = 0.08;
+        smokePuff(wreck.group.position, 1.1);
+        addParticle(wreck.group.position, new THREE.Vector3(0, 1, 0), 0.25, 3, 1.6, 0xffa04a, 0.8, FIRE_TEXTURE, true);
+      }
+      if (wreck.group.position.y < WATER + 0.5 || wreck.life <= 0) {
+        explosion(wreck.group.position, 0.8, wreck.group.position.y <= WATER + 1);
+        root.remove(wreck.group);
+        wrecks.splice(i, 1);
+      }
+    }
+  }
+
+  function updateFallingEnemies(dt) {
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      const enemy = enemies[i];
+      if (enemy.alive) continue;
+      if (!enemy.falling) {
+        if (enemies.filter((e) => !e.alive).length) {
+          // Already sunk or removed.
+        }
+        continue;
+      }
+      enemy.group.position.addScaledVector(enemy.fallVelocity, dt);
+      enemy.fallVelocity.y -= 8 * dt;
+      enemy.group.rotation.z += dt * (0.4 + i * 0.1);
+      enemy.group.rotation.x += dt * 0.25;
+      if (Math.random() < dt * 22) smokePuff(enemy.group.position, 0.8);
+      if (enemy.group.position.y <= WATER + 0.4) {
+        explosion(enemy.group.position, 1.1, true);
+        root.remove(enemy.group);
+        enemy.falling = false;
+        enemies.splice(i, 1);
+      }
+    }
+  }
+
+  function respawnEnemies(dt) {
+    const alive = enemies.filter((e) => e.alive).length;
+    if (alive >= 3) return;
+    state.respawnTimer = (state.respawnTimer || 0) - dt;
+    if (state.respawnTimer > 0) return;
+    state.respawnTimer = 14;
+    const player = getPlayer();
+    if (!player || !player.rig) return;
+    const group = buildFighter();
+    const angle = Math.random() * TAU;
+    const distance = 1000 + Math.random() * 500;
+    const heading = player.heading + angle;
+    group.position.set(
+      player.rig.position.x + Math.sin(heading) * distance,
+      220 + Math.random() * 220,
+      player.rig.position.z + Math.cos(heading) * distance
+    );
+    group.rotation.y = yawForHeading(heading);
+    root.add(group);
+    enemies.push({
+      group,
+      hp: 64,
+      maxHp: 64,
+      heading,
+      speed: 160,
+      pitch: 0,
+      roll: 0,
+      fireTimer: 1.4,
+      missileTimer: 12 + Math.random() * 8,
+      waypoint: group.position.clone(),
+      alive: true,
+      falling: false,
+      fallVelocity: new THREE.Vector3(),
+      phase: Math.random() * TAU
+    });
+  }
+
+  // --- input ------------------------------------------------------------------
+  const onKeyDown = (event) => {
+    if (!isActive() || isPaused()) return;
+    if (event.repeat) return;
+    const key = event.key.toLowerCase();
+    if (key === 'j') { state.gunHeld = true; return; }
+    if (key === 'k') { fireMissile(); return; }
+  };
+  const onKeyUp = (event) => {
+    if (event.key.toLowerCase() === 'j') state.gunHeld = false;
+  };
+  const onMouseDown = (event) => {
+    if (!isActive() || isPaused()) return;
+    if (event.target !== document.getElementById('game-canvas')) return;
+    if (event.button === 0) state.gunHeld = true;
+    if (event.button === 2) fireMissile();
+  };
+  const onMouseUp = (event) => {
+    if (event.button === 0) state.gunHeld = false;
+  };
+  const onContext = (event) => {
+    if (event.target === document.getElementById('game-canvas')) event.preventDefault();
+  };
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  document.addEventListener('mousedown', onMouseDown);
+  document.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('contextmenu', onContext);
+
+  // --- lifecycle --------------------------------------------------------------
+  function start() {
+    ensureHud();
+    if (!state.started) {
+      state.started = true;
+      spawnShips();
+      spawnEnemies();
+      state.banner = 8;
+      refreshLock();
+      if (onHint) onHint('COMBAT PATROL · LEFT MOUSE / J GUNS · K MISSILE · SINK SHIPS · DOWN FIGHTERS', 7000);
+    } else {
+      // Re-entering the cockpit: keep the war, refill the aircraft.
+      state.hull = 100;
+      state.hitFlash = 0;
+      state.alert = 0;
+      state.banner = 0;
+      refreshLock();
+    }
+  }
+
+  function resetPlayer() {
+    state.hull = 100;
+    state.hitFlash = 0;
+    state.alert = 0;
+  }
+
+  function update(dt) {
+    if (!isActive()) {
+      if (hud) hud.classList.add('hidden');
+      return;
+    }
+    if (isPaused()) return;
+    if (!state.started) start();
+    const player = getPlayer();
+    if (!player || !player.rig) return;
+    state.gunCooldown = Math.max(0, state.gunCooldown - dt);
+    state.missileCooldown = Math.max(0, state.missileCooldown - dt);
+    state.missileRegen += dt;
+    if (state.missileRegen >= 18 && state.missileAmmo < 6) {
+      state.missileRegen = 0;
+      state.missileAmmo++;
+    }
+    // Regenerate ammunition slowly so a long patrol cannot end in silence.
+    if (state.gunAmmo < 640) state.gunAmmo = Math.min(640, state.gunAmmo + dt * 6);
+    refreshLock();
+    if (state.gunHeld && player.alive) fireGuns();
+    for (let i = 0; i < enemies.length; i++) updateEnemy(enemies[i], i, dt);
+    updateMissiles(dt);
+    updateShips(dt);
+    shipFlak(dt);
+    updateFallingEnemies(dt);
+    updateEffects(dt);
+    respawnEnemies(dt);
+    // A damaged aircraft trails smoke, so the pilot can see the damage.
+    if (state.hull < 45 && player.alive) {
+      state.damageSmoke = (state.damageSmoke || 0) - dt;
+      if (state.damageSmoke <= 0) {
+        state.damageSmoke = 0.11;
+        smokePuff(player.rig.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 1.1);
+      }
+    }
+    if (!state.complete && state.shipsSunk >= ships.length && state.fightersDown >= 4) {
+      state.complete = true;
+      state.banner = 7;
+      if (onComplete) onComplete();
+    }
+    updateHud(dt);
+  }
+
+  function setActive(active) {
+    if (active) start();
+    if (hud) hud.classList.toggle('hidden', !active);
+    if (!active) {
+      state.gunHeld = false;
+      state.lock = null;
+    }
+  }
+
+  function getStats() {
+    return {
+      hull: Math.round(state.hull),
+      gunAmmo: Math.round(state.gunAmmo),
+      missileAmmo: state.missileAmmo,
+      kills: state.kills,
+      shipsSunk: state.shipsSunk,
+      fightersDown: state.fightersDown,
+      enemyAlive: enemies.filter((e) => e.alive).length,
+      shipsAlive: ships.filter((s) => !s.dead).length,
+      lock: state.lock ? (state.lock.name || 'FIGHTER') : null
+    };
+  }
+
+  return {
+    update, setActive, resetPlayer, getStats, state, ships, enemies,
+    // Test hooks: the same calls the mouse and the K key make.
+    fireGuns, fireMissile,
+    setGunHeld: (held) => { state.gunHeld = !!held; }
+  };
+}
