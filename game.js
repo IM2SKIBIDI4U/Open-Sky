@@ -437,6 +437,8 @@ let flightBounces = 0;
 let flightManualTrimAt = -100;
 let flightHud = null;
 let flightHudFields = {};
+// The sortie clock in the top strip counts from the moment the flight opens.
+let flightClockStartedAt = 0;
 // DOM writes force layout even when the value has not changed; the flight HUD
 // updates every frame, so only touch a node when its text actually differs.
 const flightHudTextCache = new WeakMap();
@@ -5761,10 +5763,18 @@ let cityMinimapMapBounds = null;
 
 function applyCityMinimapSize() {
   if (!cityMinimap) return;
-  const size = cityMinimapExpanded ? 'min(440px, 66vw)' : 'min(200px, 38vw)';
+  const compact = window.innerWidth <= 680;
+  // In the cockpit the map is a round radar screen under the counters; on the
+  // road it stays the square street map in the top corner.
+  const size = flightModeActive
+    ? (cityMinimapExpanded ? 'min(420px, 80vw)' : (compact ? 'min(126px, 34vw)' : 'min(156px, 26vw)'))
+    : (cityMinimapExpanded ? 'min(440px, 66vw)' : 'min(200px, 38vw)');
   cityMinimap.style.width = size;
   cityMinimap.style.height = size;
   cityMinimap.style.zIndex = cityMinimapExpanded ? '41' : '40';
+  cityMinimap.style.borderRadius = flightModeActive ? '50%' : '12px';
+  cityMinimap.style.top = flightModeActive ? (compact ? '96px' : '104px') : '14px';
+  cityMinimap.style.right = flightModeActive ? (compact ? '10px' : '18px') : '14px';
 }
 function toggleCityMinimapSize() {
   cityMinimapExpanded = !cityMinimapExpanded;
@@ -5905,6 +5915,34 @@ function updateCityMinimap(dt) {
     fade.addColorStop(1, 'rgba(5,12,20,.5)');
     ctx.fillStyle = fade;
     ctx.fillRect(0, 0, size, size);
+  }
+  if (flightModeActive) {
+    // A sweeping beam and two range rings make the round map read as radar.
+    const sweep = (performance.now() / 1000) % (Math.PI * 2);
+    const beam = ctx.createRadialGradient(centre, centre, size * 0.04, centre, centre, size * 0.5);
+    beam.addColorStop(0, 'rgba(120,235,255,.30)');
+    beam.addColorStop(1, 'rgba(120,235,255,0)');
+    ctx.save();
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(centre, centre);
+    ctx.arc(centre, centre, size * 0.5, sweep - 0.55, sweep);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(150,240,255,.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(centre, centre);
+    ctx.lineTo(centre + Math.cos(sweep) * size * 0.5, centre + Math.sin(sweep) * size * 0.5);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(120,220,245,.16)';
+    ctx.lineWidth = 1.4;
+    for (const ring of [0.22, 0.36]) {
+      ctx.beginPath();
+      ctx.arc(centre, centre, size * ring, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
   const marker = (wx, wz, color, label) => {
     const x = centre + (wx - focus.x) * pixelsPerUnit;
@@ -11013,22 +11051,32 @@ function ensureFlightHud() {
   flightHud = document.createElement('div');
   flightHud.id = 'flight-hud';
   flightHud.innerHTML =
-    '<div class="fh-cluster fh-left">' +
-      '<div class="fh-readout"><span>IAS</span><b id="fh-ias">0</b><small>KT</small></div>' +
-      '<div class="fh-readout"><span>ALT</span><b id="fh-alt">0</b><small>FT</small></div>' +
-      '<div class="fh-readout"><span>V/S</span><b id="fh-vs">0</b><small>FPM</small></div>' +
-    '</div>' +
-    '<div class="fh-cluster fh-right">' +
-      '<div class="fh-readout"><span>HDG</span><b id="fh-hdg">000</b><small>&deg;</small></div>' +
-      '<div class="fh-readout"><span>THR</span><b id="fh-thr">0</b><small>%</small></div>' +
-      '<div class="fh-throttle"><i id="fh-thr-fill"></i></div>' +
-      '<div class="fh-boost"><span>BOOST <small id="fh-boost-note">SHIFT</small></span><div class="fh-throttle"><i id="fh-boost-fill"></i></div></div>' +
-      '<div class="fh-pair">' +
-        '<div class="fh-readout"><span>AOA</span><b id="fh-aoa">0</b><small>DEG</small></div>' +
-        '<div class="fh-readout"><span>G</span><b id="fh-g">1.0</b><small>LOAD</small></div>' +
+    '<div class="fh-top">' +
+      '<div class="fh-pilot">' +
+        '<span class="fh-flag" aria-hidden="true"></span>' +
+        '<div class="fh-pilot-copy"><b id="fh-pilot-name">PILOT</b><small>&lozenge; <span id="fh-pilot-credits">0</span></small></div>' +
       '</div>' +
+      '<div class="fh-clockwrap">' +
+        '<div class="fh-clockrow"><span class="fh-chev fh-chev-l"></span><b id="fh-clock">0:00</b><span class="fh-chev fh-chev-r"></span></div>' +
+        '<div class="fh-gauge"><i id="fh-thr-fill"></i><i id="fh-boost-fill"></i></div>' +
+        '<div class="fh-statrow"><b id="fh-status">PARKED</b><span id="fh-stall">STALL</span><span id="fh-assist" class="fh-assist-badge">ASSIST</span></div>' +
+      '</div>' +
+      '<div class="fh-counters"><span>&lozenge; <b id="fh-credits">0</b></span><span>&#9733; <b id="fh-xp">0</b></span></div>' +
     '</div>' +
-    '<div class="fh-status"><b id="fh-status">PARKED</b><span id="fh-stall">STALL</span><span id="fh-assist" class="fh-assist-badge">ASSIST</span></div>' +
+    '<div class="fh-reticle" aria-hidden="true"><i></i></div>' +
+    '<div class="fh-dial fh-dial-left">' +
+      '<div class="fh-dial-ring"><div><b id="fh-ias">0</b><small>KT IAS</small></div><i class="fh-needle" id="fh-needle-ias"></i></div>' +
+      '<div class="fh-dial-sub"><span>ALT <b id="fh-alt">0</b></span><span>V/S <b id="fh-vs">0</b></span></div>' +
+    '</div>' +
+    '<div class="fh-dial fh-dial-right">' +
+      '<div class="fh-dial-ring"><div><b id="fh-thr">0</b><small>% THR</small></div><i class="fh-needle" id="fh-needle-thr"></i></div>' +
+      '<div class="fh-dial-sub"><span>HDG <b id="fh-hdg">000</b></span><span>G <b id="fh-g">1.0</b></span><span>AOA <b id="fh-aoa">0</b></span></div>' +
+    '</div>' +
+    '<div class="fh-abilities">' +
+      '<div class="fh-ability"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13h20M4 17h16M9 9l3-6 3 6"/></svg><b id="fh-abi-flaps">0&deg;</b><small>FLAPS</small></div>' +
+      '<div class="fh-ability"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg><b id="fh-abi-gear">DN</b><small>GEAR</small></div>' +
+      '<div class="fh-ability" id="fh-abi-boost-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L5 14h6l-1 8 8-12h-6l1-8z"/></svg><b id="fh-abi-boost">100</b><small>BOOST</small></div>' +
+    '</div>' +
     '<div class="fh-contract hidden" id="fh-contract">' +
       '<div class="fh-contract-top"><small id="fh-contract-label">CONTRACT</small><span class="fh-contract-reward" id="fh-contract-reward">◆ 0</span></div>' +
       '<div class="fh-contract-route" id="fh-contract-route">→ DESTINATION</div>' +
@@ -11059,6 +11107,17 @@ function ensureFlightHud() {
     thrFill: document.getElementById('fh-thr-fill'),
     aoa: document.getElementById('fh-aoa'),
     g: document.getElementById('fh-g'),
+    pilotName: document.getElementById('fh-pilot-name'),
+    pilotCredits: document.getElementById('fh-pilot-credits'),
+    creditsNode: document.getElementById('fh-credits'),
+    xpNode: document.getElementById('fh-xp'),
+    clock: document.getElementById('fh-clock'),
+    needleIas: document.getElementById('fh-needle-ias'),
+    needleThr: document.getElementById('fh-needle-thr'),
+    abiFlaps: document.getElementById('fh-abi-flaps'),
+    abiGear: document.getElementById('fh-abi-gear'),
+    abiBoost: document.getElementById('fh-abi-boost'),
+    abiBoostTile: document.getElementById('fh-abi-boost-tile'),
     config: document.getElementById('fh-config'),
     status: document.getElementById('fh-status'),
     stall: document.getElementById('fh-stall'),
@@ -11286,7 +11345,23 @@ function updateFlightHud() {
   setFlightHudText(flightHudFields.vs, (verticalFpm >= 0 ? '+' : '') + Math.round(verticalFpm));
   setFlightHudText(flightHudFields.hdg, String(heading).padStart(3, '0'));
   setFlightHudText(flightHudFields.thr, Math.round(flightThrottle * 100));
-  flightHudFields.thrFill.style.width = Math.round(flightThrottle * 100) + '%';
+  // The split bar under the clock is the throttle (green, growing from the
+  // left) and the boost reserve (amber, growing from the right).
+  flightHudFields.thrFill.style.width = (flightThrottle * 50).toFixed(1) + '%';
+  setFlightHudText(flightHudFields.pilotName, multiplayerName || 'PILOT');
+  setFlightHudText(flightHudFields.pilotCredits, credits.toLocaleString());
+  setFlightHudText(flightHudFields.creditsNode, credits.toLocaleString());
+  setFlightHudText(flightHudFields.xpNode, pilotXp.toLocaleString());
+  const clockSeconds = Math.max(0, Math.floor((performance.now() - flightClockStartedAt) / 1000));
+  setFlightHudText(flightHudFields.clock, Math.floor(clockSeconds / 60) + ':' + String(clockSeconds % 60).padStart(2, '0'));
+  if (flightHudFields.needleIas) {
+    const needle = Math.max(0, Math.min(200, Math.abs(knots))) / 200 * 260 - 130;
+    flightHudFields.needleIas.style.transform = 'translate(-50%,-100%) rotate(' + needle.toFixed(0) + 'deg)';
+  }
+  if (flightHudFields.needleThr) {
+    const needle = flightThrottle * 260 - 130;
+    flightHudFields.needleThr.style.transform = 'translate(-50%,-100%) rotate(' + needle.toFixed(0) + 'deg)';
+  }
   setFlightHudText(flightHudFields.aoa, Math.round(planeAlpha * 180 / Math.PI));
   setFlightHudText(flightHudFields.g, planeGrounded ? '1.0' : planeLoadG.toFixed(1));
   flightHudFields.g.classList.toggle('hot', !planeGrounded && planeLoadG > FLIGHT.gLimit * 0.82);
@@ -11316,9 +11391,14 @@ function updateFlightHud() {
     flightHudFields.assist.classList.toggle('off', !pilotAssist);
   }
   if (flightHudFields.boostFill) {
-    flightHudFields.boostFill.style.width = pilotBoost.toFixed(0) + '%';
-    setFlightHudText(flightHudFields.boostNote, pilotBoostActive ? 'BOOSTING' : 'SHIFT');
+    flightHudFields.boostFill.style.width = (Math.max(0, Math.min(100, pilotBoost)) * 0.5).toFixed(1) + '%';
   }
+  // The three tiles under the reticle: flaps, gear and boost, each with its
+  // live value in the place the shot puts the weapon counts.
+  setFlightHudText(flightHudFields.abiFlaps, flapDegrees + '\u00B0');
+  setFlightHudText(flightHudFields.abiGear, planeGearDown ? 'DN' : 'UP');
+  setFlightHudText(flightHudFields.abiBoost, String(Math.round(pilotBoost)));
+  if (flightHudFields.abiBoostTile) flightHudFields.abiBoostTile.classList.toggle('hot', pilotBoostActive);
   updateFlightNav();
   updatePilotHud();
 }
@@ -12206,8 +12286,10 @@ function enterFlightSim() {
   ensureFlightHud();
   closeFlightChart();
   flightModeActive = true;
+  flightClockStartedAt = performance.now();
   document.body.classList.add('flight-mode');
   setFlightHudVisible(true);
+  applyCityMinimapSize();
   closePhone();
   cityPilotedKind = 'plane';
   cityOnFoot = false;
@@ -12240,6 +12322,7 @@ function enterFlightSim() {
 }
 function leaveFlightSim() {
   flightModeActive = false;
+  applyCityMinimapSize();
   passengerPeerId = null;
   if (tutorialActive || tutorialRequested) endTutorial(null);
   // Never leave the simplified skyline geometry in place for the street view.

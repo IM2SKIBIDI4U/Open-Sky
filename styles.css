@@ -346,3 +346,97 @@ body.paused #mission-toast{display:none!important}
 .room-form .primary-button,.room-form .secondary-button{flex:0 0 auto;padding:9px 12px;font-size:11px}
 .room-status{margin:10px 0 2px;color:#b9f4b7;font:700 11px 'DM Sans',sans-serif;letter-spacing:.06em}
 @media(max-width:680px){.room-form{gap:4px}.server-join{min-width:64px;font-size:9px}}
+
+/* --- cockpit strip ---------------------------------------------------------
+   The flight HUD now looks like a jet game cockpit: a pilot plate, a sortie
+   clock with a split throttle/boost bar and two counters at the top, round
+   instruments in the lower corners and three state tiles under the reticle.
+   The corners hold instruments, not controls: the touch pad exists only on a
+   phone (see #flight-touch), so a desktop shows no on-screen controls. */
+#flight-hud .fh-top{position:absolute;top:14px;left:16px;right:16px;display:grid;grid-template-columns:1fr auto 1fr;align-items:start;gap:14px}
+#flight-hud .fh-pilot{display:flex;align-items:center;gap:9px;justify-self:start;min-width:146px;padding:7px 13px 7px 9px;border:1px solid rgba(150,220,255,.28);border-radius:11px;background:linear-gradient(180deg,rgba(9,27,40,.9),rgba(6,14,22,.76));box-shadow:0 8px 24px #0006;backdrop-filter:blur(9px)}
+#flight-hud .fh-flag{width:24px;height:24px;border-radius:4px;background:linear-gradient(180deg,#fff 0 33%,#2f6fd0 33% 66%,#e03b29 66%);box-shadow:inset 0 0 0 1px #ffffff4d}
+#flight-hud .fh-pilot-copy{display:flex;flex-direction:column;line-height:1.05;min-width:0}
+#flight-hud .fh-pilot-copy b{font-size:16px;letter-spacing:1.4px;color:#f4fcff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+#flight-hud .fh-pilot-copy small{font-size:11px;letter-spacing:.6px;color:#ffd166;font-variant-numeric:tabular-nums}
+#flight-hud .fh-clockwrap{display:flex;flex-direction:column;align-items:center;gap:5px;justify-self:center}
+#flight-hud .fh-clockrow{display:flex;align-items:center;gap:11px}
+#flight-hud .fh-clockrow b{font-size:23px;line-height:1;letter-spacing:2px;color:#f2fbff;font-variant-numeric:tabular-nums;text-shadow:0 2px 12px #000c}
+#flight-hud .fh-chev{width:0;height:0;border:8px solid transparent;filter:drop-shadow(0 0 6px #4fb9ffaa)}
+#flight-hud .fh-chev-l{border-right-color:#5cd0ff;border-left:0}
+#flight-hud .fh-chev-r{border-left-color:#5cd0ff;border-right:0}
+#flight-hud .fh-gauge{position:relative;width:min(330px,44vw);height:9px;border-radius:5px;background:rgba(5,18,28,.85);box-shadow:inset 0 0 0 1px #9bd9ff4a,0 6px 18px #0007;overflow:hidden}
+#flight-hud .fh-gauge i{position:absolute;top:0;bottom:0;width:0;transition:width .1s linear}
+#flight-hud #fh-thr-fill{left:0;background:linear-gradient(90deg,#2fdc7c,#b4ff4d);box-shadow:0 0 10px #63f78e}
+#flight-hud #fh-boost-fill{right:0;background:linear-gradient(90deg,#ffc64d,#ff9430);box-shadow:0 0 10px #ffb84d}
+#flight-hud .fh-statrow{display:flex;gap:10px;align-items:center;font-size:9px;letter-spacing:1.9px;color:#a9ccdb;text-shadow:0 1px 4px #000}
+#flight-hud .fh-statrow b{color:#eaf9ff;font-weight:800}
+#flight-hud .fh-statrow .fh-assist-badge{font-size:8px;letter-spacing:1.4px;padding:1px 6px}
+#flight-hud .fh-counters{justify-self:end;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+#flight-hud .fh-counters span{min-width:86px;padding:5px 10px;border:1px solid rgba(150,220,255,.26);border-radius:8px;background:rgba(6,14,22,.8);color:#ffd166;font-size:11px;letter-spacing:.6px;font-variant-numeric:tabular-nums;text-align:right;backdrop-filter:blur(8px)}
+#flight-hud .fh-counters b{font-size:13px;color:#f4fcff}
+#flight-hud .fh-reticle{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px 0 0 -31px;border-radius:50%;border:1px solid rgba(150,235,255,.45);box-shadow:0 0 20px #5fd6ff2e;opacity:.85}
+#flight-hud .fh-reticle:before{content:'';position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;border:1px solid #a6f2ff;background:#a6f2ff33;box-shadow:0 0 10px #7fe6ff}
+#flight-hud .fh-reticle:after{content:'';position:absolute;left:13px;right:13px;top:50%;height:1px;background:linear-gradient(90deg,transparent,#a6f2ffaa,transparent)}
+#flight-hud .fh-reticle i{position:absolute;top:13px;bottom:13px;left:50%;width:1px;background:linear-gradient(180deg,transparent,#a6f2ffaa,transparent)}
+#flight-hud .fh-dial{position:absolute;bottom:18px;display:flex;flex-direction:column;align-items:center;gap:6px;z-index:1}
+#flight-hud .fh-dial-left{left:22px}
+#flight-hud .fh-dial-right{right:22px}
+#flight-hud .fh-dial-ring{position:relative;display:grid;place-items:center;width:116px;height:116px;border-radius:50%;border:1px solid rgba(150,225,245,.5);background:radial-gradient(circle,rgba(7,26,40,.8) 0 56%,rgba(7,26,40,.34) 56% 100%),repeating-conic-gradient(from 0deg,rgba(160,230,248,.6) 0deg .5deg,transparent .5deg 15deg);box-shadow:inset 0 0 0 1px #78dcff2e,0 10px 30px #0007,0 0 24px #2bb6ff1f;backdrop-filter:blur(6px)}
+#flight-hud .fh-dial-ring:after{content:'';position:absolute;inset:17px;border-radius:50%;border:1px solid rgba(150,225,245,.28)}
+#flight-hud .fh-dial-ring>div{display:grid;place-items:center;line-height:1}
+#flight-hud .fh-dial-ring b{font-size:26px;color:#eefaff;font-variant-numeric:tabular-nums}
+#flight-hud .fh-dial-ring small{font-size:8px;letter-spacing:1.6px;color:#8fb8c9}
+#flight-hud .fh-needle{position:absolute;left:50%;top:50%;width:2px;height:36px;border-radius:2px;background:linear-gradient(180deg,#8ef0ff,#8ef0ff00);transform-origin:50% 100%;transform:translate(-50%,-100%) rotate(-130deg);transition:transform .12s linear;box-shadow:0 0 8px #8ef0ffaa}
+#flight-hud .fh-dial-sub{display:flex;gap:9px;font-size:9px;letter-spacing:1.5px;color:#8fb8c9;text-shadow:0 1px 4px #000}
+#flight-hud .fh-dial-sub b{color:#eaf9ff;font-variant-numeric:tabular-nums}
+#flight-hud .fh-abilities{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);display:flex;gap:9px}
+#flight-hud .fh-ability{display:grid;justify-items:center;gap:1px;width:58px;padding:7px 4px 6px;border:1px solid rgba(150,220,255,.26);border-radius:10px;background:rgba(6,14,22,.76);box-shadow:0 8px 22px #0005;backdrop-filter:blur(6px);color:#bfe8ff}
+#flight-hud .fh-ability svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+#flight-hud .fh-ability b{font-size:12px;letter-spacing:.4px;color:#f4fcff;font-variant-numeric:tabular-nums}
+#flight-hud .fh-ability small{font-size:7px;letter-spacing:1.3px;color:#7fa6b8}
+#flight-hud .fh-ability.hot{border-color:#ffca5588;color:#ffd166;box-shadow:0 0 20px #ffb84d3d}
+#flight-hud .fh-config{top:66px;left:20px}
+#flight-hud .fh-contract{top:104px}
+#flight-hud .fh-nav{bottom:118px}
+#flight-hud .fh-chart-button{top:calc(104px + min(156px,26vw) + 10px);right:18px}
+@media(max-width:721px){
+ #flight-hud .fh-top{top:8px;left:8px;right:8px;gap:6px}
+ #flight-hud .fh-pilot{min-width:0;padding:5px 8px 5px 6px;gap:6px}
+ #flight-hud .fh-flag{width:18px;height:18px}
+ #flight-hud .fh-pilot-copy b{font-size:11px;max-width:74px}
+ #flight-hud .fh-pilot-copy small{font-size:9px}
+ #flight-hud .fh-clockrow b{font-size:16px;letter-spacing:1px}
+ #flight-hud .fh-chev{border-width:6px}
+ #flight-hud .fh-gauge{width:min(150px,34vw);height:7px}
+ #flight-hud .fh-statrow{font-size:7px;letter-spacing:1px;gap:6px}
+ #flight-hud .fh-counters{gap:3px}
+ #flight-hud .fh-counters span{min-width:0;padding:3px 6px;font-size:8px}
+ #flight-hud .fh-counters b{font-size:9px}
+ #flight-hud .fh-config{display:none}
+ #flight-hud .fh-dial{display:none}
+ #flight-hud .fh-reticle{width:44px;height:44px;margin:-22px 0 0 -22px}
+ #flight-hud .fh-abilities{bottom:158px;gap:5px}
+ #flight-hud .fh-ability{width:46px;padding:5px 3px 4px}
+ #flight-hud .fh-ability svg{width:16px;height:16px}
+ #flight-hud .fh-ability b{font-size:10px}
+ #flight-hud .fh-ability small{font-size:6px;letter-spacing:.8px}
+ #flight-hud .fh-contract{top:74px;left:8px;transform:none;width:205px}
+ #flight-hud .fh-nav{bottom:210px}
+ #flight-hud .fh-chart-button{top:calc(96px + min(126px,34vw) + 8px);right:10px}
+}
+@media(min-width:721px) and (max-width:960px){#flight-hud .fh-nav{left:12px;bottom:150px;transform:none}}
+@media(max-width:480px){#flight-hud .fh-nav{left:12px;bottom:238px;transform:none}}
+/* The phone pad is a round joystick ring, like the corner control in a phone
+   flight game. It is never drawn on a desktop. */
+.flight-touch-pad{border-radius:50%;border:1px solid rgba(150,225,245,.45);background:radial-gradient(circle,rgba(8,26,40,.6) 0 42%,rgba(8,26,40,.24) 42% 100%);box-shadow:0 0 24px #2bb6ff22;padding:4px}
+@media(max-width:680px){.flight-mode #flight-touch{display:flex}}
+/* Keep the corner readouts inside the screen, the room tag above the left
+   instrument, and the hint pill clear of the strip pill. */
+#flight-hud .fh-dial-left{align-items:flex-start}
+#flight-hud .fh-dial-right{align-items:flex-end}
+#flight-hud .fh-dial-right .fh-dial-sub{justify-content:flex-end}
+#flight-hud .fh-reticle{border-color:rgba(160,245,255,.62);opacity:.95}
+body.flight-mode .mp-hud{bottom:196px}
+@media(min-width:721px){body.flight-mode #city-vehicle-hint{bottom:172px!important}}
+@media(max-width:721px){body.flight-mode #city-vehicle-hint{bottom:330px!important}}
