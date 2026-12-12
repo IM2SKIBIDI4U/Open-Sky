@@ -569,8 +569,11 @@ export function createWarfare(options) {
       '<div class="war-lock hidden" id="war-lock"><i></i><span id="war-lock-range"></span></div>' +
       '<div class="war-alert" id="war-alert">MISSILE INCOMING</div>' +
       '<div class="war-flash" id="war-flash"></div>' +
-      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>GUNS: LEFT MOUSE OR J · MISSILES: K · SINK THE FLEET · DOWN THE FIGHTERS</small></div>' +
+      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>GUNS: LEFT CLICK OR J · MISSILES: RIGHT CLICK OR K · SINK THE FLEET · DOWN THE FIGHTERS</small></div>' +
       '<div class="war-touch"><button type="button" id="war-touch-gun">GUN</button><button type="button" id="war-touch-msl">MSL</button></div>';
+    // The HUD sits over the canvas, so only the buttons take mouse clicks.
+    hud.style.pointerEvents = 'none';
+    hud.querySelectorAll('button').forEach((button) => { button.style.pointerEvents = 'auto'; });
     document.body.appendChild(hud);
     hudFields = {
       hull: hud.querySelector('#war-hull'),
@@ -1204,7 +1207,7 @@ export function createWarfare(options) {
       spawnEnemies();
       state.banner = 8;
       refreshLock();
-      if (onHint) onHint('COMBAT PATROL · LEFT MOUSE / J GUNS · K MISSILE · SINK SHIPS · DOWN FIGHTERS', 7000);
+      if (onHint) onHint('COMBAT PATROL · LEFT CLICK GUNS · RIGHT CLICK MISSILE · SINK SHIPS · DOWN FIGHTERS', 7000);
     } else {
       // Re-entering the cockpit: keep the war, refill the aircraft.
       state.hull = 100;

@@ -472,7 +472,7 @@ body.paused #war-hud{display:none!important}
 #war-hud .war-banner{position:absolute;left:50%;top:24%;transform:translateX(-50%);text-align:center;color:#eaf9ff;font-size:26px;letter-spacing:4px;text-shadow:0 2px 16px #000c;opacity:0;transition:opacity .4s}
 #war-hud .war-banner small{display:block;margin-top:6px;font-size:10px;letter-spacing:2px;color:#9fe7ff}
 #war-hud .war-banner.show{opacity:1}
-#war-hud .war-touch{display:none}
+#war-hud{pointer-events:none}#war-hud .war-touch{display:none}
 @media(pointer:coarse){body.flight-mode #war-hud .war-touch{display:flex;gap:8px;position:absolute;right:10px;bottom:210px;pointer-events:auto}
 #war-hud .war-touch button{width:58px;height:44px;border:1px solid #9bd9ff66;border-radius:10px;background:#07141de6;color:#dff6ff;font:800 10px 'DM Sans',sans-serif;letter-spacing:.08em}
 #war-hud .war-touch button:active{background:#75e4ef33}}
