@@ -7704,6 +7704,11 @@ function createSpeedBoat(options={}) {
 // the model exactly and are shared with the runway spawn search.
 const CITY_PLANE_HALF_WIDTH = 7.9 * VEHICLE_SIZE_SCALE;
 const CITY_PLANE_HALF_LENGTH = 5.2 * VEHICLE_SIZE_SCALE;
+// The runway is 34 m across against a 2.8 m wingspan, about one twelfth of the
+// real ratio, so the aircraft looked like a toy on it. Enlarging only the
+// drawn model gives the real look on the runway, the same cockpit view and the
+// same flight behaviour. 3.2 puts a light single at about 12 m of the 33 m.
+const CITY_PLANE_SHOW_SCALE = 3.2;
 // Thirteen silhouettes share this table: each fleet entry names one, so the
 // 3D shape changes with the aircraft instead of only the paint.
 const AIRCRAFT_SHAPES = Object.freeze({
@@ -8079,10 +8084,13 @@ function createAircraftModel(options = {}) {
 
   group.userData.flapParts = flapParts;
   group.userData.gearParts = gearParts;
-  group.scale.setScalar(VEHICLE_SIZE_SCALE);
-  group.userData.collisionHalfWidth = Math.max(CITY_PLANE_HALF_WIDTH, wingTipX * 0.5 * VEHICLE_SIZE_SCALE);
-  group.userData.collisionHalfLength = Math.max(CITY_PLANE_HALF_LENGTH, 5.2 * lengthScale * VEHICLE_SIZE_SCALE);
-  group.userData.collisionHalfHeight = 1.2 * VEHICLE_SIZE_SCALE;
+  group.scale.setScalar(VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE);
+  group.userData.collisionHalfWidth = Math.max(CITY_PLANE_HALF_WIDTH, wingTipX * 0.5 * VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE);
+  group.userData.collisionHalfLength = Math.max(CITY_PLANE_HALF_LENGTH, 5.2 * lengthScale * VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE);
+  group.userData.collisionHalfHeight = 1.2 * VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE;
+  // The model origin is at the end of the gear, so the extra height keeps the
+  // wheels on the pavement when the aircraft is enlarged.
+  group.userData.gearDrop = FLIGHT_VISUAL_LIFT * (CITY_PLANE_SHOW_SCALE - 1) / CITY_PLANE_SHOW_SCALE;
   group.userData.massKg = 1150;
   group.userData.kind = 'plane';
   return group;
@@ -13593,7 +13601,7 @@ function updateCityAircraft(dt, stats) {
     }
   }
 
-  rig.position.y = planeAltitude + FLIGHT_VISUAL_LIFT;
+  rig.position.y = planeAltitude + FLIGHT_VISUAL_LIFT + (rig.userData.gearDrop || 0);
   rig.rotation.set(-planePitch, planeHeading, -planeRoll);
   for (const propeller of rig.userData.propellers || (rig.userData.propeller ? [rig.userData.propeller] : [])) propeller.rotation.z += dt * (7 + flightThrottle * 55);
   const gearVisible = planeGearDown || planeGrounded;
