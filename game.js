@@ -6,7 +6,7 @@ import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=214';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
 import { createWarfare } from './warfare.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=3';
+import { createPhotographicPipeline } from './photographic.js?v=4';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -30,18 +30,44 @@ const CITY_MAX_DRIVABLE_STEP = 0.65;
 // shape and light density. anisotropy is the sharpness of every tiled surface
 // texture. Both are near-free on the GPU, so medium can hold a lot of detail
 // without losing frames.
+// The picture used to be drawn below one screen pixel per pixel (0.6 to 0.9),
+// which is what made everything look blocky. Every level now draws at one pixel
+// per pixel at the least, and the two top levels supersample on top of that.
 const GRAPHICS_QUALITY_PRESETS = Object.freeze({
-  low:    {initialPixelRatio:0.62,minPixelRatio:0.5,maxPixelRatio:0.82,shadowMapSize:0,vegetationDistance:115,    fogScale:0.86,exposure:1.02,anisotropy:2,detail:0.4,shadowRadius:1},
-  medium: {initialPixelRatio:0.9,minPixelRatio:0.58,maxPixelRatio:1.1,shadowMapSize:1024,vegetationDistance:205,fogScale:1.02,exposure:1.06,anisotropy:8,detail:0.85,shadowRadius:2},
-  high:   {initialPixelRatio:1.2,minPixelRatio:0.66,maxPixelRatio:1.4,shadowMapSize:2048,vegetationDistance:265,fogScale:1.14,exposure:1.08,anisotropy:16,detail:1,shadowRadius:3},
-  max:    {initialPixelRatio:1.6,minPixelRatio:0.72,maxPixelRatio:1.8,shadowMapSize:2048,vegetationDistance:320,fogScale:1.26,exposure:1.1,anisotropy:16,detail:1.25,shadowRadius:4}
+  low:    {initialPixelRatio:1,   minPixelRatio:1,   maxPixelRatio:1,  shadowMapSize:0,vegetationDistance:115,    fogScale:0.86,exposure:1.02,anisotropy:2,detail:0.4,shadowRadius:1},
+  medium: {initialPixelRatio:1.15,minPixelRatio:1,   maxPixelRatio:1.6,shadowMapSize:1024,vegetationDistance:205,fogScale:1.02,exposure:1.06,anisotropy:8,detail:0.85,shadowRadius:2},
+  high:   {initialPixelRatio:1.4, minPixelRatio:1.15,maxPixelRatio:2,  shadowMapSize:2048,vegetationDistance:265,fogScale:1.14,exposure:1.08,anisotropy:16,detail:1,shadowRadius:3},
+  max:    {initialPixelRatio:1.7, minPixelRatio:1.3, maxPixelRatio:2.2,shadowMapSize:2048,vegetationDistance:320,fogScale:1.26,exposure:1.1,anisotropy:16,detail:1.25,shadowRadius:4}
 });
+// The highest render scale a level may reach, and the scale it starts on. A
+// retina or high-resolution panel wants its own device ratio, so native wins
+// when it is higher.
+function pixelRatioCeiling(preset) {
+  return Math.min(2.5, Math.max(1, preset.maxPixelRatio));
+}
+// One drawing-buffer pixel per screen pixel at the least. Below this the canvas
+// is stretched to the panel and every edge turns into a block. Two is the cap:
+// a 3x phone panel renders at 2x, which still looks sharp.
+function nativePixelRatio() {
+  return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+}
+function initialRenderPixelRatio(preset) {
+  return Math.min(pixelRatioCeiling(preset), Math.max(nativePixelRatio(), preset.initialPixelRatio, 1));
+}
 let graphicsQuality = 'medium';
 try {
   const savedGraphicsQuality = localStorage.getItem('tr-graphics-quality');
   if (Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS,savedGraphicsQuality)) graphicsQuality=savedGraphicsQuality;
 } catch { /* Graphics preferences are optional. */ }
 const canvas = $('game-canvas');
+// A finger, not a mouse. The on-screen pads are keyed on this class, so a phone
+// held sideways stays wider than the 680 px layout breakpoint and still gets
+// them, and the menu shows the phone controls instead of the keyboard list.
+// A finger is the main pointer on a phone and a tablet. A laptop with a touch
+// screen still drives with a mouse, so it keeps the desk layout.
+const coarsePointer = matchMedia('(pointer: coarse)').matches;
+const smallTouchScreen = (navigator.maxTouchPoints || 0) > 0 && Math.min(window.innerWidth, window.innerHeight) < 640;
+if (coarsePointer || smallTouchScreen) document.body.classList.add('touch-device');
 const scene = new THREE.Scene();
 const dayColor = new THREE.Color(0x9bbdd0);
 
@@ -63,7 +89,7 @@ try {
   document.body.innerHTML = '<p style="padding:2rem;color:white;font:16px sans-serif">This game needs a current browser with WebGL enabled.</p>';
   throw new Error('WebGL is unavailable');
 }
-let renderPixelRatio = Math.min(window.devicePixelRatio || 1, GRAPHICS_QUALITY_PRESETS[graphicsQuality].initialPixelRatio);
+let renderPixelRatio = initialRenderPixelRatio(GRAPHICS_QUALITY_PRESETS[graphicsQuality]);
 renderer.setPixelRatio(renderPixelRatio);
 renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.BasicShadowMap;
@@ -84,11 +110,13 @@ function adaptRenderQuality(now) {
   if (elapsed < 2000) return;
   const fps = renderSampleFrames * 1000 / elapsed;
   const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
-  const deviceLimit = Math.min(window.devicePixelRatio || 1, preset.maxPixelRatio);
-  const minimumRatio = Math.min(deviceLimit,preset.minPixelRatio);
+  const deviceLimit = pixelRatioCeiling(preset);
+  // The floor is the screen's own ratio, not 1. On a 2x panel a floor of 1 is
+  // half resolution and is exactly the pixelation the player sees.
+  const minimumRatio = Math.min(deviceLimit, Math.max(nativePixelRatio(), preset.minPixelRatio, 1));
   let nextRatio = renderPixelRatio;
   if (fps < 42) nextRatio = Math.max(minimumRatio, renderPixelRatio - 0.08);
-  else if (fps > 57) nextRatio = Math.min(deviceLimit, renderPixelRatio + 0.04);
+  else if (fps > 57) nextRatio = Math.min(deviceLimit, renderPixelRatio + 0.05);
   if (Math.abs(nextRatio - renderPixelRatio) >= 0.015) {
     renderPixelRatio = nextRatio;
     renderer.setPixelRatio(renderPixelRatio);
@@ -3167,8 +3195,7 @@ function applyGraphicsQuality(value=graphicsQuality) {
   graphicsQuality=value;
   save('tr-graphics-quality',graphicsQuality);
   const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
-  const deviceLimit=Math.min(window.devicePixelRatio||1,preset.maxPixelRatio);
-  renderPixelRatio=Math.min(deviceLimit,preset.initialPixelRatio);
+  renderPixelRatio=initialRenderPixelRatio(preset);
   renderer.setPixelRatio(renderPixelRatio);
   const shadowsEnabled=preset.shadowMapSize>0;
   renderer.shadowMap.enabled=shadowsEnabled;
@@ -7384,6 +7411,11 @@ if (paused) {
   showPage('pause-page');
 } else showPage('');
 }
+// W and S are the elevator only while the pilot is sitting in the aircraft. On
+// foot on the apron, and in the car or the boat, they stay walk, gas and brake.
+function flightPitchKeys() {
+  return flightModeActive && !cityOnFoot;
+}
 window.addEventListener('keydown', (event) => {
 const key = event.key.toLowerCase();
 if (event.target instanceof HTMLSelectElement) return;
@@ -7403,14 +7435,13 @@ if (key === 'arrowleft' || key === 'a') setControl('left', true);
 if (key === 'arrowright' || key === 'd') setControl('right', true);
 if (key === 'q') setControl('rudderLeft', true);
 if (key === 'e') setControl('rudderRight', true);
-// In the air the arrows are the yoke only: pitching down must not pull the
-// throttle back with it. W/S stay on the throttle, arrows stay on pitch.
-if (key === 'w') setControl('accelerate', true);
-if (key === 's') setControl('brake', true);
-// Flight pitch deliberately follows the arrow's direction of travel on the
-// stick: ↑ pushes the nose down, ↓ pulls it up.
-if (key === 'arrowup') { setControl(flightModeActive ? 'pitchDown' : 'pitchUp', true); if (!flightModeActive) setControl('accelerate', true); }
-if (key === 'arrowdown') { setControl(flightModeActive ? 'pitchUp' : 'pitchDown', true); if (!flightModeActive) setControl('brake', true); }
+// Arrow up/down are the power lever in every mode: up adds power, down takes it
+// away. W/S pitch the aircraft in the air, and still walk or drive on the
+// ground. Pitch follows the stick: W pushes the nose down, S pulls it up.
+if (key === 'w') setControl(flightPitchKeys() ? 'pitchDown' : 'accelerate', true);
+if (key === 's') setControl(flightPitchKeys() ? 'pitchUp' : 'brake', true);
+if (key === 'arrowup') setControl('accelerate', true);
+if (key === 'arrowdown') setControl('brake', true);
 if (key === ' ') setControl('drift', true);
 if (key === 'shift') setControl('nitro', true);
 // R is the thrust-reverser mode: hold it on the ground to slow after landing
@@ -7457,10 +7488,10 @@ if (key === 'arrowleft' || key === 'a') setControl('left', false);
 if (key === 'arrowright' || key === 'd') setControl('right', false);
 if (key === 'q') setControl('rudderLeft', false);
 if (key === 'e') setControl('rudderRight', false);
-if (key === 'w') setControl('accelerate', false);
-if (key === 's') setControl('brake', false);
-if (key === 'arrowup') { setControl(flightModeActive ? 'pitchDown' : 'pitchUp', false); if (!flightModeActive) setControl('accelerate', false); }
-if (key === 'arrowdown') { setControl(flightModeActive ? 'pitchUp' : 'pitchDown', false); if (!flightModeActive) setControl('brake', false); }
+if (key === 'w') { setControl('accelerate', false); setControl('pitchDown', false); }
+if (key === 's') { setControl('brake', false); setControl('pitchUp', false); }
+if (key === 'arrowup') setControl('accelerate', false);
+if (key === 'arrowdown') setControl('brake', false);
 if (key === ' ') setControl('drift', false);
 if (key === 'shift') setControl('nitro', false);
 if (key === 'r') setControl('reverse', false);
@@ -11036,14 +11067,14 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'FULL POWER',
-    text: 'Hold W until the throttle reads 80%. Space is the wheel brake.',
+    text: 'Hold \u2191 until the throttle reads 80%. Space is the wheel brake.',
     value: () => flightThrottle * 100,
     target: 80,
     live: () => 'THROTTLE ' + Math.round(flightThrottle * 100) + '% / 80% \u00B7 ' + Math.round(flightIas() * 1.94384) + ' KT'
   },
   {
     title: 'ROTATE AT 52 KT',
-    text: 'At 52 kt hold \u2193 to raise the nose. The wheels leave the runway near 55 kt.',
+    text: 'At 52 kt hold S to raise the nose. The wheels leave the runway near 55 kt.',
     value: () => flightIas() * 1.94384,
     target: 52,
     done: () => !planeGrounded && flightIas() * 1.94384 >= 40,
@@ -11051,7 +11082,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'CLIMB TO 1,500 FT',
-    text: 'Hold the climb, then tap the nose down to stay at 1,500 ft.',
+    text: 'Hold the climb with S, then tap W to stay at 1,500 ft.',
     value: () => tutorialAltitudeFt(),
     target: 1500,
     live: () => 'ALT ' + Math.round(tutorialAltitudeFt()).toLocaleString() + ' FT / 1,500 FT'
@@ -11065,7 +11096,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'APPROACH',
-    text: 'Press S to bring the power under 50%, Z for flaps 20\u00B0, then descend below 900 ft.',
+    text: 'Press \u2193 to bring the power under 50%, Z for flaps 20\u00B0, then descend below 900 ft.',
     value: () => planeFlaps * 30,
     target: 20,
     done: () => planeFlaps * 30 >= 20 && flightThrottle <= 0.5 && tutorialAltitudeFt() <= 900,
@@ -12070,7 +12101,7 @@ function boardOwnAircraft() {
   planeHeading = cityPlaneRig.rotation.y;
   player.position.copy(cityPlaneRig.position);
   player.rotation.y = planeHeading;
-  showCityHint('BACK IN THE COCKPIT \u00B7 HOLD W AND ROTATE AT 52 KT', 3400);
+  showCityHint('BACK IN THE COCKPIT \u00B7 HOLD \u2191 AND ROTATE AT 52 KT', 3400);
 }
 function boardPassenger(entry) {
   if (cityAvatar) { scene.remove(cityAvatar); cityAvatar = null; }
@@ -12212,7 +12243,7 @@ function enterFlightSim() {
   const job = pilotContract
     ? 'CONTRACT · ' + pilotLoadText(pilotContract) + ' → ' + pilotContract.destination + ' · ' + pilotDistanceLabel(pilotContractDistance(pilotContract)) + ' · LAND TO GET PAID'
     : 'CLEARED FOR TAKEOFF';
-  showCityHint(job + ' · HOLD W · ROTATE 58 KT · SHIFT BOOST', 6000);
+  showCityHint(job + ' · HOLD \u2191 · ROTATE 58 KT · SHIFT BOOST', 6000);
   if (tutorialRequested) beginTutorial();
   return true;
 }
@@ -12634,7 +12665,7 @@ function tryBoardCitySpecialVehicle() {
     planeHeading=target.rotation.y;planeSpeedMps=0;planePitch=0;planeRoll=0;planeVerticalSpeed=0;planeGrounded=true;
     planeAltitude=target.position.y;cityHeading=planeHeading;
     player.position.copy(target.position);
-    showCityHint('PLANE · W THROTTLE · ↑ CLIMB · ↓ DESCEND · F TO EXIT',3600);
+    showCityHint('PLANE · ↑/↓ THROTTLE · W/S PITCH · F TO EXIT',3600);
   }
   return true;
 }
@@ -13070,7 +13101,7 @@ function updateCityAircraft(dt, stats) {
     if (!flightRotateCalled && planeTas >= FLIGHT.rotateSpeed * 0.94) {
       flightRotateCalled = true;
       playTone(1040, 0.09, 'sine', 0.03);
-      showCityHint('ROTATE \u00B7 ' + Math.round(planeTas * 1.944) + ' KT \u00B7 EASE BACK ON \u2193', 2200);
+      showCityHint('ROTATE \u00B7 ' + Math.round(planeTas * 1.944) + ' KT \u00B7 EASE BACK ON S', 2200);
     } else if (flightRotateCalled && planeTas < FLIGHT.rotateSpeed * 0.7) {
       flightRotateCalled = false;
     }
@@ -13535,6 +13566,8 @@ $('training-fly')?.addEventListener('click', startTraining);
 $('missions-fly').addEventListener('click', startGame);
 $('menu-settings').addEventListener('click', showSettings);
 $('pause-button').addEventListener('click', togglePause);
+// A phone has no Esc key, so the touch cluster carries its own pause button.
+$('ft-pause')?.addEventListener('click', (event) => { event.preventDefault(); togglePause(); });
 $('resume-button').addEventListener('click', togglePause);
 document.querySelectorAll('.back-menu').forEach((button) => button.addEventListener('click', showMenu));
 $('auto-toggle').addEventListener('click', () => {

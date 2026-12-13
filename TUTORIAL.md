@@ -10,8 +10,8 @@ You can also read the steps here and fly them on your own from **Start flight**.
 
 | Key | Action |
 | --- | --- |
-| W / S | Throttle up / down |
-| ↓ / ↑ | Nose up / nose down |
+| ↑ / ↓ | Throttle up / down |
+| W / S | Nose down / nose up |
 | A / D | Bank left / right |
 | Q / E | Rudder left / right |
 | Z / X | Flaps up / down (0°, 10°, 20°, 30°) |
@@ -31,13 +31,13 @@ On a phone, the same actions are on the touch buttons.
 ## The seven training steps
 
 1. **Flaps 10°** — press Z. Flaps add lift at low speed.
-2. **Full power** — hold W until the throttle reads 80%.
-3. **Rotate at 52 kt** — hold ↓ to raise the nose. The wheels leave the runway
+2. **Full power** — hold ↑ until the throttle reads 80%.
+3. **Rotate at 52 kt** — hold S to raise the nose. The wheels leave the runway
    near 55 kt.
-4. **Climb to 1,500 ft** — hold the climb, then tap the nose down to hold the
+4. **Climb to 1,500 ft** — hold the climb with S, then tap W to hold the
    height.
 5. **Turn 60°** — bank with D, watch the heading, then level with A.
-6. **Approach** — power under 50% with S, flaps 20° with Z, then descend below
+6. **Approach** — power under 50% with ↓, flaps 20° with Z, then descend below
    900 ft.
 7. **Touchdown** — line up with a strip and let it settle.
 
