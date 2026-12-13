@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
-import { applyCameraMode, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=209';
+import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=214';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
 import { createWarfare } from './warfare.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=3';
@@ -8360,6 +8360,56 @@ const CITY_ISLAND_SPECS = [
   { name: 'FAR HAVEN',  x: -310, z: -1120, radius: 112, strip: 180, heading: 0.35, top: 2.3, palms: 5,  theme: 'desert',   landmark: 'tower',      lobes: 2, islets: 2 },
   { name: 'SUNSET KEY', x: 520,  z: -1070, radius: 134, strip: 186, heading: Math.PI - 0.3, top: 5.2, palms: 6, theme: 'volcanic', landmark: 'ruins', hill: 22, lobes: 2, islets: 1 }
 ];
+// Each strip now carries a real sculpted landform (vinish.dev, CC BY 4.0) on its
+// inland shoulder, in place of the low polygon hill. The file is sized to the
+// strip, sunk into the plateau and stripped of its flat sea plane, so the runway,
+// the ground heights and every collision stay exactly as they are.
+const ISLAND_LANDFORMS = {
+  'PALM CAY':   { file: 'tropical-palm-island.glb', width: 111.8 },
+  'CORAL KEY':  { file: 'coral-atoll.glb', width: 242.2 },
+  'GULL ROCK':  { file: 'rocky-islet.glb', width: 73.1 },
+  'SEAL POINT': { file: 'pine-lake-island.glb', width: 86.0 },
+  'FAR HAVEN':  { file: 'desert-island-with-palm.glb', width: 32.3 },
+  'SUNSET KEY': { file: 'volcanic-island.glb', width: 361.8 }
+};
+const cityIslandLandforms = [];
+function dressCityIslandLandforms() {
+  for (const island of cityIslands) {
+    const entry = ISLAND_LANDFORMS[island.name];
+    if (!entry) continue;
+    cityIslandLandforms.push(entry.file);
+    gltfLoader.loadAsync('./assets/models/' + entry.file).then((gltf) => {
+      const model = gltf.scene;
+      const seaNodes = [];
+      model.traverse((node) => {
+        if (/_Sea$/i.test(node.name || '')) seaNodes.push(node);
+        if (!node.isMesh) return;
+        node.castShadow = true;
+        node.receiveShadow = true;
+        for (const mat of (Array.isArray(node.material) ? node.material : [node.material])) {
+          if (!mat) continue;
+          mat.envMapIntensity = 0.5;
+          if (typeof mat.roughness === 'number') mat.roughness = Math.min(1, mat.roughness * 1.08);
+        }
+      });
+      for (const node of seaNodes) node.removeFromParent();
+      model.updateWorldMatrix(true, true);
+      const box = new THREE.Box3().setFromObject(model);
+      if (box.isEmpty()) return;
+      const scale = island.radius * 0.78 / Math.max(1, box.max.x - box.min.x);
+      model.scale.setScalar(scale);
+      const centre = box.getCenter(new THREE.Vector3());
+      model.position.set(-centre.x * scale, -box.min.y * scale, -centre.z * scale);
+      const pivot = new THREE.Group();
+      pivot.name = 'island_landform_' + island.name.toLowerCase().replace(/\s+/g, '_');
+      pivot.position.set(island.radius * 0.58, -2.4, -island.radius * 0.42);
+      pivot.rotation.y = island.index * 1.37;
+      pivot.add(model);
+      island.group.add(pivot);
+      island.group.updateMatrixWorld(true);
+    }).catch((error) => console.warn('Island landform unavailable:', entry.file, error));
+  }
+}
 // Landmark footprints (fractions of the island radius) so vegetation keeps its
 // distance from the buildings.
 const ISLAND_LANDMARK_SPOTS = {
@@ -9564,6 +9614,7 @@ function buildCityIslands() {
   ensurePilotContract();
   refreshPilotMenu();
   console.info('Built the island chain:', cityLandingSites.map((site) => site.name));
+  dressCityIslandLandforms();
 }
 // --- international airports --------------------------------------------------
 // Three reclaimed-land airfields out beyond the island chain, each modelled on
@@ -12933,6 +12984,20 @@ function cityStructureBlockedAt(x,y,z,radius=1.4) {
   }
   return false;
 }
+// Flight camera: distances come from the drawn aircraft, so the chase view clears
+// the tail of the enlarged model and the cockpit view sits at the pilot's eye.
+function updateFlightCameraRig(dt, rig) {
+  cityCameraAnchor.position.copy(rig.position);
+  cityCameraAnchor.rotation.set(0, rig.rotation.y, 0);
+  cityCameraAnchor.scale.set(1, 1, 1);
+  cityCameraAnchor.updateMatrixWorld(true);
+  applyFlightCamera(camera, cityCameraAnchor, dt, {
+    length: (rig.userData.collisionHalfLength || 6) * 2,
+    span: (rig.userData.collisionHalfWidth || 4.5) * 2
+  }, { phone: window.innerWidth <= 680 });
+  cameraShake = THREE.MathUtils.damp(cameraShake, 0, 7, dt);
+  if (cameraShake > 0.01) camera.position.x += Math.sin(performance.now() * 0.03) * cameraShake * 0.12;
+}
 function updateCityCameraRig(dt,rig,offsetScale=1.2,options={}) {
   cityCameraAnchor.position.copy(rig.position);
   cityCameraAnchor.rotation.set(0,rig.rotation.y,0);
@@ -13707,8 +13772,7 @@ function updateCityAircraft(dt, stats) {
   cityDistance += planeSpeedMps * dt;
   score = Math.floor(cityDistance);
   updateCityTrafficBots(dt, false);
-  const phoneCamera = window.innerWidth <= 680;
-  updateCityCameraRig(dt, rig, phoneCamera ? 3.05 : 2.35, { targetDrop: phoneCamera ? 4.2 : 3.4 });
+  updateFlightCameraRig(dt, rig);
   // A first-person camera sits behind the spinning disc, where the dark blades
   // fill the centre of the screen. Hide the prop only in cockpit/hood views.
   const firstPersonView = !currentCameraMode().thirdPerson;
@@ -14391,9 +14455,16 @@ window.__cityIslandInfo = () => cityIslands.map((island) => {
     const key = object.name || object.type;
     meshes.set(key, (meshes.get(key) || 0) + 1);
   });
+  const landform = island.group.getObjectByName('island_landform_' + island.name.toLowerCase().replace(/\s+/g, '_'));
   return {
     name: island.name, theme: island.theme, landmark: island.landmark,
     radius: island.radius, top: island.top, hill: island.hill || 0,
+    landform: landform ? landform.children.length : 0,
+    landformTriangles: landform ? (() => { let tris = 0; landform.traverse((o) => { if (o.isMesh && o.geometry) tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3; }); return Math.round(tris); })() : 0,
+    landformBox: landform ? (() => {
+      const box = new THREE.Box3().setFromObject(landform);
+      return { bottom: +(box.min.y - island.topY).toFixed(1), top: +(box.max.y - island.topY).toFixed(1), width: +(box.max.x - box.min.x).toFixed(1), depth: +(box.max.z - box.min.z).toFixed(1), centreX: +((box.min.x + box.max.x) / 2 - island.x).toFixed(1), centreZ: +((box.min.z + box.max.z) / 2 - island.z).toFixed(1) };
+    })() : null,
     meshes: [...meshes.entries()]
   };
 }).concat([{
