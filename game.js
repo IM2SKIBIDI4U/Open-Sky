@@ -6,6 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyCameraMode, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=209';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
 import { createWarfare } from './warfare.js?v=4';
+import { createPhotographicPipeline } from './photographic.js?v=3';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -69,6 +70,11 @@ renderer.shadowMap.type = THREE.BasicShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
+// The world is drawn through a 35 mm f/2.0 lens now: every frame goes to an
+// HDR buffer and then through the photographic pass (grain, shallow focus,
+// chromatic fringing, vignette, bloom). See photographic.js.
+const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure * 0.78 });
+window.__photo = photo;
 
 let renderSampleFrames = 0;
 let renderSampleAt = performance.now();
@@ -104,6 +110,12 @@ sun.shadow.camera.top = 28;
 sun.shadow.camera.bottom = -22;
 scene.add(sun);
 scene.add(sun.target);
+// Cool bounce from the open sky opposite the sun. Real light never comes from
+// one direction only, and this stops the shadow side from going flat black.
+const skyFill = new THREE.DirectionalLight(0x9dbcd8, 0.55);
+skyFill.position.set(34, 16, -24);
+skyFill.castShadow = false;
+scene.add(skyFill);
 
 // --- sky ---------------------------------------------------------------------
 // A flat background colour reads as a wall from the air, so the sky is a real
@@ -843,6 +855,74 @@ for (const photo of SURFACE_PHOTOS) {
     loaded.dispose();
   }, undefined, (error) => console.warn('Surface photo unavailable:', photo.url, error));
 }
+// --- pavement wear -----------------------------------------------------------
+// A photograph never shows one clean sheen across a runway. This grunge map is
+// wired as the roughness map on every tarmac, runway and apron surface, so the
+// sun breaks up over patches, repairs and dust instead of one flat highlight.
+let pavedWearTexture = null;
+function makePavedWearCanvas() {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#c6c6c6';
+  ctx.fillRect(0, 0, size, size);
+  let seed = 4471;
+  const rand = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  // Blotches of polished rubber, patch tar and dry dust.
+  for (let i = 0; i < 90; i++) {
+    const x = rand() * size, y = rand() * size, r = 8 + rand() * 70;
+    const blot = ctx.createRadialGradient(x, y, 1, x, y, r);
+    const tone = rand() > 0.45 ? 235 : 118;
+    blot.addColorStop(0, `rgba(${tone},${tone},${tone},${(0.10 + rand() * 0.34).toFixed(3)})`);
+    blot.addColorStop(1, `rgba(${tone},${tone},${tone},0)`);
+    ctx.fillStyle = blot;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  // Hairline cracks and old repair seams.
+  ctx.strokeStyle = 'rgba(70,70,70,0.32)';
+  ctx.lineWidth = 1.2;
+  for (let i = 0; i < 26; i++) {
+    let x = rand() * size, y = rand() * size;
+    ctx.beginPath(); ctx.moveTo(x, y);
+    for (let step = 0; step < 6; step++) { x += (rand() - 0.5) * 46; y += (rand() - 0.5) * 46; ctx.lineTo(x, y); }
+    ctx.stroke();
+  }
+  // Fine grit so the highlight is never uniform at close range.
+  const grit = ctx.getImageData(0, 0, size, size);
+  for (let i = 0; i < grit.data.length; i += 4) {
+    const n = (rand() - 0.5) * 26;
+    grit.data[i] = Math.max(0, Math.min(255, grit.data[i] + n));
+    grit.data[i + 1] = grit.data[i + 2] = grit.data[i];
+  }
+  ctx.putImageData(grit, 0, 0);
+  return canvas;
+}
+function applyPavedWear() {
+  if (!pavedWearTexture) {
+    pavedWearTexture = new THREE.CanvasTexture(makePavedWearCanvas());
+    pavedWearTexture.wrapS = pavedWearTexture.wrapT = THREE.RepeatWrapping;
+    pavedWearTexture.repeat.set(9, 9);
+    pavedWearTexture.anisotropy = Math.max(1, Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+  }
+  const isPaved = (material) => {
+    const map = material?.map;
+    if (!map) return false;
+    return map === asphalt || map === concreteTexture
+      || map.userData?.surfaceSource === asphalt || map.userData?.surfaceSource === concreteTexture;
+  };
+  scene.traverse((object) => {
+    if (!object.isMesh) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      if (!material || !material.isMeshStandardMaterial || !isPaved(material)) continue;
+      if (material.roughnessMap === pavedWearTexture) continue;
+      material.roughnessMap = pavedWearTexture;
+      material.roughness = 0.98;
+      material.needsUpdate = true;
+    }
+  });
+}
 function makeWaterNormalCanvas() {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -929,8 +1009,8 @@ function installSkyHdri() {
     skyDome.visible = false;
     // The panorama already carries the sky bounce, so the fill lights pull back
     // instead of stacking with it and washing the scene out.
-    hemi.intensity = 0.6;
-    sun.intensity = 1.9;
+    hemi.intensity = 0.66;
+    sun.intensity = 2.35;
     pmrem.dispose();
     console.info('Sky supplied by the HDR panorama:', SKY_HDRI_URL);
   }, undefined, (error) => console.warn('HDR sky unavailable; keeping the painted dome.', error));
@@ -3031,6 +3111,7 @@ window.__cityQuality = (value) => {
   if (typeof value === 'string') applyGraphicsQuality(value);
   return {
     quality: graphicsQuality,
+    photo: photo.stats(),
     pixelRatio: +renderPixelRatio.toFixed(2),
     anisotropy: appliedSurfaceAnisotropy,
     calls: renderer.info.render.calls,
@@ -3066,6 +3147,9 @@ function applyGraphicsQuality(value=graphicsQuality) {
     if(object.isMesh&&object.userData.graphicsShadowReceiver) object.receiveShadow=shadowsEnabled;
   });
   renderer.toneMappingExposure=preset.exposure;
+  photo.setQuality(graphicsQuality);
+  photo.setExposure(preset.exposure * 0.78);
+  photo.resize();
   cityVegetationCullTimer=0;
   applySurfaceAnisotropy(true);
   syncSettings();
@@ -3076,7 +3160,8 @@ function updateShadowAnchor() {
   // the wings and gear get a real shadow on the runway and the islands.
   const focus = flightModeActive && cityPlaneRig ? cityPlaneRig.position : player?.position;
   if(!sun.castShadow||!focus)return;
-  sun.position.set(focus.x-28,focus.y+42,focus.z+20);
+  // A lower sun gives the long, uneven shadows of a real afternoon frame.
+  sun.position.set(focus.x-34,focus.y+30,focus.z+24);
   sun.target.position.copy(focus);
   sun.target.updateMatrixWorld();
 }
@@ -3313,9 +3398,9 @@ const horizon = applySkyTheme(theme.sky);
 // overwritten with a colour; the fog still takes the horizon tone.
 if (!skyHdri) scene.background = scene.background?.isColor ? scene.background.copy(horizon) : horizon.clone();
 scene.fog.color.copy(horizon);
-hemi.intensity = skyHdri ? 0.6 : 1.45;
-sun.intensity = skyHdri ? 1.9 : 2.2;
-sun.color.set(0xffe6c6);
+hemi.intensity = skyHdri ? 0.66 : 1.45;
+sun.intensity = skyHdri ? 2.35 : 2.6;
+sun.color.set(0xffd8ae);
 if (player?.userData.headlamp) player.userData.headlamp.intensity = 0;
 const fogScale=GRAPHICS_QUALITY_PRESETS[graphicsQuality].fogScale;
 scene.fog.near=140*fogScale; scene.fog.far=340*fogScale;
@@ -7208,6 +7293,7 @@ const height = canvas.clientHeight || innerHeight;
 renderer.setSize(width, height, false);
 camera.aspect = width / height;
 camera.updateProjectionMatrix();
+photo.resize();
 }
 function animate() {
 requestAnimationFrame(animate);
@@ -7225,7 +7311,11 @@ if (citySeaMaterial && citySeaMaterial.normalMap) {
   const seaTime = now * 0.001;
   citySeaMaterial.normalMap.offset.set(seaTime * 0.004, seaTime * 0.0026);
 }
-renderer.render(scene, camera);
+// Focus on the aircraft (or the car) the way a photographer would: the subject
+// stays sharp and the distance falls off.
+const focusSubject = (flightModeActive && cityPlaneRig) ? cityPlaneRig : player;
+if (focusSubject) photo.setFocus(camera.position.distanceTo(focusSubject.position));
+photo.render(scene, camera, frameDt);
 }
 function setControl(name, value) { keys[name] = value; }
 function togglePause() {
@@ -14111,6 +14201,9 @@ window.__phoneDebug = () => ({
 syncSettings();
 createEnvironment();
 createPlayer();
+applyPavedWear();
+// Imported airport models land after the menu, so scan once more for them.
+setTimeout(applyPavedWear, 4000);
 cityCarRig=player;
 setLocation(locationIndex);
 resetAtmosphere();
