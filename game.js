@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=209';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
-import { createWarfare } from './warfare.js?v=5';
+import { createWarfare } from './warfare.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=3';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
@@ -8435,13 +8435,15 @@ function buildCitySea() {
   // Open water: a dark, glossy body with a scrolling normal map. The sky
   // environment gives it a horizon reflection and the normal map supplies the
   // swell, so the sea stops reading as a flat blue table.
+  // Tropical water: a teal body with a light green cast in the swell, the
+  // colour an island bay has in a photograph rather than deep ocean blue.
   citySeaMaterial = new THREE.MeshStandardMaterial({
-    color: 0x0a4a63,
-    roughness: 0.075,
-    metalness: 0.42,
+    color: 0x115e63,
+    roughness: 0.085,
+    metalness: 0.36,
     normalMap: waterNormalTexture,
-    normalScale: new THREE.Vector2(0.6, 0.6),
-    envMapIntensity: 1.2
+    normalScale: new THREE.Vector2(0.72, 0.72),
+    envMapIntensity: 1.35
   });
   const water = citySeaMaterial;
   // The playable area is a few kilometres across, but the ocean must not stop

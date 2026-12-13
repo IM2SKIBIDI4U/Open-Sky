@@ -3,7 +3,7 @@
 // adds combat around it. Every mesh is built from code so it loads fast, and the
 // models use metal and glass materials to sit in the same light as the aircraft.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from './merge-safe.js?v=1';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const TAU = Math.PI * 2;
@@ -49,6 +49,39 @@ const SPLASH_TEXTURE = makeTexture((ctx, size) => {
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
 });
+// A tall, soft column of smoke for a burning ship. One sprite per ship reads
+// as a real plume from the air for a single draw call.
+const COLUMN_TEXTURE = makeTexture((ctx, size) => {
+  ctx.clearRect(0, 0, size, size);
+  // A dense base that thins out with height, then overlapping puffs on top.
+  const body = ctx.createLinearGradient(0, size, 0, 0);
+  body.addColorStop(0, 'rgba(255,255,255,0.62)');
+  body.addColorStop(0.35, 'rgba(255,255,255,0.46)');
+  body.addColorStop(0.75, 'rgba(255,255,255,0.22)');
+  body.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.30, size);
+  ctx.lineTo(size * 0.38, size * 0.08);
+  ctx.lineTo(size * 0.62, size * 0.08);
+  ctx.lineTo(size * 0.70, size);
+  ctx.closePath();
+  ctx.fill();
+  let seed = 7331;
+  const rand = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  for (let i = 0; i < 90; i++) {
+    const x = size * (0.34 + rand() * 0.32) + (rand() - 0.5) * size * 0.24;
+    const y = size * (0.06 + rand() * 0.88);
+    const r = size * (0.08 + rand() * 0.16) * (1.15 - y / size * 0.4);
+    const puff = ctx.createRadialGradient(x, y, 1, x, y, r);
+    const fade = 1 - (y / size) * 0.5;
+    puff.addColorStop(0, 'rgba(255,255,255,' + (0.34 * fade).toFixed(3) + ')');
+    puff.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = puff;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+}, 128);
+
 const WAKE_TEXTURE = makeTexture((ctx, size) => {
   // A long V of foam, drawn once and stretched behind each ship.
   ctx.clearRect(0, 0, size, size);
@@ -587,6 +620,29 @@ export function createWarfare(options) {
         dead: false
       };
       group.traverse((object) => { if (object.isMesh) object.frustumCulled = true; });
+      // Every ship leaves a tall, dark plume and a fire at the deck. This is
+      // the look of a battle from the air: burning ships, not clean grey hulls.
+      const carrier = spec.name === 'CARRIER';
+      const plumeHeight = carrier ? 170 : 120;
+      const plume = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: COLUMN_TEXTURE, color: 0x24272b, transparent: true, opacity: 0.72, depthWrite: false
+      }));
+      plume.name = 'burning_plume';
+      plume.scale.set(carrier ? 58 : 36, plumeHeight, 1);
+      plume.position.set(-group.userData.hullLength * 0.06, plumeHeight * 0.5 + (carrier ? 26 : 12), 0);
+      group.add(plume);
+      const fire = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: FIRE_TEXTURE, color: 0xffa257, transparent: true, opacity: 0.82, depthWrite: false, blending: THREE.AdditiveBlending
+      }));
+      fire.name = 'deck_fire';
+      fire.scale.set(carrier ? 40 : 24, carrier ? 26 : 16, 1);
+      fire.position.set(plume.position.x, carrier ? 22 : 9, 0);
+      group.add(fire);
+      ship.plume = plume;
+      ship.fire = fire;
+      ship.plumeBaseX = plume.position.x;
+      ship.plumePhase = Math.random() * TAU;
+      ship.plumeHeight = plumeHeight;
       ships.push(ship);
     });
   }
@@ -1098,9 +1154,23 @@ export function createWarfare(options) {
     if (Math.random() < 0.12) hitPlayer(1.2);
   }
 
+  function updateShipSmoke(ship, dt) {
+    if (!ship.plume) return;
+    ship.plumePhase += dt * 0.4;
+    const phase = ship.plumePhase;
+    ship.plume.position.x = ship.plumeBaseX + Math.sin(phase) * 1.4;
+    ship.plume.material.rotation = Math.sin(phase * 0.7) * 0.05;
+    const fade = ship.sinking ? Math.max(0, 1 - ship.sinkTime / 14) : 1;
+    ship.plume.material.opacity = (0.66 + Math.sin(phase * 2.1) * 0.07) * fade;
+    ship.fire.material.opacity = (0.62 + Math.sin(phase * 7) * 0.22) * fade;
+    const flicker = 0.85 + Math.sin(phase * 9) * 0.15;
+    ship.fire.scale.set((ship.name === 'CARRIER' ? 40 : 24) * flicker, (ship.name === 'CARRIER' ? 26 : 16) * flicker, 1);
+  }
+
   function updateShips(dt) {
     for (const ship of ships) {
       if (ship.dead && !ship.sinking) continue;
+      updateShipSmoke(ship, dt);
       if (ship.sinking) {
         ship.sinkTime += dt;
         ship.group.position.y -= 1.6 * dt;
