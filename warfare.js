@@ -4,6 +4,7 @@
 // models use metal and glass materials to sit in the same light as the aircraft.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -153,6 +154,66 @@ export function createWarfare(options) {
     return geometry;
   }
 
+  // --- real models ------------------------------------------------------------
+  // The fleet and the enemy jets are real GLB files at real size. "Aircraft
+  // Carrier", "Guided Missile Destroyer" and "Multirole Fighter" by vinish.dev,
+  // CC BY 4.0 (credited in the game settings).
+  const MODEL_FILES = {
+    carrier: './assets/models/ship-carrier.glb',
+    destroyer: './assets/models/ship-destroyer.glb',
+    fighter: './assets/models/fighter-jet.glb'
+  };
+  const modelLoader = new GLTFLoader();
+  const modelCache = new Map();
+  function loadModel(key) {
+    if (!modelCache.has(key)) {
+      modelCache.set(key, modelLoader.loadAsync(MODEL_FILES[key])
+        .then((gltf) => gltf.scene)
+        .catch((error) => {
+          console.warn('Model unavailable; keeping the simple shape.', MODEL_FILES[key], error);
+          return null;
+        }));
+    }
+    return modelCache.get(key);
+  }
+  // Fit the file to the size the fight uses, hide the simple stand-in, and move
+  // the wake or the burner glow across to the group that stays alive.
+  function dressModel(group, key, { shell, length, beam, centerY = false }) {
+    if (shell) shell.visible = false;
+    loadModel(key).then((source) => {
+      if (!source) { if (shell) shell.visible = true; return; }
+      if (!group.parent) return;
+      const model = source.clone(true);
+      model.traverse((object) => {
+        if (!object.isMesh) return;
+        object.castShadow = false;
+        object.receiveShadow = true;
+        object.material = Array.isArray(object.material)
+          ? object.material.map((entry) => entry.clone())
+          : object.material.clone();
+      });
+      const box = new THREE.Box3().setFromObject(model);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
+      let scale = length ? length / Math.max(size.z, 0.001) : 1;
+      if (beam) scale = Math.min(scale, beam / Math.max(size.x, 0.001));
+      model.scale.setScalar(scale);
+      // The files run bow to stern along +Z; these groups fly along +X.
+      model.rotation.y = Math.PI / 2;
+      model.position.set(-center.z * scale, centerY ? -center.y * scale : 0, center.x * scale);
+      model.name = 'real_model';
+      group.add(model);
+      group.userData.realModel = model;
+      if (shell) {
+        for (const child of [...shell.children]) {
+          if (child.userData.keepWithGroup) group.add(child);
+        }
+        group.remove(shell);
+        shell.traverse((object) => { if (object.isMesh) object.geometry?.dispose(); });
+      }
+    });
+  }
+
   // Ships and fighters are built from many small parts. Merging the opaque
   // parts by material turns each model into a handful of draw calls, which is
   // what keeps a four-ship fleet cheap on the medium preset.
@@ -191,86 +252,96 @@ export function createWarfare(options) {
 
   function buildDestroyer() {
     const group = new THREE.Group();
+    // The simple shape is only a stand-in until the real model is in memory.
+    const shell = new THREE.Group();
+    shell.userData.codeShell = true;
     const length = 112, beam = 13, freeboard = 4.6;
     const hull = new THREE.Mesh(hullGeometry(length, beam, freeboard + 4.4), MAT.navy);
-    group.add(hull);
+    shell.add(hull);
     const boot = new THREE.Mesh(hullGeometry(length + 0.2, beam + 0.2, 4.4), MAT.hullRed);
     boot.position.y = -freeboard;
-    group.add(boot);
+    shell.add(boot);
     // Main deck and the raised forecastle give the hull a readable sheer line.
     const deck = box(length * 0.66, 0.28, beam * 0.82, MAT.deck, -length * 0.08, 0.16, 0);
-    group.add(deck);
+    shell.add(deck);
     const forecastle = box(length * 0.2, 1.2, beam * 0.7, MAT.navyDark, length * 0.33, 0.5, 0);
-    group.add(forecastle);
+    shell.add(forecastle);
     // Bridge block with a glass window band.
-    group.add(box(15, 8.5, 9.4, MAT.navy, 2, 4.5, 0));
-    group.add(box(15.3, 1.5, 9.7, MAT.glass, 2, 7.4, 0));
-    group.add(box(9, 2.6, 6.6, MAT.navyDark, 0, 9.2, 0));
+    shell.add(box(15, 8.5, 9.4, MAT.navy, 2, 4.5, 0));
+    shell.add(box(15.3, 1.5, 9.7, MAT.glass, 2, 7.4, 0));
+    shell.add(box(9, 2.6, 6.6, MAT.navyDark, 0, 9.2, 0));
     // Funnels with black caps.
     for (const x of [-12, -21]) {
-      group.add(cylinder(1.8, 5.4, MAT.navyDark, x, 7.2, 0));
-      group.add(cylinder(1.85, 0.7, MAT.jetDark, x, 10.1, 0));
+      shell.add(cylinder(1.8, 5.4, MAT.navyDark, x, 7.2, 0));
+      shell.add(cylinder(1.85, 0.7, MAT.jetDark, x, 10.1, 0));
     }
     // Radar mast, lattice look from three thin legs and a yardarm.
     for (const [x, z] of [[-2, 0], [-1.2, 1], [-1.2, -1]]) {
       const leg = cylinder(0.16, 14, MAT.steel, x, 14, z, 6);
       leg.rotation.z = (z === 0 ? 0 : (x < -1.5 ? 0.12 : -0.12));
-      group.add(leg);
+      shell.add(leg);
     }
-    group.add(box(0.5, 0.4, 8, MAT.steel, -2, 19, 0));
-    group.add(box(0.7, 2.4, 0.9, MAT.navyDark, -2, 20.6, 0));
+    shell.add(box(0.5, 0.4, 8, MAT.steel, -2, 19, 0));
+    shell.add(box(0.7, 2.4, 0.9, MAT.navyDark, -2, 20.6, 0));
     // Two 5-inch turrets and one aft mount.
     const turret = (x, facing) => {
       const base = cylinder(2.6, 1.1, MAT.navyDark, x, 1.2, 0, 12);
-      group.add(base);
-      group.add(box(5.6, 2.2, 4.8, MAT.navy, x, 2.6, 0));
+      shell.add(base);
+      shell.add(box(5.6, 2.2, 4.8, MAT.navy, x, 2.6, 0));
       const barrel = cylinder(0.3, 9, MAT.steel, x + facing * 6, 3.1, 0, 8);
       barrel.rotation.z = Math.PI / 2;
-      group.add(barrel);
+      shell.add(barrel);
       const brake = cylinder(0.42, 0.9, MAT.jetDark, x + facing * 10, 3.1, 0, 8);
       brake.rotation.z = Math.PI / 2;
-      group.add(brake);
+      shell.add(brake);
     };
     turret(length * 0.34, 1);
     turret(-length * 0.36, -1);
     // Missile canisters amidships and a CIWS dome.
-    group.add(box(6.4, 2.2, 7.4, MAT.navyDark, -4, 3.0, 0));
-    for (let i = 0; i < 3; i++) group.add(box(1.2, 1.2, 6.8, MAT.jetDark, -6 + i * 2, 3.2, 0));
-    group.add(cylinder(1.5, 2.4, MAT.steel, 10, 2.0, 0, 12));
+    shell.add(box(6.4, 2.2, 7.4, MAT.navyDark, -4, 3.0, 0));
+    for (let i = 0; i < 3; i++) shell.add(box(1.2, 1.2, 6.8, MAT.jetDark, -6 + i * 2, 3.2, 0));
+    shell.add(cylinder(1.5, 2.4, MAT.steel, 10, 2.0, 0, 12));
     // Ship's boats and rail posts along the deck edge.
     for (const side of [-1, 1]) {
-      group.add(box(6, 1.5, 2.2, MAT.navyDark, -6, 4.4, side * 4.6));
-      for (let i = -3; i <= 3; i++) group.add(cylinder(0.08, 1.4, MAT.steel, i * 12, 1.1, side * beam * 0.4, 5));
+      shell.add(box(6, 1.5, 2.2, MAT.navyDark, -6, 4.4, side * 4.6));
+      for (let i = -3; i <= 3; i++) shell.add(cylinder(0.08, 1.4, MAT.steel, i * 12, 1.1, side * beam * 0.4, 5));
     }
     // Bow wake: one foam sheet that trails behind the hull.
     const wake = new THREE.Mesh(new THREE.PlaneGeometry(14, 90), MAT.wake);
     wake.rotation.x = -Math.PI / 2;
     wake.position.set(-66, 0.25, 0);
-    group.add(wake);
+    wake.userData.keepWithGroup = true;
+    shell.add(wake);
     const bowFoam = new THREE.Mesh(new THREE.PlaneGeometry(18, 22), MAT.foam);
     bowFoam.rotation.x = -Math.PI / 2;
     bowFoam.position.set(length * 0.4, 0.3, 0);
-    group.add(bowFoam);
-    group.userData.hullLength = length;
-    group.userData.beam = beam;
-    mergeStaticParts(group);
+    bowFoam.userData.keepWithGroup = true;
+    shell.add(bowFoam);
+    // The fight uses the real hull size of the destroyer file.
+    group.userData.hullLength = 154;
+    group.userData.beam = 20;
+    group.add(shell);
+    mergeStaticParts(shell);
+    dressModel(group, 'destroyer', { shell, length: 154, beam: 20 });
     return group;
   }
 
   function buildCarrier() {
     const group = new THREE.Group();
+    const shell = new THREE.Group();
+    shell.userData.codeShell = true;
     const length = 272, beam = 36, freeboard = 10;
-    group.add(new THREE.Mesh(hullGeometry(length, beam, freeboard + 6), MAT.navyDark));
+    shell.add(new THREE.Mesh(hullGeometry(length, beam, freeboard + 6), MAT.navyDark));
     const boot = new THREE.Mesh(hullGeometry(length + 0.3, beam + 0.3, 6), MAT.hullRed);
     boot.position.y = -freeboard;
-    group.add(boot);
+    shell.add(boot);
     // Flight deck: a wide slab with an angled landing strip, 8 m over the water.
     const deckY = 8;
     // Hangar walls fill the space between the hull top and the flight deck.
-    group.add(box(length * 0.9, deckY, beam * 1.35, MAT.navy, -6, deckY / 2, 3));
-    group.add(box(length * 0.96, 1.4, beam * 1.7, MAT.deck, -6, deckY, 3));
+    shell.add(box(length * 0.9, deckY, beam * 1.35, MAT.navy, -6, deckY / 2, 3));
+    shell.add(box(length * 0.96, 1.4, beam * 1.7, MAT.deck, -6, deckY, 3));
     // White deck-edge lines and the bow number.
-    for (const side of [-1, 1]) group.add(box(length * 0.9, 0.2, 0.8, MAT.deckLine, -6, deckY + 0.78, side * 29));
+    for (const side of [-1, 1]) shell.add(box(length * 0.9, 0.2, 0.8, MAT.deckLine, -6, deckY + 0.78, side * 29));
     const numberTexture = makeTexture((ctx, size) => {
       ctx.clearRect(0, 0, size, size);
       ctx.fillStyle = '#e8eef0';
@@ -282,25 +353,25 @@ export function createWarfare(options) {
     const number = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshBasicMaterial({ map: numberTexture, transparent: true }));
     number.rotation.x = -Math.PI / 2;
     number.position.set(length * 0.34, deckY + 0.82, 0);
-    group.add(number);
+    shell.add(number);
     const angled = box(150, 0.2, 6, MAT.deckLine, -24, deckY + 0.76, 5);
     angled.rotation.y = -0.09;
-    group.add(angled);
+    shell.add(angled);
     // Dashed centreline.
     for (let i = -7; i <= 7; i++) {
       const dash = box(7, 0.24, 0.9, MAT.deckLine, i * 15, deckY + 0.78, -6);
       dash.rotation.y = -0.05;
-      group.add(dash);
+      shell.add(dash);
     }
     // Island on the starboard side, with the bridge glass and a mast.
-    group.add(box(34, 17, 12, MAT.navy, -18, deckY + 8.6, 26));
-    group.add(box(34.3, 2.2, 12.3, MAT.glass, -18, deckY + 14, 26));
-    group.add(box(14, 8, 9, MAT.navyDark, -24, deckY + 19.6, 26));
-    group.add(cylinder(0.3, 20, MAT.steel, -30, deckY + 26.6, 26, 6));
-    group.add(box(0.5, 0.5, 10, MAT.steel, -30, deckY + 35.6, 26));
+    shell.add(box(34, 17, 12, MAT.navy, -18, deckY + 8.6, 26));
+    shell.add(box(34.3, 2.2, 12.3, MAT.glass, -18, deckY + 14, 26));
+    shell.add(box(14, 8, 9, MAT.navyDark, -24, deckY + 19.6, 26));
+    shell.add(cylinder(0.3, 20, MAT.steel, -30, deckY + 26.6, 26, 6));
+    shell.add(box(0.5, 0.5, 10, MAT.steel, -30, deckY + 35.6, 26));
     for (const x of [-4, 4]) {
-      group.add(cylinder(2, 5.4, MAT.navyDark, x, deckY + 2.6, 26));
-      group.add(cylinder(2.05, 0.6, MAT.jetDark, x, deckY + 5.3, 26));
+      shell.add(cylinder(2, 5.4, MAT.navyDark, x, deckY + 2.6, 26));
+      shell.add(cylinder(2.05, 0.6, MAT.jetDark, x, deckY + 5.3, 26));
     }
     // Parked fighters on deck, small and dark against the markings.
     for (const [x, z, yaw] of [[70, -10, 0.2], [42, -12, -0.1], [-6, -14, 0.15], [18, 18, 0.5]]) {
@@ -312,37 +383,42 @@ export function createWarfare(options) {
       jet.add(box(3, 1.2, 1.4, MAT.canopy, 3.2, 1.0, 0));
       jet.position.set(x, deckY + 1.7, z);
       jet.rotation.y = yaw;
-      group.add(jet);
+      shell.add(jet);
     }
     // A deck crane gives the flight deck a sense of scale.
-    group.add(cylinder(1.6, 2.8, MAT.steel, 40, deckY + 2, 24));
+    shell.add(cylinder(1.6, 2.8, MAT.steel, 40, deckY + 2, 24));
     // Wake as wide as the hull.
     const wake = new THREE.Mesh(new THREE.PlaneGeometry(30, 170), MAT.wake);
     wake.rotation.x = -Math.PI / 2;
     wake.position.set(-150, 0.25, 0);
-    group.add(wake);
-    group.userData.hullLength = length;
-    group.userData.beam = beam;
-    mergeStaticParts(group);
+    wake.userData.keepWithGroup = true;
+    shell.add(wake);
+    group.userData.hullLength = 326;
+    group.userData.beam = 87;
+    group.add(shell);
+    mergeStaticParts(shell);
+    dressModel(group, 'carrier', { shell, length: 326, beam: 87 });
     return group;
   }
 
   // --- enemy fighter ----------------------------------------------------------
   function buildFighter() {
     const group = new THREE.Group();
+    const shell = new THREE.Group();
+    shell.userData.codeShell = true;
     // Fuselage, nose and intakes.
     const body = cylinder(1.05, 13, MAT.jet, 0, 0, 0, 14);
     body.rotation.z = Math.PI / 2;
-    group.add(body);
+    shell.add(body);
     const nose = new THREE.Mesh(new THREE.ConeGeometry(1.02, 4.6, 14), MAT.jetDark);
     nose.rotation.z = -Math.PI / 2;
     nose.position.x = 8.6;
-    group.add(nose);
+    shell.add(nose);
     // Cockpit canopy sits just ahead of the wing root.
     const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.15, 14, 10), MAT.canopy);
     canopy.scale.set(2.5, 0.8, 0.9);
     canopy.position.set(4.2, 1.0, 0);
-    group.add(canopy);
+    shell.add(canopy);
     // Delta wing, swept back from the root.
     const wingShape = new THREE.Shape();
     wingShape.moveTo(2.6, 0);
@@ -356,36 +432,39 @@ export function createWarfare(options) {
       const wing = new THREE.Mesh(wingGeo, MAT.jet);
       wing.position.set(0, -0.2, side * 0.9);
       if (side < 0) wing.scale.z = -1;
-      group.add(wing);
+      shell.add(wing);
       // Red band at each wing tip and a small missile rail.
-      group.add(box(2.2, 0.28, 1.1, MAT.jetRed, -3.2, 0, side * 6.2));
-      group.add(cylinder(0.22, 4.4, MAT.missile, 0.8, -0.55, side * 4.4, 8));
+      shell.add(box(2.2, 0.28, 1.1, MAT.jetRed, -3.2, 0, side * 6.2));
+      shell.add(cylinder(0.22, 4.4, MAT.missile, 0.8, -0.55, side * 4.4, 8));
     }
     // Twin canted tails.
     for (const side of [-1, 1]) {
       const tail = box(3.6, 4.4, 0.24, MAT.jetDark, -4.6, 2.0, side * 1.6);
       tail.rotation.z = -0.38;
       tail.rotation.y = side * 0.32;
-      group.add(tail);
+      shell.add(tail);
     }
     // Engine nozzles and afterburner cones.
     for (const side of [-1, 1]) {
       const nozzle = cylinder(0.78, 2.2, MAT.steel, -6.9, 0, side * 1.1, 12);
       nozzle.rotation.z = Math.PI / 2;
-      group.add(nozzle);
+      shell.add(nozzle);
       const flame = new THREE.Mesh(new THREE.ConeGeometry(0.62, 3.4, 10), MAT.flame);
       flame.rotation.z = Math.PI / 2;
       flame.position.set(-9.4, 0, side * 1.1);
-      group.add(flame);
+      flame.userData.keepWithGroup = true;
+      shell.add(flame);
       group.userData.flames = group.userData.flames || [];
       group.userData.flames.push(flame);
     }
     // Red star-ish roundel on the upper wing, made from a flat disc.
     for (const side of [-1, 1]) {
       const roundel = cylinder(0.9, 0.08, MAT.jetRed, -1.4, 0.05, side * 3.4, 12);
-      group.add(roundel);
+      shell.add(roundel);
     }
-    mergeStaticParts(group);
+    group.add(shell);
+    mergeStaticParts(shell);
+    dressModel(group, 'fighter', { shell, length: 16.4, centerY: true });
     return group;
   }
 

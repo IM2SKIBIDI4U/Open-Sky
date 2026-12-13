@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyCameraMode, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=209';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
-import { createWarfare } from './warfare.js?v=4';
+import { createWarfare } from './warfare.js?v=5';
 import { createPhotographicPipeline } from './photographic.js?v=3';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
