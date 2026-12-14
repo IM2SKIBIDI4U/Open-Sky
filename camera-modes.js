@@ -54,7 +54,7 @@ function updateButton() {
   const button = document.getElementById('camera-mode-button');
   if (button) {
     button.textContent = `CAM ${selected + 1}/${modes.length}: ${modes[selected].label} · C`;
-    button.setAttribute('aria-label', `Camera mode ${selected + 1} of ${modes.length}: ${modes[selected].label}. Press C to change, or use the number keys.`);
+    button.setAttribute('aria-label', `Camera mode ${selected + 1} of ${modes.length}: ${modes[selected].label}. Press C to change.`);
   }
 }
 
@@ -155,12 +155,12 @@ function install() {
   });
   document.getElementById('hud')?.append(button);
   button.addEventListener('click', cycleCameraMode);
+  // C is the only camera key. The number row now sets the throttle, so the
+  // camera never answers to 1-7.
   window.addEventListener('keydown', (event) => {
     if (event.target.matches('input, textarea, select, button')) return;
     const key = event.key.toLowerCase();
-    if (key === 'c' && !event.repeat) { cycleCameraMode(); return; }
-    const digit = Number(key);
-    if (Number.isInteger(digit) && digit >= 1 && digit <= modes.length) selectCameraMode(digit - 1);
+    if (key === 'c' && !event.repeat) cycleCameraMode();
   });
   updateButton();
 }

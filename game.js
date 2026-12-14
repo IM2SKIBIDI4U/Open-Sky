@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
-import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=214';
+import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
 import { createWarfare } from './warfare.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=3';
@@ -420,9 +420,19 @@ const FLIGHT = {
 };
 const FLIGHT_ROTATE_SPEED = FLIGHT.rotateSpeed;
 const FLIGHT_RHO0 = 1.225;
+// Full power stops at 90 per cent. The last tenth of travel is left as margin,
+// the way a real pilot leaves the throttles off the stops.
+const FLIGHT_MAX_THROTTLE = 0.9;
 const wrapAngle = (angle) => THREE.MathUtils.euclideanModulo(angle + Math.PI, Math.PI * 2) - Math.PI;
 let flightThrottle = 0;
 let flightAirborneGrace = 0;
+// One place sets the throttle, so W, S, the touch buttons, the number row and
+// the debug hook all obey the same 0 to 90 per cent limit.
+function setFlightThrottle(value, announce = false) {
+  flightThrottle = THREE.MathUtils.clamp(Number(value) || 0, 0, FLIGHT_MAX_THROTTLE);
+  if (announce) showCityHint('THROTTLE ' + Math.round(flightThrottle * 100) + '%', 900);
+  return flightThrottle;
+}
 let flightModeActive = false;
 let flightTime = 0;
 let planeTas = 0;          // true airspeed, m/s
@@ -7342,6 +7352,12 @@ if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) even
 if (key === 'escape' && running) { togglePause(); return; }
 if (key === 'p' && running && !event.repeat) { toggleCityMinimapSize(); return; }
 if (key === 'm' && running && flightModeActive && !event.repeat) { toggleFlightChart(); return; }
+// Throttle detents: 1 is 10 per cent, 2 is 20, up to 9 at 90, and 0 shuts the
+// throttle on a stopped aircraft or lets a landing rollout slow down.
+if (flightModeActive && running && !event.repeat && /^[0-9]$/.test(key)) {
+  setFlightThrottle(Number(key) / 10, true);
+  return;
+}
 if (key === 'arrowleft' || key === 'a') setControl('left', true);
 if (key === 'arrowright' || key === 'd') setControl('right', true);
 if (key === 'q') setControl('rudderLeft', true);
@@ -13296,8 +13312,8 @@ function updateCityAircraft(dt, stats) {
   const steer = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   const pitchInput = (keys.pitchUp ? 1 : 0) - (keys.pitchDown ? 1 : 0);
   const rudder = (keys.rudderRight ? 1 : 0) - (keys.rudderLeft ? 1 : 0);
-  if (keys.accelerate) flightThrottle = Math.min(1, flightThrottle + 0.55 * dt);
-  if (keys.brake) flightThrottle = Math.max(0, flightThrottle - 0.8 * dt);
+  if (keys.accelerate) setFlightThrottle(flightThrottle + 0.55 * dt);
+  if (keys.brake) setFlightThrottle(flightThrottle - 0.8 * dt);
   flightTime += dt;
   // Arcade boost: a short burst of extra thrust that recharges in flight. It
   // only works in the air, so it cannot be used to skip the takeoff roll.
@@ -14500,7 +14516,7 @@ window.__cityPlacePlane = (x, z, altitude, heading = planeHeading, speed = plane
   planeHeading = heading;
   planeTas = speed;
   planeSpeedMps = speed;
-  flightThrottle = throttle;
+  setFlightThrottle(throttle);
   planePitch = 0.02;
   planeRoll = 0;
   planeRollRate = 0;
