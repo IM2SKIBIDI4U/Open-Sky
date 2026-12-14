@@ -111,7 +111,13 @@ export function createWarfare(options) {
     onPlayerHit,
     onHint,
     onComplete,
-    playTone
+    playTone,
+    // Arena support: the remote aircraft belong to the game, not to this module,
+    // so they arrive as 3D groups. A shot may lock and hit them; the arena layer
+    // decides the damage, the score and the respawn. onWeaponFire reports every
+    // shot that actually left the aircraft.
+    getArenaTargets,
+    onWeaponFire
   } = options;
 
   const root = new THREE.Group();
@@ -131,6 +137,7 @@ export function createWarfare(options) {
     missileRegen: 0,
     gunCooldown: 0,
     gunHeld: false,
+    pvp: false,
     hitFlash: 0,
     started: false,
     banner: 0
@@ -798,6 +805,15 @@ export function createWarfare(options) {
     return new THREE.Vector3(Math.sin(h), 0, Math.cos(h));
   }
 
+  // Remote pilots in an arena match. Only groups that are still in the scene
+  // count, so a pilot who leaves the room stops being a lockable target.
+  function arenaTargetGroups() {
+    if (!getArenaTargets) return [];
+    let list = [];
+    try { list = getArenaTargets() || []; } catch { return []; }
+    return list.filter((group) => group && group.isObject3D && group.visible !== false);
+  }
+
   function nearestTarget(maxRange = 2600, maxAngle = 0.42) {
     const player = getPlayer();
     if (!player || !player.rig) return null;
@@ -825,14 +841,27 @@ export function createWarfare(options) {
       const score = range + angle * 2000 + 600;
       if (score < bestScore) { bestScore = score; best = { ...ship, isShip: true, range }; }
     }
+    // A rival pilot is worth a lock like a fighter, and sits between the two
+    // score weights so ships still win when both are in the cone.
+    for (const group of arenaTargetGroups()) {
+      const delta = group.position.clone().sub(origin);
+      const range = delta.length();
+      if (range > maxRange) continue;
+      const angle = Math.acos(clamp(delta.normalize().dot(nose), -1, 1));
+      if (angle > maxAngle) continue;
+      const score = range + angle * 2200 + 200;
+      if (score < bestScore) { bestScore = score; best = { group, alive: true, isArena: true, range }; }
+    }
     return best;
   }
 
   function refreshLock() {
     if (state.lock) {
-      const stillThere = state.lock.isShip
-        ? ships.includes(state.lock) && !state.lock.dead
-        : enemies.includes(state.lock) && state.lock.alive;
+      const stillThere = state.lock.isArena
+        ? !!(state.lock.alive && state.lock.group && state.lock.group.visible !== false)
+        : state.lock.isShip
+          ? ships.includes(state.lock) && !state.lock.dead
+          : enemies.includes(state.lock) && state.lock.alive;
       if (stillThere) {
         const player = getPlayer();
         if (player && player.rig) {
@@ -906,6 +935,15 @@ export function createWarfare(options) {
         if (distance <= maxDistance && (!best || distance < best.distance)) best = { ship, distance, point: point.clone() };
       }
     }
+    // Rival pilots take the visual hit (sparks, tracer stop). The arena layer
+    // owns the shield and reports the kill, so no damage is applied here.
+    for (const group of arenaTargetGroups()) {
+      const sphere = new THREE.Sphere(group.position.clone(), 8);
+      if (ray.intersectSphere(sphere, point)) {
+        const distance = origin.distanceTo(point);
+        if (distance <= maxDistance && (!best || distance < best.distance)) best = { arena: group, distance, point: point.clone() };
+      }
+    }
     return best;
   }
 
@@ -935,6 +973,7 @@ export function createWarfare(options) {
       }
     }
     if (state.gunAmmo % 6 === 0 && playTone) playTone(220 + Math.random() * 40, 0.03, 'square', 0.015);
+    if (onWeaponFire) onWeaponFire('gun');
   }
 
   function fireMissile() {
@@ -978,6 +1017,7 @@ export function createWarfare(options) {
       smokeTimer: 0
     });
     if (playTone) playTone(520, 0.22, 'sawtooth', 0.04);
+    if (onWeaponFire) onWeaponFire('missile');
   }
 
   function hitPlayer(amount) {
@@ -1352,11 +1392,16 @@ export function createWarfare(options) {
     ensureHud();
     if (!state.started) {
       state.started = true;
-      spawnShips();
-      spawnEnemies();
+      // An arena match has no scripted fleet: every opponent is a real pilot.
+      if (!state.pvp) {
+        spawnShips();
+        spawnEnemies();
+      }
       state.banner = 8;
       refreshLock();
-      if (onHint) onHint('COMBAT PATROL · LEFT CLICK GUNS · RIGHT CLICK MISSILE · SINK SHIPS · DOWN FIGHTERS', 7000);
+      if (onHint) onHint(state.pvp
+        ? 'ARENA · J OR LEFT CLICK GUNS · K OR RIGHT CLICK MISSILE · FIRST TO 5 KILLS'
+        : 'COMBAT PATROL · LEFT CLICK GUNS · RIGHT CLICK MISSILE · SINK SHIPS · DOWN FIGHTERS', 7000);
     } else {
       // Re-entering the cockpit: keep the war, refill the aircraft.
       state.hull = 100;
@@ -1399,7 +1444,7 @@ export function createWarfare(options) {
     shipFlak(dt);
     updateFallingEnemies(dt);
     updateEffects(dt);
-    respawnEnemies(dt);
+    if (!state.pvp) respawnEnemies(dt);
     // A damaged aircraft trails smoke, so the pilot can see the damage.
     if (state.hull < 45 && player.alive) {
       state.damageSmoke = (state.damageSmoke || 0) - dt;
@@ -1414,6 +1459,22 @@ export function createWarfare(options) {
       if (onComplete) onComplete();
     }
     updateHud(dt);
+  }
+
+  // Switch the module between the scripted patrol and a pilot-versus-pilot
+  // match. Clearing the scripted units is what makes the enemy readout in the
+  // HUD mean real pilots instead of AI.
+  function setPvp(active) {
+    state.pvp = !!active;
+    if (!state.pvp) return;
+    for (const ship of ships) root.remove(ship.group);
+    for (const enemy of enemies) root.remove(enemy.group);
+    ships.length = 0;
+    enemies.length = 0;
+    state.lock = null;
+    state.hull = 100;
+    state.complete = false;
+    state.banner = 0;
   }
 
   function setActive(active) {
@@ -1440,7 +1501,7 @@ export function createWarfare(options) {
   }
 
   return {
-    update, setActive, resetPlayer, getStats, state, ships, enemies,
+    update, setActive, setPvp, resetPlayer, getStats, state, ships, enemies,
     // Test hooks: the same calls the mouse and the K key make.
     fireGuns, fireMissile,
     setGunHeld: (held) => { state.gunHeld = !!held; }

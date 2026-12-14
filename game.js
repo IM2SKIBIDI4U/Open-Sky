@@ -4,8 +4,8 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=214';
-import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=9';
-import { createWarfare } from './warfare.js?v=8';
+import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=10';
+import { createWarfare } from './warfare.js?v=9';
 import { createPhotographicPipeline } from './photographic.js?v=4';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
@@ -1841,7 +1841,10 @@ function finishLoadingScreen() {
   $('loading-progress').setAttribute('aria-valuenow', '100');
   $('loading-message').textContent = 'Ready! Airport and aircraft are loaded.';
   $('loading-screen').classList.add('hidden');
-  $('main-menu').classList.remove('hidden');
+  // The arena front end owns the menu now: it opens sign-in or the home screen.
+  // The old menu stays as a fallback if the new module did not load.
+  if (window.__arenaUI?.boot) window.__arenaUI.boot();
+  else $('main-menu').classList.remove('hidden');
   scheduleVehicleModelLoads();
   probeProxyNetwork();
 }
@@ -3162,7 +3165,14 @@ function showMenu() {
   actualSpeed = 0;
   nitroActive = false;
   Object.keys(keys).forEach((key) => { keys[key] = false; });
-  showPage('main-menu');
+  // The arena front end replaces the old main menu. showPage('') clears every
+  // engine overlay so the new home screen is the only thing on screen.
+  if (window.__arenaUI?.showHome) {
+    showPage('');
+    window.__arenaUI.showHome();
+  } else {
+    showPage('main-menu');
+  }
 }
 function showGarage() { if (running) { running = false; paused = false; } updateHealthHudVisibility(); renderGarage(); showPage('garage-page'); }
 function showSettings() { if (running) { running = false; paused = false; } updateHealthHudVisibility(); syncSettings(); showPage('settings-page'); }
@@ -11579,6 +11589,11 @@ function finishFlightCrashRagdoll() {
     showCityHint('CRASH · ' + state.reason + ' · PRESS F TO RESTART TRAINING', 4800);
     return;
   }
+  if (arenaModeActive) {
+    // A crash is a death in an arena match too: the arena scores it, and the
+    // pilot is back in the air a few seconds later.
+    try { window.__arenaCrash?.(); } catch { /* the match still ends */ }
+  }
   showCityHint('CRASH · ' + state.reason + ' · PRESS F TO RESET ON THE RUNWAY', 4800);
 }
 
@@ -12243,11 +12258,177 @@ function ensureWarfare() {
       refreshWallet();
       showCityHint('PATROL COMPLETE \u00B7 FLEET SUNK \u00B7 \u25C6 2,500 BONUS', 7000);
     },
-    playTone
+    playTone,
+    // Arena hooks: the rival aircraft are drawn by the multiplayer code, so the
+    // game hands their groups to the war module and reports every shot fired.
+    getArenaTargets: () => (arenaModeActive ? [...multiplayerRigs.values()] : []),
+    onWeaponFire: (kind) => { if (arenaWeaponHook) arenaWeaponHook(kind); }
   });
   window.__war = warfare;
   return warfare;
 }
+
+// --- arena bridge ------------------------------------------------------------
+// The new front end (arena/*.js) is a separate module and cannot see the flight
+// state in this file. This object is the whole surface it uses: start a match,
+// respawn, read the pose, and hear every shot. Nothing else is exposed.
+let arenaModeActive = false;
+let arenaWeaponHook = null;
+const ARENA_RING_RADIUS = 900;
+const ARENA_CEILING = 420;
+
+// Pilots start on a ring around the airport, all facing the middle, so the two
+// flights meet head on within a few seconds instead of hunting an empty sky.
+function arenaSpawn(index, count) {
+  const base = cityAirport?.spawn || { x: 0, y: 4, z: 0 };
+  const slots = Math.max(2, count || 2);
+  const angle = (index % slots) / slots * Math.PI * 2 + Math.PI * 0.25;
+  return {
+    x: base.x + Math.sin(angle) * ARENA_RING_RADIUS,
+    z: base.z + Math.cos(angle) * ARENA_RING_RADIUS,
+    altitude: (base.y || 4) + ARENA_CEILING,
+    heading: wrapAngle(angle + Math.PI)
+  };
+}
+
+function placeArenaAircraft(spawn) {
+  if (!cityPlaneRig) return false;
+  clearFlightCrashRagdoll();
+  flightWrecked = false;
+  cityPlaneRig.visible = true;
+  cityPlaneRig.position.set(spawn.x, spawn.altitude + FLIGHT_VISUAL_LIFT, spawn.z);
+  cityPlaneRig.rotation.set(0, spawn.heading, 0);
+  planeHeading = spawn.heading;
+  planeAltitude = spawn.altitude;
+  planePitch = 0;
+  planeRoll = 0;
+  planeVerticalSpeed = 0;
+  planeGrounded = false;
+  planeOnWater = false;
+  planeSpeedMps = 62;
+  planeTas = 62;
+  planeGs = 62;
+  planeGamma = 0;
+  planeAlpha = 0.04;
+  planeRollRate = 0;
+  planePitchRate = 0;
+  planeBeta = 0;
+  flightElevator = 0;
+  planeFlaps = 0;
+  planeGearDown = false;
+  planeTrim = 0;
+  planeLoadG = 1;
+  planeStalled = false;
+  planeOverspeed = false;
+  planeVelX = Math.sin(spawn.heading) * planeSpeedMps;
+  planeVelZ = Math.cos(spawn.heading) * planeSpeedMps;
+  flightThrottle = 0.8;
+  flightAirborneGrace = 1.5;
+  flightBounces = 0;
+  flightRotateCalled = true;
+  player.position.copy(cityPlaneRig.position);
+  player.rotation.set(0, spawn.heading, 0);
+  player.visible = false;
+  cityHeading = spawn.heading;
+  citySpeedMps = planeSpeedMps;
+  actualSpeed = planeSpeedMps * 3.6;
+  return true;
+}
+
+function refillArenaAircraft() {
+  const war = ensureWarfare();
+  if (!war) return;
+  war.state.gunAmmo = 640;
+  war.state.missileAmmo = 6;
+  war.state.hull = 100;
+  war.state.hitFlash = 0;
+  war.state.gunHeld = false;
+}
+
+function arenaPose() {
+  if (!cityPlaneRig) return { x: 0, y: 0, z: 0, heading: 0, pitch: 0, roll: 0, speed: 0, alive: false };
+  return {
+    x: cityPlaneRig.position.x,
+    y: cityPlaneRig.position.y,
+    z: cityPlaneRig.position.z,
+    heading: planeHeading,
+    pitch: planePitch,
+    roll: planeRoll,
+    speed: planeSpeedMps,
+    alive: !flightWrecked
+  };
+}
+
+function startArenaFlight({ mode, spawnIndex } = {}) {
+  if (!cityWorldReady || !cityAirport) return false;
+  arenaModeActive = true;
+  ensureWarfare()?.setPvp(true);
+  // startGame() puts the pilot back in a clean cockpit; the air spawn replaces
+  // the runway one right after it, so a second match starts the same way.
+  if (!running || !flightModeActive) startGame();
+  if (!flightModeActive || !cityPlaneRig) {
+    arenaModeActive = false;
+    ensureWarfare()?.setPvp(false);
+    return false;
+  }
+  const count = mode === '2v2' ? 4 : 2;
+  placeArenaAircraft(arenaSpawn(spawnIndex || 0, count));
+  refillArenaAircraft();
+  showCityHint(mode === '2v2'
+    ? '2 V 2 SQUAD · FIRST TO 5 KILLS · COVER YOUR WINGMAN'
+    : '1 V 1 DUEL · FIRST TO 5 KILLS · J GUNS · K MISSILE', 5200);
+  return true;
+}
+
+function respawnArenaFlight() {
+  if (!arenaModeActive || !cityPlaneRig) return false;
+  ensureWarfare()?.setPvp(true);
+  placeArenaAircraft(arenaSpawn(Math.floor(Math.random() * 4), 4));
+  refillArenaAircraft();
+  return true;
+}
+
+function stopArenaFlight() {
+  arenaModeActive = false;
+  ensureWarfare()?.setPvp(false);
+  running = false;
+  paused = false;
+  leaveFlightSim();
+  updateHealthHudVisibility();
+  showPage('');
+  actualSpeed = 0;
+  Object.keys(keys).forEach((key) => { keys[key] = false; });
+}
+
+// One bridge object for the new front end. Every call is guarded, so a missing
+// module or a bad option can never freeze the 3D loop.
+window.__openSky = {
+  version: 2,
+  startArena(options) {
+    try { return startArenaFlight(options || {}); }
+    catch (error) { console.warn('Arena start failed', error); return false; }
+  },
+  arenaRespawn() { return respawnArenaFlight(); },
+  arenaEnd() { stopArenaFlight(); },
+  pose() { return arenaPose(); },
+  stats() { return warfare ? warfare.getStats() : { hull: 100, gunAmmo: 640, missileAmmo: 6 }; },
+  setWeaponHook(fn) { arenaWeaponHook = typeof fn === 'function' ? fn : null; },
+  inArena() { return arenaModeActive; },
+  ui: {
+    home: () => showMenu(),
+    freeFlight: () => {
+      arenaModeActive = false;
+      ensureWarfare()?.setPvp(false);
+      startGame();
+    },
+    hangar: () => showHangar(),
+    missions: () => showMissions(),
+    training: () => showTraining(),
+    settings: () => showSettings(),
+    servers: () => showServersPage()
+  }
+};
+
 function enterFlightSim() {
   if (!cityWorldReady || !cityPlaneRig || !cityAirport) return false;
   ensureFlightHud();
@@ -12268,7 +12449,9 @@ function enterFlightSim() {
   if (cityCrimeHud) cityCrimeHud.style.display = 'none';
   if (cityChaseReasonHud) cityChaseReasonHud.style.display = 'none';
   resetAircraftToRunway();
-  ensureMultiplayerConnection();
+  // An arena match already holds its own room: reconnecting here would drop
+  // every opponent the moment the flight starts.
+  if (!arenaModeActive) ensureMultiplayerConnection();
   // The driving camera is clipped at 220 m; from the air the city has to stay
   // visible, so flight mode opens the far plane and the fog with it.
   camera.far = 1600;
