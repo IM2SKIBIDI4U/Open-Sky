@@ -77,11 +77,18 @@ password join the same room.
 Your callsign in the room is set in **Settings**.
 
 The room needs a network that allows a website to open a live connection to a
-server. A school or office proxy can block the usual ports. The game therefore
-opens four connections, and two of them use the normal web port 443, which a
-proxy almost always allows. If the status still says **NO SERVER**, the proxy
-blocks all of them: turn the proxy off, or ask the network staff to allow
-`wss://demo.tbmq.io` and `wss://public.cloud.shiftr.io`.
+server. A school or office proxy can block the ports the brokers use. The game
+opens two brokers at the start and adds one more if they stay silent. If the
+status still says **NO SERVER**, the proxy blocks all of them: turn the proxy
+off, or ask the network staff to allow these three names:
+
+- `wss://broker.hivemq.com:8884/mqtt`
+- `wss://broker.emqx.io:8084/mqtt`
+- `wss://demo.tbmq.io/mqtt`
+
+A room that opens in about six seconds is normal, so wait before you give up.
+If the room says **connecting** for more than ten seconds, the game replaces the
+stalled connection by itself.
 
 ## Airports and walking
 
