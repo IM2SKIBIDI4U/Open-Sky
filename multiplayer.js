@@ -31,11 +31,9 @@ const BROKERS = [
   { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: false },
   { url: 'wss://demo.tbmq.io/mqtt', options: {}, backup: true }
 ];
-const BACKUP_AFTER_MS = 4000;
-// A public broker can stall a socket read for many seconds while its connect
-// acknowledgement is on the way. A client that is still not connected after this
-// long is replaced, so a stuck socket never holds a pilot out of the room.
-const CONNECT_STALL_MS = 5000;
+// One broker is tried at a time. A public broker on a slow network can take ten
+// seconds to answer, so a second socket is opened only after this long.
+const OPEN_TIMEOUT_MS = 9000;
 // When every broker stays silent this long, a locked-down proxy is the most
 // likely cause, so the room says so in plain words instead of "offline" for good.
 const BLOCKED_HINT_MS = 20000;
@@ -66,12 +64,11 @@ export const net = {
   online: new Set(),        // broker urls that are connected now
   seatTimer: 0,
   retryTimer: 0,
-  backupTimer: 0,
-  backupsOpen: false,
-  stallTimer: 0,
+  openTimer: 0,
+  candidateIndex: 0,
+  warnAt: new Map(),        // broker url -> time it was named in the console
   seatLostTimer: 0,
   seatLost: false,
-  warned: new Set(),        // broker urls already named in the console
   retries: 0,
   lastSend: 0,
   connectToken: 0
@@ -152,10 +149,8 @@ function clearTimers() {
   net.slowTimer = 0;
   clearTimeout(net.retryTimer);
   net.retryTimer = 0;
-  clearTimeout(net.backupTimer);
-  net.backupTimer = 0;
-  clearTimeout(net.stallTimer);
-  net.stallTimer = 0;
+  clearTimeout(net.openTimer);
+  net.openTimer = 0;
   clearTimeout(net.seatTimer);
   net.seatTimer = 0;
 }
@@ -170,7 +165,8 @@ export function netDisconnect() {
   net.broker = '';
   net.retries = 0;
   net.backupsOpen = false;
-  net.warned.clear();
+  net.candidateIndex = 0;
+  net.warnAt.clear();
   setStatus('offline');
 }
 
@@ -277,27 +273,58 @@ function onSeatReady(token) {
   }, FULL_CHECK_MS);
 }
 
-function scheduleRetry(token) {
-  if (token !== net.connectToken) return;
-  if (net.retryTimer) return;
-  const wait = net.retries > 4 ? RETRY_SLOW_MS : RETRY_MS;
-  net.retryTimer = setTimeout(() => {
-    net.retryTimer = 0;
-    if (token !== net.connectToken) return;
-    net.retries++;
-    if (!net.online.size && net.retries > 4) setStatus('error', 'NO SERVER · CHECK PROXY');
-    // No broker holds the room, so the port-8084/8884 backups are worth a try.
-    if (!net.online.size) net.backupsOpen = true;
-    openMissingBrokers(token);
-  }, wait);
+// One socket at a time: open the next broker in the list, and close the one that
+// did not answer before the next is opened. Several half-open sockets at once is
+// what made the public brokers time out for a pilot on a slow network.
+function stopClient(url) {
+  closeBroker(url);
 }
 
-function openMissingBrokers(token) {
-  if (!mqttConnect) return;
-  for (const spec of BROKERS) {
-    if (spec.backup && !net.backupsOpen) continue;
-    if (!net.clients.has(spec.url)) openBroker(spec, token);
+function advanceBroker(token) {
+  if (token !== net.connectToken) return;
+  clearTimeout(net.openTimer);
+  net.openTimer = 0;
+  if (net.online.size) return;
+  for (const url of [...net.clients.keys()]) stopClient(url);
+  net.candidateIndex++;
+  openCandidate(token);
+}
+
+function openCandidate(token) {
+  if (token !== net.connectToken || !mqttConnect || net.online.size) return;
+  if (net.clients.size) return;
+  if (net.candidateIndex >= BROKERS.length) {
+    if (net.retryTimer) return;
+    net.retries++;
+    if (net.retries >= 2) setStatus('error', 'ROOM SERVER NOT ANSWERING · RETRY');
+    const wait = (net.retries > 3 ? RETRY_SLOW_MS : RETRY_MS) + Math.round(Math.random() * 1500);
+    net.retryTimer = setTimeout(() => {
+      net.retryTimer = 0;
+      if (token !== net.connectToken || net.online.size) return;
+      net.candidateIndex = 0;
+      openCandidate(token);
+    }, wait);
+    return;
   }
+  const spec = BROKERS[net.candidateIndex];
+  openBroker(spec, token);
+  clearTimeout(net.openTimer);
+  net.openTimer = setTimeout(() => {
+    net.openTimer = 0;
+    if (token !== net.connectToken || net.online.size) return;
+    const client = net.clients.get(spec.url);
+    if (client && client.connected) return;
+    noteUnreachable(spec.url, 'no answer in ' + Math.round(OPEN_TIMEOUT_MS / 1000) + ' s');
+    advanceBroker(token);
+  }, OPEN_TIMEOUT_MS);
+}
+
+// A broker that stays silent is named once a minute, not on every attempt.
+function noteUnreachable(url, reason) {
+  const now = performance.now();
+  if (now - (net.warnAt.get(url) || 0) < 60000) return;
+  net.warnAt.set(url, now);
+  console.warn('Multiplayer broker unreachable:', url, reason);
 }
 
 function handleMessage(client, topic, payload) {
@@ -358,17 +385,20 @@ function openBroker(spec, token) {
       keepalive: 20,
       clean: true,
       reconnectPeriod: 0,
-      connectTimeout: 8000,
+      // A slow network needs more than eight seconds for the connect answer.
+      connectTimeout: 15000,
       protocolVersion: 4,
       ...(spec.options || {})
     });
   } catch {
-    scheduleRetry(token);
+    advanceBroker(token);
     return;
   }
   net.clients.set(url, client);
   client.on('connect', () => {
-    if (token !== net.connectToken) { closeBroker(url); return; }
+    if (token !== net.connectToken) { stopClient(url); return; }
+    clearTimeout(net.openTimer);
+    net.openTimer = 0;
     net.online.add(url);
     clearTimeout(net.seatLostTimer);
     net.seatLostTimer = 0;
@@ -398,25 +428,22 @@ function openBroker(spec, token) {
   });
   client.on('message', (receivedTopic, payload) => handleMessage(client, receivedTopic, payload));
   client.on('close', () => {
-    net.online.delete(url);
+    const wasOnline = net.online.delete(url);
+    const wasOpen = net.clients.has(url);
     net.clients.delete(url);
     if (token !== net.connectToken) return;
-    if (!net.online.size && net.status === 'online') seatLost();
+    if (wasOnline && net.status === 'online' && !net.online.size) seatLost();
     if (net.online.size) return;
-    scheduleRetry(token);
+    // A socket that closes before its connect answer just moves the room on.
+    if (wasOpen || !wasOnline) advanceBroker(token);
   });
   client.on('error', (error) => {
-    // One quiet broker must not print a warning on every retry.
-    if (!net.online.size && !net.warned.has(url)) {
-      net.warned.add(url);
-      console.warn('Multiplayer broker unreachable:', url, error?.message || error);
-    }
+    if (!client.connected) noteUnreachable(url, error?.message || 'connect failed');
     if (token !== net.connectToken) return;
-    net.online.delete(url);
-    net.clients.delete(url);
-    try { client.end(true); } catch { /* already closed */ }
-    if (!net.online.size && net.status === 'online') seatLost();
-    scheduleRetry(token);
+    stopClient(url);
+    if (net.online.size) return;
+    if (net.status === 'online') seatLost();
+    advanceBroker(token);
   });
 }
 
@@ -457,15 +484,9 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
     if (token !== net.connectToken || net.online.size) return;
     setStatus('error', 'NO SERVER · PROXY BLOCKS WEBSOCKET · PLAY SOLO');
   }, BLOCKED_HINT_MS);
-  net.backupsOpen = false;
-  openMissingBrokers(token);
-  scheduleStallCheck(token);
-  net.backupTimer = setTimeout(() => {
-    net.backupTimer = 0;
-    if (token !== net.connectToken || net.online.size) return;
-    net.backupsOpen = true;
-    openMissingBrokers(token);
-  }, BACKUP_AFTER_MS);
+  net.candidateIndex = 0;
+  net.retries = 0;
+  openCandidate(token);
   return true;
 }
 
@@ -597,30 +618,6 @@ export function netPublish(state, now = performance.now()) {
 // its own protocol ('a-*'), so a duel needs no second broker connection and no
 // matchmaking service: every pilot in the room already shares this topic.
 // The sender id is added here, so a receiver can never fake it.
-// A slow first broker is replaced by a second connection to the same broker, so
-// the room opens on whichever socket answers first. Every route is tried in turn.
-function replaceStalled(token) {
-  if (token !== net.connectToken || !net.topic || net.status === 'online') return;
-  const stalled = [...net.clients.entries()].filter(([, client]) => !client.connected);
-  let retried = false;
-  for (const [url, client] of stalled) {
-    net.clients.delete(url);
-    try { client.end(true); } catch { /* already closed */ }
-    const spec = BROKERS.find((entry) => entry.url === url);
-    if (spec) { openBroker(spec, token); retried = true; }
-  }
-  if (retried) scheduleStallCheck(token);
-}
-
-function scheduleStallCheck(token) {
-  if (token !== net.connectToken) return;
-  clearTimeout(net.stallTimer);
-  net.stallTimer = setTimeout(() => {
-    net.stallTimer = 0;
-    replaceStalled(token);
-  }, CONNECT_STALL_MS);
-}
-
 export function netSeated() {
   return net.status === 'online' && !net.seatLost;
 }

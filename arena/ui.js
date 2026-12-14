@@ -15,7 +15,7 @@ import {
 import {
   arena, onArenaUpdate, connect, disconnect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=7';
+} from './arena.js?v=8';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
