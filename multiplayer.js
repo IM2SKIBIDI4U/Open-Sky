@@ -53,7 +53,7 @@ export const net = {
   planeId: 'skyhawk',
   capacity: ROOM_CAPACITY,
   peers: new Map(),
-  handlers: { peer: null, gone: null, status: null, hello: null },
+  handlers: { peer: null, gone: null, status: null, hello: null, arena: null },
   clients: new Map(),       // broker url -> mqtt client
   online: new Set(),        // broker urls that are connected now
   seatTimer: 0,
@@ -289,6 +289,13 @@ function handleMessage(client, topic, payload) {
     if (scanState) scanState.note(topic, data);
     return;
   }
+  // Arena and social messages ('a-hello', 'a-start', 'a-hit', ...) carry no
+  // aircraft transform. They go straight to the arena handler and never touch
+  // the peer table, so a chat line cannot move another aircraft.
+  if (typeof data.t === 'string' && data.t.indexOf('a-') === 0) {
+    if (net.handlers.arena) net.handlers.arena(data, String(data.i || '').slice(0, 16));
+    return;
+  }
   const id = String(data.i || '').slice(0, 16);
   if (!id || id === net.id) return;
   const isNew = !net.peers.has(id);
@@ -388,7 +395,8 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
     peer: handlers?.peer || null,
     gone: handlers?.gone || null,
     status: handlers?.status || null,
-    hello: handlers?.hello || null
+    hello: handlers?.hello || null,
+    arena: handlers?.arena || null
   };
   setStatus('connecting');
   // A proxy can drop the first download while it opens its own tunnel, so try
@@ -540,6 +548,27 @@ export function netPublish(state, now = performance.now()) {
       client.publish(net.topic, payload, { qos: 0, retain: false });
       sent = true;
     } catch { /* that broker is closing; the others still carry the state */ }
+  }
+  return sent;
+}
+
+// Publish a small JSON message on the room topic. The arena layer uses this for
+// its own protocol ('a-*'), so a duel needs no second broker connection and no
+// matchmaking service: every pilot in the room already shares this topic.
+// The sender id is added here, so a receiver can never fake it.
+export function netRaw(payload) {
+  if (net.status !== 'online' || !net.topic) return false;
+  if (!payload || typeof payload !== 'object') return false;
+  let body;
+  try { body = JSON.stringify({ ...payload, i: net.id }); } catch { return false; }
+  let sent = false;
+  for (const url of net.online) {
+    const client = net.clients.get(url);
+    if (!client) continue;
+    try {
+      client.publish(net.topic, body, { qos: 0, retain: false });
+      sent = true;
+    } catch { /* that broker is closing; the others still carry the message */ }
   }
   return sent;
 }

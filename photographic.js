@@ -7,11 +7,15 @@
 // blur taps. HIGH and MAX add samples and a wider aperture blur.
 import * as THREE from 'three';
 
+// The grain, the fringing and the wide-open aperture were strong enough to read
+// as a noisy, broken image on a normal screen. They are now a light touch: the
+// world stays sharp and the film look only adds a little texture. Anti-aliasing
+// goes up instead, because jagged edges are what most people call pixelation.
 const QUALITY = Object.freeze({
-  low: { samples: 0, bloom: false, taps: 4, maxBlur: 1.3, aperture: 0.30, grain: 0.032, handheld: 0.55, ca: 0.0010, vignette: 0.42, bloomStrength: 0.00 },
-  medium: { samples: 2, bloom: true, taps: 6, maxBlur: 2.1, aperture: 0.42, grain: 0.030, handheld: 1.00, ca: 0.0026, vignette: 0.58, bloomStrength: 0.16 },
-  high: { samples: 4, bloom: true, taps: 8, maxBlur: 2.7, aperture: 0.50, grain: 0.030, handheld: 1.00, ca: 0.0024, vignette: 0.60, bloomStrength: 0.18 },
-  max: { samples: 4, bloom: true, taps: 10, maxBlur: 3.2, aperture: 0.55, grain: 0.028, handheld: 1.00, ca: 0.0026, vignette: 0.62, bloomStrength: 0.20 }
+  low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.010, handheld: 0.45, ca: 0.0006, vignette: 0.42, bloomStrength: 0.00, sharpen: 0.20 },
+  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.5, aperture: 0.30, grain: 0.010, handheld: 0.80, ca: 0.0010, vignette: 0.55, bloomStrength: 0.14, sharpen: 0.30 },
+  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.8, aperture: 0.34, grain: 0.010, handheld: 0.80, ca: 0.0009, vignette: 0.58, bloomStrength: 0.16, sharpen: 0.34 },
+  max: { samples: 4, bloom: true, taps: 10, maxBlur: 2.0, aperture: 0.36, grain: 0.009, handheld: 0.80, ca: 0.0010, vignette: 0.60, bloomStrength: 0.18, sharpen: 0.36 }
 });
 
 const QUAD_VERTEX = `
@@ -77,6 +81,7 @@ const COMPOSITE_FRAGMENT = `
   uniform float uHandheld;
   uniform float uBloomStrength;
   uniform float uSaturation;
+  uniform float uSharpen;
   varying vec2 vUv;
 
   float hash(vec2 p) {
@@ -152,6 +157,13 @@ const COMPOSITE_FRAGMENT = `
     float fringing = uChroma * (0.35 + 2.2 * dot(fringe, fringe)) * (1.0 + radius * 0.35);
     color.r = texture2D(tScene, uv + fringe * fringing).r;
     color.b = texture2D(tScene, uv - fringe * fringing).b;
+
+    // A light unsharp mask puts the fine detail back that the lens blur and the
+    // tone curve take out, so the world reads sharp instead of soft.
+    vec3 here = texture2D(tScene, uv).rgb;
+    vec3 around = (texture2D(tScene, uv + vec2(uTexel.x, 0.0)).rgb + texture2D(tScene, uv - vec2(uTexel.x, 0.0)).rgb
+      + texture2D(tScene, uv + vec2(0.0, uTexel.y)).rgb + texture2D(tScene, uv - vec2(0.0, uTexel.y)).rgb) * 0.25;
+    color += (here - around) * uSharpen;
 
     vec3 bloom = uBloomStrength > 0.0 ? texture2D(tBloom, uv).rgb * uBloomStrength : vec3(0.0);
     // Dust and a fingerprint on the front element bloom with the highlights.
@@ -291,7 +303,8 @@ export function createPhotographicPipeline(renderer, options = {}) {
       uChroma: { value: 0.002 },
       uHandheld: { value: 1 },
       uBloomStrength: { value: 0.26 },
-      uSaturation: { value: 0.9 }
+      uSaturation: { value: 0.9 },
+      uSharpen: { value: 0.3 }
     },
     vertexShader: COMPOSITE_VERTEX,
     fragmentShader: COMPOSITE_FRAGMENT,
@@ -321,6 +334,7 @@ export function createPhotographicPipeline(renderer, options = {}) {
     compositeMaterial.uniforms.uChroma.value = q.ca;
     compositeMaterial.uniforms.uHandheld.value = q.handheld;
     compositeMaterial.uniforms.uBloomStrength.value = q.bloomStrength;
+    compositeMaterial.uniforms.uSharpen.value = q.sharpen;
     compositeMaterial.needsUpdate = true;
     resize(true);
   }

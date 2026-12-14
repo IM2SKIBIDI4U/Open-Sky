@@ -477,3 +477,71 @@ body.paused #war-hud{display:none!important}
 #war-hud .war-touch button{width:58px;height:44px;border:1px solid #9bd9ff66;border-radius:10px;background:#07141de6;color:#dff6ff;font:800 10px 'DM Sans',sans-serif;letter-spacing:.08em}
 #war-hud .war-touch button:active{background:#75e4ef33}}
 @media(max-width:721px){#war-hud .war-strip{left:8px;top:140px;width:196px;padding:7px 9px}#war-hud .war-banner{display:none}#war-hud .war-lock{width:56px;height:56px;margin:-28px 0 0 -28px}}
+
+
+/* --- phones ----------------------------------------------------------------
+   A phone held sideways is wider than the 680 px breakpoint used above, so the
+   touch pads never appeared there and the game looked like it had no mobile
+   support. game.js marks a finger-driven device with body.touch-device, and that
+   class drives the whole phone layout at any screen size. */
+body.touch-device #touch-controls{display:flex}
+body.touch-device.flight-mode #flight-touch{display:flex}
+/* Trim and rudder buttons come off the phone: the stick banks and pitches, and
+   eight small buttons around it are exactly the clutter this game does not need. */
+body.touch-device .flight-touch-config .flight-touch-pair{display:none}
+body.touch-device.flight-mode #flight-hud .fh-cluster{bottom:128px}
+
+/* A phone keeps the flying readouts and the pads only. The pilot card, the
+   credit counters, the strip pill, the combat strip, the room tag and the
+   contract card are all gone: six panels on a phone screen is unreadable. */
+body.touch-device #flight-hud .fh-pilot,
+body.touch-device #flight-hud .fh-counters,
+body.touch-device #flight-hud .fh-nav,
+body.touch-device #flight-hud .fh-abilities,
+body.touch-device #flight-hud .fh-contract,
+body.touch-device #war-hud .war-strip,
+body.touch-device .mp-hud{display:none}
+/* The hint is placed by an inline style in game.js, so a phone needs !important
+   here. It sits at the top left and is clipped to about three lines, otherwise
+   the job text covers half of a phone screen. */
+body.touch-device.flight-mode #city-vehicle-hint{left:8px!important;right:auto!important;bottom:auto!important;top:38px!important;transform:none!important;text-align:left!important;font-size:10px!important;padding:7px 10px!important;max-width:min(300px,62vw)!important;max-height:92px;overflow:hidden}
+
+/* The keyboard list means nothing on a phone, so phones get their own line. */
+.phone-note{display:none}
+body.touch-device .desktop-note{display:none}
+body.touch-device .phone-note{display:block}
+
+/* A short screen (a phone held sideways) has no room for two big clusters and
+   two pads, so the clusters shrink into the corners above the pads and the pads
+   tighten up. */
+@media(max-height:560px){
+  body.touch-device #flight-hud .fh-status{top:6px;left:8px;font-size:8px}
+  body.touch-device #flight-hud .fh-chart-button{top:6px;right:8px;bottom:auto}
+  body.touch-device #flight-hud .fh-dial-left,
+  body.touch-device #flight-hud .fh-dial-right{bottom:104px;transform:scale(.85);transform-origin:bottom}
+  body.touch-device #flight-hud .fh-dial-left{left:8px;transform-origin:bottom left}
+  body.touch-device #flight-hud .fh-dial-right{right:8px;transform-origin:bottom right}
+  body.touch-device.flight-mode #city-vehicle-hint{top:100px!important;left:8px!important;max-width:42vw!important;max-height:92px;font-size:9px!important;padding:6px 9px!important}
+  /* The chart button already opens the map, so the round minimap goes too. */
+  body.touch-device #city-minimap{display:none}
+  body.touch-device .flight-touch-config{left:50%;right:auto;margin:0;transform:translateX(-50%);grid-template-columns:1fr 1fr;width:120px}
+  body.touch-device #flight-touch{bottom:6px;padding:0 8px}
+  body.touch-device .flight-touch-pad{grid-template-columns:repeat(3,40px);grid-template-rows:repeat(2,40px);gap:5px}
+  body.touch-device .ft-button{width:40px;height:40px;font-size:15px}
+  body.touch-device .ft-button.ft-small{width:52px;height:32px}
+  body.touch-device .ft-button.ft-tiny{height:26px}
+  body.touch-device .flight-touch-throttle{grid-template-columns:1fr 1fr}
+  body.touch-device .flight-touch-throttle .ft-button.ft-small{width:52px}
+  body.touch-device #touch-controls{bottom:8px;padding:0 8px}
+  body.touch-device .touch-button{width:46px;height:46px}
+}
+
+/* Upright phone: the width rule above hides the two instrument clusters, which
+   leaves no airspeed or altitude at all. They come back in the free space on
+   each side, and the job hint is clipped to three lines so it cannot cover the
+   screen. */
+@media(min-height:561px){
+  body.touch-device #flight-hud .fh-dial{display:flex}
+  body.touch-device #flight-hud .fh-dial-left{left:16px;right:auto;bottom:auto;top:36%;transform:scale(.82);transform-origin:left top}
+  body.touch-device #flight-hud .fh-dial-right{right:16px;left:auto;bottom:auto;top:50%;transform:scale(.82);transform-origin:right top}
+}
