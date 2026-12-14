@@ -28,12 +28,14 @@ const MQTT_PATH = 'vendor/mqtt/mqtt.bundle.js';
 // the room alone.
 const BROKERS = [
   { url: 'wss://broker.hivemq.com:8884/mqtt', options: {}, backup: false },
+  // A separate vendor, so one broker's block or rate limit does not close the room.
+  { url: 'wss://broker.connectmq.com:8084/mqtt', options: {}, backup: false },
   { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: false },
   { url: 'wss://demo.tbmq.io/mqtt', options: {}, backup: true }
 ];
 // One broker is tried at a time. A public broker on a slow network can take ten
 // seconds to answer, so a second socket is opened only after this long.
-const OPEN_TIMEOUT_MS = 9000;
+const OPEN_TIMEOUT_MS = 10000;
 // When every broker stays silent this long, a locked-down proxy is the most
 // likely cause, so the room says so in plain words instead of "offline" for good.
 const BLOCKED_HINT_MS = 20000;
@@ -43,8 +45,8 @@ const SEND_INTERVAL = 1000 / 12;
 const PEER_TIMEOUT = 6000;
 const FULL_CHECK_MS = 1200;
 const SCAN_MS = 2600;
-const RETRY_MS = 7000;
-const RETRY_SLOW_MS = 14000;
+const RETRY_MS = 8000;
+const RETRY_SLOW_MS = 30000;
 
 export const net = {
   status: 'offline',        // offline | connecting | online | error
@@ -136,8 +138,18 @@ function closeBroker(url) {
   net.clients.delete(url);
   net.online.delete(url);
   if (!client) return;
-  client.removeAllListeners?.();
-  try { client.end(true); } catch { /* already closed */ }
+  // A socket that is closed during its connect handshake still reports the
+  // failure a moment later. Keep one empty error listener until the client has
+  // finished, or the browser logs an uncaught 'connack timeout'.
+  const swallow = () => {};
+  try {
+    client.on('error', swallow);
+    client.end(true);
+  } catch { /* already closed */ }
+  setTimeout(() => {
+    try { client.removeListener?.('error', swallow); } catch { /* gone */ }
+    try { client.removeAllListeners?.(); } catch { /* gone */ }
+  }, 2000);
 }
 
 function dropAllBrokers() {
@@ -297,7 +309,8 @@ function openCandidate(token) {
     if (net.retryTimer) return;
     net.retries++;
     if (net.retries >= 2) setStatus('error', 'ROOM SERVER NOT ANSWERING · RETRY');
-    const wait = (net.retries > 3 ? RETRY_SLOW_MS : RETRY_MS) + Math.round(Math.random() * 1500);
+    // Each failed pass waits longer, so a rate-limited pilot stops adding load.
+    const wait = Math.min(RETRY_SLOW_MS, RETRY_MS + (net.retries - 1) * 6000) + Math.round(Math.random() * 1500);
     net.retryTimer = setTimeout(() => {
       net.retryTimer = 0;
       if (token !== net.connectToken || net.online.size) return;
@@ -386,7 +399,7 @@ function openBroker(spec, token) {
       clean: true,
       reconnectPeriod: 0,
       // A slow network needs more than eight seconds for the connect answer.
-      connectTimeout: 15000,
+      connectTimeout: 11000,
       protocolVersion: 4,
       ...(spec.options || {})
     });

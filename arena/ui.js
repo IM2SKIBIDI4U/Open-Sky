@@ -15,7 +15,7 @@ import {
 import {
   arena, onArenaUpdate, connect, disconnect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=8';
+} from './arena.js?v=9';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -578,7 +578,7 @@ async function ensureConnected() {
   // waits thirty seconds instead of five, because a pilot who presses FIND MATCH
   // before the room is open must not be sent back to the menu.
   const callsign = call(currentAccount)?.callsign || 'PILOT';
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 100; attempt++) {
     const status = String(arena?.status || 'offline');
     if (status === 'hub' || status === 'queued' || status === 'live') return true;
     // The room is already opening, so wait for it; a second call only renames.

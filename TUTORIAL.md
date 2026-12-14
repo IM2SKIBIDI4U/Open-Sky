@@ -83,12 +83,14 @@ status still says **NO SERVER**, the proxy blocks all of them: turn the proxy
 off, or ask the network staff to allow these three names:
 
 - `wss://broker.hivemq.com:8884/mqtt`
+- `wss://broker.connectmq.com:8084/mqtt`
 - `wss://broker.emqx.io:8084/mqtt`
 - `wss://demo.tbmq.io/mqtt`
 
-A room that opens in about six seconds is normal, so wait before you give up.
-If the room says **connecting** for more than ten seconds, the game replaces the
-stalled connection by itself.
+The game tries these one at a time, and moves to the next name when a server
+stays silent for ten seconds. A room that opens in about six seconds is normal.
+If every name fails, the queue screen says **ROOM SERVER NOT ANSWERING** and the
+game waits longer before it tries again.
 
 ## Airports and walking
 
