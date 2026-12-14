@@ -3,3 +3,6 @@
 /.wrangler/
 /.freebuff/
 /artifacts/
+
+# Sync and deploy helpers
+/.rsync-filter
