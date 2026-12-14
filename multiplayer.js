@@ -22,12 +22,20 @@ const MQTT_PATH = 'vendor/mqtt/mqtt.bundle.js';
 // A WSS URL must not carry a port, or a proxy that only allows 443 drops it.
 // The first broker listens on 443. The other two are backups for a network that
 // blocks the first one; they use different ports, so they are opened last.
+// HiveMQ and EMQX answer a connect in under a second. They come first. The tbmq
+// broker is kept last, because in testing it accepted the socket, answered
+// nothing, and then refused the connection, so a pilot who waited on it sat in
+// the room alone.
 const BROKERS = [
-  { url: 'wss://demo.tbmq.io/mqtt', options: { username: 'demo' }, backup: false },
-  { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: true },
-  { url: 'wss://broker.hivemq.com:8884/mqtt', options: {}, backup: true }
+  { url: 'wss://broker.hivemq.com:8884/mqtt', options: {}, backup: false },
+  { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: false },
+  { url: 'wss://demo.tbmq.io/mqtt', options: {}, backup: true }
 ];
-const BACKUP_AFTER_MS = 6000;
+const BACKUP_AFTER_MS = 4000;
+// A public broker can stall a socket read for many seconds while its connect
+// acknowledgement is on the way. A client that is still not connected after this
+// long is replaced, so a stuck socket never holds a pilot out of the room.
+const CONNECT_STALL_MS = 5000;
 // When every broker stays silent this long, a locked-down proxy is the most
 // likely cause, so the room says so in plain words instead of "offline" for good.
 const BLOCKED_HINT_MS = 20000;
@@ -60,6 +68,9 @@ export const net = {
   retryTimer: 0,
   backupTimer: 0,
   backupsOpen: false,
+  stallTimer: 0,
+  seatLostTimer: 0,
+  seatLost: false,
   warned: new Set(),        // broker urls already named in the console
   retries: 0,
   lastSend: 0,
@@ -110,6 +121,19 @@ function setStatus(status, error = '') {
   if (net.handlers.status) net.handlers.status(net);
 }
 
+// One broker that drops must not send a seated pilot back to "connecting": every
+// root this page imported keeps its own copy of this room, and the others may
+// still be open. After this long with no open broker, the seat is lost.
+function seatLost() {
+  clearTimeout(net.seatLostTimer);
+  net.seatLostTimer = setTimeout(() => {
+    net.seatLostTimer = 0;
+    if (net.online.size || net.status !== 'online') return;
+    net.seatLost = true;
+    setStatus('connecting');
+  }, 3000);
+}
+
 function closeBroker(url) {
   const client = net.clients.get(url);
   net.clients.delete(url);
@@ -130,6 +154,8 @@ function clearTimers() {
   net.retryTimer = 0;
   clearTimeout(net.backupTimer);
   net.backupTimer = 0;
+  clearTimeout(net.stallTimer);
+  net.stallTimer = 0;
   clearTimeout(net.seatTimer);
   net.seatTimer = 0;
 }
@@ -344,11 +370,25 @@ function openBroker(spec, token) {
   client.on('connect', () => {
     if (token !== net.connectToken) { closeBroker(url); return; }
     net.online.add(url);
+    clearTimeout(net.seatLostTimer);
+    net.seatLostTimer = 0;
+    net.seatLost = false;
     net.broker = url;
     net.retries = 0;
-    client.subscribe(net.topic, { qos: 0 }, (error) => {
-      if (error) console.warn('Multiplayer subscribe failed:', error.message);
-    });
+    const subscribeRoom = () => {
+      if (!net.topic) return;
+      client.subscribe(net.topic, { qos: 0 }, (error) => {
+        if (error) console.warn('Multiplayer subscribe failed:', error.message);
+      });
+    };
+    subscribeRoom();
+    // A public broker sometimes confirms the subscribe but never starts the
+    // flow for it, so the room stays silent. One more subscribe after two
+    // seconds makes the room talk; the repeat costs nothing when it works.
+    setTimeout(() => {
+      if (token !== net.connectToken || !client.connected) return;
+      subscribeRoom();
+    }, 2000);
     try {
       client.publish(net.topic, JSON.stringify({ t: 'scan', i: net.id }), { qos: 0 });
     } catch { /* broker is closing */ }
@@ -361,7 +401,7 @@ function openBroker(spec, token) {
     net.online.delete(url);
     net.clients.delete(url);
     if (token !== net.connectToken) return;
-    if (!net.online.size && net.status === 'online') setStatus('connecting');
+    if (!net.online.size && net.status === 'online') seatLost();
     if (net.online.size) return;
     scheduleRetry(token);
   });
@@ -375,7 +415,7 @@ function openBroker(spec, token) {
     net.online.delete(url);
     net.clients.delete(url);
     try { client.end(true); } catch { /* already closed */ }
-    if (!net.online.size && net.status === 'online') setStatus('connecting');
+    if (!net.online.size && net.status === 'online') seatLost();
     scheduleRetry(token);
   });
 }
@@ -419,6 +459,7 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
   }, BLOCKED_HINT_MS);
   net.backupsOpen = false;
   openMissingBrokers(token);
+  scheduleStallCheck(token);
   net.backupTimer = setTimeout(() => {
     net.backupTimer = 0;
     if (token !== net.connectToken || net.online.size) return;
@@ -556,8 +597,39 @@ export function netPublish(state, now = performance.now()) {
 // its own protocol ('a-*'), so a duel needs no second broker connection and no
 // matchmaking service: every pilot in the room already shares this topic.
 // The sender id is added here, so a receiver can never fake it.
+// A slow first broker is replaced by a second connection to the same broker, so
+// the room opens on whichever socket answers first. Every route is tried in turn.
+function replaceStalled(token) {
+  if (token !== net.connectToken || !net.topic || net.status === 'online') return;
+  const stalled = [...net.clients.entries()].filter(([, client]) => !client.connected);
+  let retried = false;
+  for (const [url, client] of stalled) {
+    net.clients.delete(url);
+    try { client.end(true); } catch { /* already closed */ }
+    const spec = BROKERS.find((entry) => entry.url === url);
+    if (spec) { openBroker(spec, token); retried = true; }
+  }
+  if (retried) scheduleStallCheck(token);
+}
+
+function scheduleStallCheck(token) {
+  if (token !== net.connectToken) return;
+  clearTimeout(net.stallTimer);
+  net.stallTimer = setTimeout(() => {
+    net.stallTimer = 0;
+    replaceStalled(token);
+  }, CONNECT_STALL_MS);
+}
+
+export function netSeated() {
+  return net.status === 'online' && !net.seatLost;
+}
+
 export function netRaw(payload) {
-  if (net.status !== 'online' || !net.topic) return false;
+  // A number key or a shot must not be dropped while the socket is still opening,
+  // or while another copy of this room still holds a seat.
+  const open = (net.status === 'online' && !net.seatLost) || net.status === 'connecting';
+  if (!open || !net.topic) return false;
   if (!payload || typeof payload !== 'object') return false;
   let body;
   try { body = JSON.stringify({ ...payload, i: net.id }); } catch { return false; }

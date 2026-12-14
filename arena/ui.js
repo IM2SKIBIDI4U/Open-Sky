@@ -15,7 +15,7 @@ import {
 import {
   arena, onArenaUpdate, connect, disconnect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=3';
+} from './arena.js?v=7';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -574,13 +574,20 @@ function updateQueueClock() {
 async function ensureConnected() {
   // The room opens in the background. Wait for it instead of failing the click:
   // a pilot who presses FIND MATCH the moment the menu appears still gets a match.
-  for (let attempt = 0; attempt < 12; attempt++) {
+  // The public brokers answer in about six seconds, sometimes later. The loop
+  // waits thirty seconds instead of five, because a pilot who presses FIND MATCH
+  // before the room is open must not be sent back to the menu.
+  const callsign = call(currentAccount)?.callsign || 'PILOT';
+  for (let attempt = 0; attempt < 60; attempt++) {
     const status = String(arena?.status || 'offline');
     if (status === 'hub' || status === 'queued' || status === 'live') return true;
-    const ok = await call(connect, { callsign: call(currentAccount)?.callsign || 'PILOT', planeId: 'skyhawk' });
-    if (ok === true) return true;
+    // The room is already opening, so wait for it; a second call only renames.
+    if (status !== 'connecting') {
+      const ok = await call(connect, { callsign, planeId: 'skyhawk' });
+      if (ok === true) return true;
+    }
     if (status === 'results') return true;
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return false;
 }

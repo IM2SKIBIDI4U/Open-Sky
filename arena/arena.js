@@ -30,7 +30,7 @@
 //   a-invite {mode, to}                 invite a friend to the queue
 //   a-friend {kind, a, c, code, target} friend request / acceptance
 //   a-chat   {text}                     short lobby chat
-import { net, netConnect, netDisconnect, netRaw } from '../multiplayer.js?v=10';
+import { net, netConnect, netDisconnect, netRaw } from '../multiplayer.js?v=14';
 import {
   currentAccount, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
   receiveFriendRequest
@@ -339,6 +339,7 @@ export function disconnect() {
   seenHits.clear();
   arena.status = 'offline';
   arena.netStatus = 'offline';
+  arena.me.id = '';
   arena.me.ready = false;
   arena.roster = [];
   arena.queueCount = { '1v1': 0, '2v2': 0 };
@@ -405,7 +406,7 @@ export function queue(mode) {
     arena.mode = clean;
     arena.error = '';
     emit();
-    connect({}).then((ok) => {
+    connect({ callsign: arena.me.callsign, planeId: planeIdWanted }).then((ok) => {
       if (ok) queue(clean);
       else {
         arena.status = 'offline';
