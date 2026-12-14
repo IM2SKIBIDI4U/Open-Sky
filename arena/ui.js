@@ -15,7 +15,7 @@ import {
 import {
   arena, onArenaUpdate, connect, disconnect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=9';
+} from './arena.js?v=10';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -348,6 +348,10 @@ function updateHomeLive() {
   refs.statusLine.replaceChildren();
   refs.statusLine.append(el('i', 'arena-dot ' + (status === 'ONLINE' || status === 'HUB' || status === 'LIVE' ? 'is-live' : '')));
   refs.statusLine.append(document.createTextNode('ROOM ' + code.toUpperCase() + ' · ' + status));
+  // A blocked network is named on the home screen too, not only in the queue.
+  if (status === 'ERROR' && arena?.error) {
+    refs.statusLine.append(document.createTextNode(' · ' + arena.error));
+  }
 }
 
 // --- auth --------------------------------------------------------------------
@@ -603,7 +607,9 @@ async function startQueue(mode) {
   showScreen('queue');
   const ready = await ensureConnected();
   if (!ready) {
-    state.queueNotice = 'The arena room did not open. Check the connection and try again.';
+    // The room module knows why it failed; show that, so a blocked network is
+    // not hidden behind a general message.
+    state.queueNotice = String(arena?.error || '') || 'The arena room did not open. This network may block it. Try another network.';
     renderQueue();
     return;
   }

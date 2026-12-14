@@ -308,7 +308,8 @@ function openCandidate(token) {
   if (net.candidateIndex >= BROKERS.length) {
     if (net.retryTimer) return;
     net.retries++;
-    if (net.retries >= 2) setStatus('error', 'ROOM SERVER NOT ANSWERING · RETRY');
+    // After one full pass, say it plainly in the game, not only in the console.
+    if (net.retries >= 1) setStatus('error', 'THIS NETWORK BLOCKS THE ROOM · TRY ANOTHER NETWORK');
     // Each failed pass waits longer, so a rate-limited pilot stops adding load.
     const wait = Math.min(RETRY_SLOW_MS, RETRY_MS + (net.retries - 1) * 6000) + Math.round(Math.random() * 1500);
     net.retryTimer = setTimeout(() => {
@@ -399,7 +400,7 @@ function openBroker(spec, token) {
       clean: true,
       reconnectPeriod: 0,
       // A slow network needs more than eight seconds for the connect answer.
-      connectTimeout: 11000,
+      connectTimeout: 9000,
       protocolVersion: 4,
       ...(spec.options || {})
     });

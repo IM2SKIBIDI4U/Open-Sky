@@ -88,7 +88,7 @@ off, or ask the network staff to allow these three names:
 - `wss://demo.tbmq.io/mqtt`
 
 The game tries these one at a time, and moves to the next name when a server
-stays silent for ten seconds. A room that opens in about six seconds is normal.
+stays silent for nine seconds. A room that opens in about six seconds is normal.
 If every name fails, the queue screen says **ROOM SERVER NOT ANSWERING** and the
 game waits longer before it tries again.
 
