@@ -60,14 +60,54 @@ try {
   if (Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS,savedGraphicsQuality)) graphicsQuality=savedGraphicsQuality;
 } catch { /* Graphics preferences are optional. */ }
 const canvas = $('game-canvas');
-// A finger, not a mouse. The on-screen pads are keyed on this class, so a phone
-// held sideways stays wider than the 680 px layout breakpoint and still gets
-// them, and the menu shows the phone controls instead of the keyboard list.
-// A finger is the main pointer on a phone and a tablet. A laptop with a touch
-// screen still drives with a mouse, so it keeps the desk layout.
-const coarsePointer = matchMedia('(pointer: coarse)').matches;
-const smallTouchScreen = (navigator.maxTouchPoints || 0) > 0 && Math.min(window.innerWidth, window.innerHeight) < 640;
-if (coarsePointer || smallTouchScreen) document.body.classList.add('touch-device');
+// --- Device detection -------------------------------------------------------
+// The game asks the browser what this device is. A phone or a tablet gets the
+// finger layout: the round stick, the throttle buttons and the touch note in
+// the menu. A computer keeps the keyboard list and the mouse layout. The answer
+// is re-read when the pointer or the window changes, because a rotated phone or
+// a tablet in a keyboard case can report a different device.
+function readDeviceProfile() {
+  const ua = navigator.userAgent || '';
+  const touchPoints = navigator.maxTouchPoints || 0;
+  const hasTouch = touchPoints > 0 || 'ontouchstart' in window;
+  const coarsePointer = matchMedia('(pointer: coarse)').matches;
+  const finePointer = matchMedia('(any-pointer: fine)').matches;
+  // iPadOS 13 and later say they are a Mac. Their touch points give them away.
+  const mobileUserAgent = /Android|iPhone|iPad|iPod|Mobile|Silk|Kindle|Opera Mini/i.test(ua)
+    || (navigator.platform === 'MacIntel' && touchPoints > 1);
+  const smallScreen = Math.min(window.innerWidth, window.innerHeight) < 640;
+  // A finger device needs touch and one more sign: a coarse pointer, a phone
+  // user agent, or a small screen with no mouse at all. A touch-screen laptop
+  // still has a mouse, so it keeps the computer layout.
+  const mobile = hasTouch && (coarsePointer || mobileUserAgent || (smallScreen && !finePointer));
+  return {
+    mobile,
+    kind: mobile ? 'mobile' : 'computer',
+    hasTouch,
+    coarsePointer,
+    finePointer,
+    mobileUserAgent,
+    smallScreen,
+  };
+}
+// .touch-device drives the finger CSS. .device-mobile and .device-computer name
+// the group for anything else that needs to know.
+function applyDeviceProfile(profile = readDeviceProfile()) {
+  const body = document.body;
+  if (!body) return profile;
+  body.classList.toggle('touch-device', profile.mobile);
+  body.classList.toggle('device-mobile', profile.mobile);
+  body.classList.toggle('device-computer', !profile.mobile);
+  window.__cityDevice = profile;
+  return profile;
+}
+const deviceProfile = applyDeviceProfile();
+const pointerQuery = matchMedia('(pointer: coarse)');
+const refreshDeviceProfile = () => applyDeviceProfile();
+if (pointerQuery.addEventListener) pointerQuery.addEventListener('change', refreshDeviceProfile);
+else if (pointerQuery.addListener) pointerQuery.addListener(refreshDeviceProfile);
+window.addEventListener('orientationchange', refreshDeviceProfile);
+window.addEventListener('resize', refreshDeviceProfile);
 const scene = new THREE.Scene();
 const dayColor = new THREE.Color(0x9bbdd0);
 
@@ -3179,6 +3219,7 @@ function applySurfaceAnisotropy(force = false) {
     }
   });
 }
+window.__cityDevice = window.__cityDevice || deviceProfile;
 window.__cityQuality = (value) => {
   if (typeof value === 'string') applyGraphicsQuality(value);
   return {
