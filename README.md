@@ -14,12 +14,18 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 
 | Action | Key |
 | --- | --- |
-| Throttle up / down | W / S (flight), or the THR buttons |
+| Throttle up / down | ↑ / ↓, or the THR buttons |
+| Nose down / up | W / S |
 | Bank | A / D |
+| Rudder | Q / E |
+| Flaps / gear | Z / G |
 | Cannon | J or left click |
 | Missile | K or right click |
-| Flaps / gear | Z / G |
+| Boost | Shift |
 | Pause | Esc |
+
+A phone or tablet gets touch controls instead: the stick banks and pitches, and
+the buttons run the throttle, flaps, gear, boost, pause and the weapons.
 
 ### Online play
 

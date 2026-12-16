@@ -12421,6 +12421,26 @@ window.__openSky = {
   arenaEnd() { stopArenaFlight(); },
   pose() { return arenaPose(); },
   stats() { return warfare ? warfare.getStats() : { hull: 100, gunAmmo: 640, missileAmmo: 6 }; },
+  planeId() { try { return selectedPlaneSpec().id; } catch { return ''; } },
+  getCredits() { try { return credits; } catch { return 0; } },
+  addCredits(amount) {
+    try {
+      const value = Math.max(0, Math.floor(Number(amount) || 0));
+      if (value > 0) awardCredits(value);
+    } catch { /* the wallet stays as it was */ }
+    return credits;
+  },
+  // The arena account callsign becomes the name on the aircraft and in the room.
+  setPilotName(name) {
+    const value = String(name || '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').slice(0, 14);
+    if (!value) return '';
+    multiplayerName = value;
+    save('tr-multiplayer-name', multiplayerName);
+    const field = $('multiplayer-name');
+    if (field) field.value = multiplayerName;
+    syncMultiplayerSettings?.();
+    return multiplayerName;
+  },
   setWeaponHook(fn) { arenaWeaponHook = typeof fn === 'function' ? fn : null; },
   inArena() { return arenaModeActive; },
   ui: {
@@ -13829,6 +13849,8 @@ $('multiplayer-name')?.addEventListener('change', (event) => {
   if (value) multiplayerName = value;
   save('tr-multiplayer-name', multiplayerName);
   event.target.value = multiplayerName;
+  // Keep the arena pilot account on the same callsign as the cockpit.
+  try { window.__arenaSetCallsign?.(multiplayerName); } catch { /* the cockpit still renames */ }
   ensureMultiplayerConnection();
   syncMultiplayerSettings();
 });

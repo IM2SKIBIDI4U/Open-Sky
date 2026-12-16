@@ -15,7 +15,7 @@ import {
 import {
   arena, onArenaUpdate, connect, disconnect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=10';
+} from './arena.js?v=11';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -58,6 +58,12 @@ const on = (node, type, fn, options) => { if (node) node.addEventListener(type, 
 const call = (fn, ...args) => { try { return typeof fn === 'function' ? fn(...args) : undefined; } catch (error) { console.warn('[arena]', error); return undefined; } };
 const num = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
 const money = (value) => Math.max(0, Math.round(num(value))).toLocaleString('en-US');
+// The hangar wallet in the engine is the one that buys aircraft, so the arena
+// shows that same number once the engine is loaded.
+const walletCredits = (stats) => {
+  const engineCredits = call(window.__openSky?.getCredits);
+  return Number.isFinite(engineCredits) ? engineCredits : num(stats?.credits);
+};
 const initials = (text) => {
   const clean = String(text || 'P').replace(/[^A-Za-z0-9]/g, '');
   return (clean.slice(0, 2) || 'P').toUpperCase();
@@ -227,7 +233,7 @@ function accountChip(account) {
   chip.append(text);
   const credits = el('span', 'arena-chip-credits');
   credits.append(el('i', 'arena-credits-mark', ''));
-  credits.append(el('b', null, money(stats.credits)));
+  credits.append(el('b', null, money(walletCredits(stats))));
   chip.append(credits);
   const out = el('button', 'arena-chip-out', 'SIGN OUT');
   out.type = 'button';
@@ -312,7 +318,7 @@ function renderStats() {
     ['K / D', money(stats.kills) + ' / ' + money(stats.deaths)],
     ['RANK', rankOf(stats)],
     ['LEVEL', levelOf(stats)],
-    ['CREDITS', money(stats.credits)]
+    ['CREDITS', money(walletCredits(stats))]
   ];
   for (const [label, value] of cells) {
     const cell = el('div', 'arena-stat');
@@ -727,13 +733,15 @@ function renderFriends() {
       on(decline, 'click', () => { call(declineFriend, friendKey); renderFriends(); });
       actions.append(accept, decline);
     } else {
-      if (friend.online) {
+      if (friend.online && accountId) {
         const invite = el('button', 'arena-btn arena-btn-ghost is-tiny', 'INVITE');
         invite.type = 'button';
         on(invite, 'click', () => {
-          call(inviteFriend, accountId);
-          state.friendNotice = 'Invite sent to ' + String(friend.callsign || friend.handle || 'your friend') + '.';
-          state.friendNoticeBad = false;
+          const sent = call(inviteFriend, accountId);
+          state.friendNotice = sent === false
+            ? 'That pilot cannot be invited yet. Ask them to accept your request first.'
+            : 'Invite sent to ' + String(friend.callsign || friend.handle || 'your friend') + '.';
+          state.friendNoticeBad = sent === false;
           renderFriends();
         });
         actions.append(invite);
@@ -1049,6 +1057,9 @@ export function boot() {
 export function showHome() {
   mount();
   renderHome();
+  // Leaving the cockpit through Pause, Main menu ends a live match as a
+  // forfeit instead of leaving it running in the background.
+  if (String(arena?.status) === 'live') call(leaveMatch);
   if (String(arena?.status) === 'results') {
     // The match just ended and the engine stepped out of the cockpit: the result
     // card stays up until the pilot picks the next action.
@@ -1064,4 +1075,13 @@ export function showResults(result) {
   showScreen('results');
 }
 
+// The engine Settings page edits the callsign; keep the pilot account in step.
+window.__arenaSetCallsign = (name) => {
+  const result = call(setCallsign, name);
+  if (result && result.ok) {
+    const account = call(currentAccount);
+    call(connect, { callsign: account?.callsign || name });
+  }
+  return result;
+};
 window.__arenaUI = { boot, showHome, showResults };

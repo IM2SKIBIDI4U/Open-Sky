@@ -33,7 +33,7 @@
 import { net, netConnect, netDisconnect, netRaw } from '../multiplayer.js?v=17';
 import {
   currentAccount, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
-  receiveFriendRequest
+  receiveFriendRequest, confirmFriend
 } from './accounts.js?v=1';
 
 export const ROOM_CODE = 'arena-hub';
@@ -210,7 +210,15 @@ function loadAccount() {
   ownAccountId = text(account && account.id, 24);
   try { ownPilotCode = text(accountCode(), 16); } catch { ownPilotCode = ''; }
   arena.me.handle = text(account && account.handle, 16) || 'pilot';
-  if (account && account.callsign) callsignWanted = text(account.callsign, 14).toUpperCase();
+  if (account && account.callsign) {
+    callsignWanted = text(account.callsign, 14).toUpperCase();
+    // The cockpit and the room both read the engine pilot name, so the
+    // account callsign becomes the name on the aircraft.
+    const api = bridge();
+    if (api && typeof api.setPilotName === 'function') {
+      try { api.setPilotName(callsignWanted); } catch { /* the room still opens */ }
+    }
+  }
   arena.me.callsign = displayCallsign();
 }
 
@@ -251,11 +259,18 @@ function noteFriendPresence(now) {
 // --- connection --------------------------------------------------------------
 export async function connect({ callsign, planeId } = {}) {
   if (callsign) callsignWanted = text(callsign, 14).toUpperCase();
-  if (planeId) planeIdWanted = String(planeId).slice(0, 16);
+  // The plane that will fly the match is the one in the hangar now, so the
+  // other pilots see the right aircraft instead of always a trainer.
+  const api = bridge();
+  let currentPlane = '';
+  try { currentPlane = api && typeof api.planeId === 'function' ? String(api.planeId() || '') : ''; } catch { currentPlane = ''; }
+  if (currentPlane) planeIdWanted = currentPlane.slice(0, 16);
+  else if (planeId) planeIdWanted = String(planeId).slice(0, 16);
   loadAccount();
   arena.me.callsign = displayCallsign();
   if (connected) {
     // A later call just renames the pilot, as the settings screen does.
+    try { net.planeId = planeIdWanted; } catch { /* the next room join uses it */ }
     send({ t: 'a-hello', h: arena.me.handle, n: displayCallsign() });
     flushEmit();
     return true;
@@ -387,7 +402,10 @@ function onGone(peer) {
   readyMap.delete(peer.id);
   if (arena.match) {
     const member = arena.match.rosterIds.includes(peer.id);
-    if (member && arena.status === 'live') feed(callsignOf(peer.id) + ' LEFT THE MATCH');
+    if (member && arena.status === 'live') {
+      feed(callsignOf(peer.id) + ' LEFT THE MATCH');
+      forfeitIfTeamEmpty(peer.id);
+    }
   }
   refreshRoster();
   emit();
@@ -1000,10 +1018,12 @@ function onDownMessage(from, data, now) {
 function onEndMessage(from, data) {
   if (!arena.match || arena.status !== 'live') return;
   if (text(data.m, 12) !== arena.match.id) return;
-  const winner = Number(data.winner);
-  if (winner !== 0 && winner !== 1) return;
+  // A draw is sent as null; Number(null) would read as team 0, so check first.
+  const raw = data.winner;
+  const winner = raw === null || raw === undefined ? null : Number(raw);
+  if (winner !== null && winner !== 0 && winner !== 1) return;
   if (arena.match.winner != null) return;
-  finishMatch({ winner, reason: 'kills' });
+  finishMatch({ winner, reason: data.reason === 'time' ? 'time' : 'kills' });
 }
 
 function onLeaveMessage(from, data) {
@@ -1011,9 +1031,21 @@ function onLeaveMessage(from, data) {
   if (text(data.m, 12) !== arena.match.id) return;
   if (!arena.match.rosterIds.includes(from)) return;
   feed(callsignOf(from) + ' LEFT THE MATCH');
-  const row = arena.roster.find((entry) => entry.id === from);
-  if (row) row.alive = false;
+  if (arena.status === 'live') forfeitIfTeamEmpty(from);
   emit();
+}
+
+// When an opponent leaves a live match and no pilot of that team is still in
+// the air, the match is over: this pilot's team wins by forfeit. Without this
+// the other pilot flies on alone until the clock runs out.
+function forfeitIfTeamEmpty(leftId) {
+  if (!arena.match || arena.status !== 'live' || finishGuard) return;
+  const row = arena.roster.find((entry) => entry.id === leftId);
+  if (row) row.alive = false;
+  if (!row || row.team === arena.me.team) return;
+  const teamStillFlying = arena.roster.some((entry) =>
+    !entry.isMe && entry.team === row.team && entry.alive && arena.match.rosterIds.includes(entry.id));
+  if (!teamStillFlying) finishMatch({ winner: arena.me.team, reason: 'forfeit' });
 }
 
 function checkEnd() {
@@ -1045,6 +1077,13 @@ function finishMatch({ winner = null, reason = 'time' } = {}) {
     if (paid && Number.isFinite(paid.xpGain)) xpGain = paid.xpGain;
     if (paid && Number.isFinite(paid.credits)) credits = paid.credits;
   } catch { /* the match still ends without saved stats */ }
+  // Match pay also goes into the hangar wallet, so arena wins buy aircraft.
+  if (credits > 0) {
+    const api = bridge();
+    if (api && typeof api.addCredits === 'function') {
+      try { api.addCredits(credits); } catch { /* the result card still shows it */ }
+    }
+  }
   arena.status = 'results';
   arena.results = {
     win,
@@ -1058,7 +1097,7 @@ function finishMatch({ winner = null, reason = 'time' } = {}) {
   };
   clearTimeout(respawnTimer);
   respawnTimer = 0;
-  send({ t: 'a-end', m: match.id, winner: resolved == null ? 0 : resolved });
+  send({ t: 'a-end', m: match.id, winner: resolved, reason });
   feed(win ? 'VICTORY · ' + a + ' — ' + b : (resolved == null ? 'DRAW · ' + a + ' — ' + b : 'DEFEAT · ' + a + ' — ' + b));
   arena.match = null;
   // The cockpit HUD covers the results card; step out of the aircraft first.
@@ -1115,7 +1154,7 @@ export function acceptFriendRequest(accountId) {
   const id = text(accountId, 24);
   if (!id) return false;
   try { acceptFriend(id); } catch { /* stored anyway */ }
-  send({ t: 'a-friend', kind: 'accept', to: id });
+  send({ t: 'a-friend', kind: 'accept', to: id, code: ownPilotCode, handle: arena.me.handle });
   feed('FRIEND ADDED');
   return true;
 }
@@ -1162,18 +1201,30 @@ function onFriendMessage(from, data) {
     }
     if (!recorded) return;
     // Answer every request so the sender's list flips to "friend" as well.
-    send({ t: 'a-friend', kind: 'accept', to: otherId });
+    send({ t: 'a-friend', kind: 'accept', to: otherId, code: ownPilotCode, handle: arena.me.handle });
     feed(callsignOf(from) + ' IS NOW ON YOUR FRIEND LIST');
   } else if (kind === 'accept') {
-    if (text(data.to, 24) && text(data.to, 24) !== ownAccountId) return;
-    try { acceptFriend(otherId); } catch { /* local list is optional */ }
+    // The target may be this pilot's account id or pilot code: a request added
+    // by code is answered with the code, not the id.
+    const to = text(data.to, 24);
+    if (to && to !== ownAccountId && to !== ownPilotCode) return;
+    const senderPilot = pilots.get(from);
+    try {
+      confirmFriend({
+        id: otherId,
+        handle: senderPilot?.handle || text(data.handle, 16),
+        callsign: text(data.c, 14) || callsignOf(from),
+        code
+      });
+    } catch { /* local list is optional */ }
     feed(callsignOf(from) + ' ACCEPTED YOUR FRIEND REQUEST');
   }
   emit();
 }
 
 function onInviteMessage(from, data) {
-  if (text(data.to, 24) && text(data.to, 24) !== ownAccountId) return;
+  const to = text(data.to, 24);
+  if (to && to !== ownAccountId && to !== ownPilotCode) return;
   const mode = data.mode === '2v2' ? '2v2' : '1v1';
   feed(callsignOf(from) + ' INVITED YOU TO A ' + (mode === '1v1' ? '1 V 1' : '2 V 2'));
   arena.mode = mode;
