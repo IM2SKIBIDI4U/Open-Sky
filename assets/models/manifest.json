@@ -10,6 +10,6 @@
     "corsair": "plane-turboprop.glb",
     "meridian": "plane-bizjet.glb",
     "airliner": "plane-airliner.glb",
-    "freighter": "plane-airliner.glb"
+    "freighter": "plane-freighter.glb"
   }
 }

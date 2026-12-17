@@ -230,7 +230,8 @@ const skyUniforms = {
   uBottom: { value: new THREE.Color(0x7f9dab) },
   uSunDir: { value: new THREE.Vector3(-18, 30, 14).normalize() },
   uSunColor: { value: new THREE.Color(0xfff1d6) },
-  uSunPower: { value: 1.0 }
+  uSunPower: { value: 1.0 },
+  uNight: { value: 0 }
 };
 const skyDome = new THREE.Mesh(
   new THREE.SphereGeometry(140, 32, 20),
@@ -256,6 +257,7 @@ const skyDome = new THREE.Mesh(
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform float uSunPower;
+      uniform float uNight;
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
@@ -268,6 +270,14 @@ const skyDome = new THREE.Mesh(
         col += uSunColor * (disc * 1.7 + glow) * uSunPower;
         // Haze thickens toward the horizon, the way humid sea air does.
         col = mix(col, uHorizon * 1.02, exp(-abs(h) * 6.5) * 0.24);
+        // Stars come out at night, only above the horizon haze.
+        vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(70.0, 46.0);
+        vec2 starId = floor(starCell);
+        vec2 starF = fract(starCell) - 0.5;
+        float starRnd = fract(sin(dot(starId, vec2(127.1, 311.7))) * 43758.5453);
+        vec2 starOff = vec2(fract(starRnd * 13.57), fract(starRnd * 7.31)) - 0.5;
+        float star = smoothstep(0.16, 0.02, length(starF - starOff * 0.55)) * step(0.90, starRnd);
+        col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -1116,6 +1126,12 @@ function installSkyHdri() {
     // instead of stacking with it and washing the scene out.
     hemi.intensity = 0.66;
     sun.intensity = 2.35;
+    // Dynamic lighting paints its own sky; the panorama then only feeds reflections.
+    if (dynamicLighting) {
+      scene.background = dynamicBackground;
+      skyDome.visible = true;
+      applyDynamicLighting();
+    }
     pmrem.dispose();
     console.info('Sky supplied by the HDR panorama:', SKY_HDRI_URL);
   }, undefined, (error) => console.warn('HDR sky unavailable; keeping the painted dome.', error));
@@ -1419,7 +1435,15 @@ gltfLoader.setDRACOLoader(dracoLoader);
 gltfLoader.register((parser) => new SpecularGlossinessExtension(parser));
 
 // --- supplied model pack -----------------------------------------------------
-// The two Sketchfab packs picked for this game, both CC BY 4.0:
+// Realistic aircraft and the control tower are CC0 1.0 models from 3dassets.dev
+// (no credit required) and mint.gg; the older Sketchfab packs stay credited below:
+//   single turboprop  https://3dassets.dev/assets/aircraft-fleet-and-airfield-single-turboprop-0024e97e
+//   light bizjet      https://3dassets.dev/assets/aircraft-fleet-and-airfield-light-business-jet-4cb0858d
+//   regional jet      https://3dassets.dev/assets/aircraft-fleet-and-airfield-regional-jet-cbdafd5d
+//   freighter jet     https://3dassets.dev/assets/aircraft-fleet-and-airfield-freighter-conversion-6c986288
+//   control tower     https://3dassets.dev/assets/aircraft-fleet-and-airfield-control-tower-1516b0e8
+//   aerobatic prop    https://mint.gg/free-3d-models/aerobatic-stunt-plane
+// The two earlier Sketchfab packs are CC BY 4.0:
 //   airport  https://sketchfab.com/3d-models/airport-d074ebbb587c4d919707a26e9fb14da9
 //            "Airport" by Ford mondeo (tnikita)
 //   aircraft https://sketchfab.com/vendol21/collections/low-poly-airplanes-06869f5cdcf94bfe938daed3ea7706b8
@@ -3229,6 +3253,7 @@ button.setAttribute('aria-pressed', String(active));
 set('auto-toggle', autoAccel ? 'ON' : 'OFF', autoAccel);
 set('assist-toggle', pilotAssist ? 'ON' : 'OFF', pilotAssist);
 set('adaptive-toggle', adaptiveResolution ? 'ON' : 'OFF', adaptiveResolution);
+set('dynamic-light-toggle', dynamicLighting ? 'ON' : 'OFF', dynamicLighting);
 set('road-mode-toggle', 'ONE WAY', true);
 
 set('sound-toggle', soundEnabled ? 'ON' : 'OFF', soundEnabled);
@@ -3275,6 +3300,8 @@ window.__cityQuality = (value) => {
     photo: photo.stats(),
     pixelRatio: +renderPixelRatio.toFixed(2),
     adaptive: adaptiveResolution,
+    dynamicLighting,
+    dayPhase: +dayPhase.toFixed(3),
     anisotropy: appliedSurfaceAnisotropy,
     calls: renderer.info.render.calls,
     triangles: renderer.info.render.triangles
@@ -3325,6 +3352,14 @@ function updateShadowAnchor() {
   // the wings and gear get a real shadow on the runway and the islands.
   const focus = flightModeActive && cityPlaneRig ? cityPlaneRig.position : player?.position;
   if(!sun.castShadow||!focus)return;
+  if(dynamicLighting){
+    // Keep the shadow box around the player while the sun moves across the sky.
+    const reach=52;
+    sun.position.set(focus.x+dynamicSunDir.x*reach,focus.y+Math.max(0.12,dynamicSunDir.y)*reach,focus.z+dynamicSunDir.z*reach);
+    sun.target.position.copy(focus);
+    sun.target.updateMatrixWorld();
+    return;
+  }
   // A lower sun gives the long, uneven shadows of a real afternoon frame.
   sun.position.set(focus.x-34,focus.y+30,focus.z+24);
   sun.target.position.copy(focus);
@@ -3553,24 +3588,133 @@ engineOscillator.frequency.setTargetAtTime(48 + actualSpeed + (nitroActive ? 25 
 engineFilter.frequency.setTargetAtTime(140 + actualSpeed * 1.2, audioContext.currentTime, 0.12);
 engineGain.gain.setTargetAtTime(running ? (nitroActive ? 0.04 : 0.02) : 0, audioContext.currentTime, 0.12);
 }
-// Clear daytime is the only state now; this owns the sky and fog range.
+// --- dynamic lighting -------------------------------------------------------
+// The sun crosses the sky while the game runs. Its height sets the strength
+// and colour of the light, the sky gradient, the fog, the stars and the moon
+// that replaces the sun at night. One full day takes eight minutes.
+const DYNAMIC_DAY_SECONDS = 480;
+let dynamicLighting = load('tr-dynamic-light', 'true') !== 'false';
+let dayPhase = 0.09; // 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight
+const dynamicSunDir = new THREE.Vector3(-0.4, 0.8, 0.4);
+const dynamicBackground = new THREE.Color(0x9bbdd0);
+const dynamicDaySky = [new THREE.Color(0x2f6fae), new THREE.Color(0xb9d4e1), new THREE.Color(0x7f9dab)];
+const dynamicDuskSky = [new THREE.Color(0x2b3f78), new THREE.Color(0xff9455), new THREE.Color(0x6c5a70)];
+const dynamicNightSky = [new THREE.Color(0x040914), new THREE.Color(0x14213a), new THREE.Color(0x070c14)];
+const dynamicSunNoon = new THREE.Color(0xfff3e0);
+const dynamicSunLow = new THREE.Color(0xff8a3e);
+const dynamicMoonColor = new THREE.Color(0x9fb8e8);
+const dynamicHemiDaySky = new THREE.Color(0xd8efff);
+const dynamicHemiDuskSky = new THREE.Color(0xffb37a);
+const dynamicHemiNightSky = new THREE.Color(0x24365c);
+const dynamicHemiDayGround = new THREE.Color(0x455448);
+const dynamicHemiDuskGround = new THREE.Color(0x4a3a35);
+const dynamicHemiNightGround = new THREE.Color(0x10161f);
+const dynamicCloudDay = new THREE.Color(0xffffff);
+const dynamicCloudDusk = new THREE.Color(0xffb27a);
+const dynamicCloudNight = new THREE.Color(0x3a4660);
+function blendDynamicColor(target, day, dusk, night, dayK, duskK, nightK) {
+  const total = Math.max(0.0001, dayK + duskK + nightK);
+  target.setRGB(
+    (day.r * dayK + dusk.r * duskK + night.r * nightK) / total,
+    (day.g * dayK + dusk.g * duskK + night.g * nightK) / total,
+    (day.b * dayK + dusk.b * duskK + night.b * nightK) / total
+  );
+  return target;
+}
+function updateDynamicLighting(dt) {
+  if (!dynamicLighting) return;
+  dayPhase = (dayPhase + dt / DYNAMIC_DAY_SECONDS) % 1;
+  applyDynamicLighting();
+}
+function applyDynamicLighting() {
+  if (!dynamicLighting) return;
+  const preset = GRAPHICS_QUALITY_PRESETS[graphicsQuality];
+  const theme = locationThemes[locationIndex] || locationThemes[0];
+  const angle = dayPhase * Math.PI * 2;
+  const height = Math.sin(angle); // 1 noon, 0 dawn and dusk, -1 midnight
+  const sunDir = new THREE.Vector3(Math.cos(angle) * 0.85 + 0.12, height * 0.95, 0.4).normalize();
+  const daylight = THREE.MathUtils.smoothstep(height, -0.12, 0.22);
+  const highSun = THREE.MathUtils.smoothstep(height, 0.02, 0.45);
+  const dayK = THREE.MathUtils.smoothstep(height, 0.06, 0.42);
+  const nightK = THREE.MathUtils.smoothstep(-height, 0.02, 0.22);
+  const duskK = Math.max(0, 1 - dayK - nightK);
+  const totalK = Math.max(0.0001, dayK + duskK + nightK);
+  // The chosen location gives the daytime sky; dusk and night are layered on it.
+  applySkyTheme(theme.sky);
+  const live = [skyUniforms.uTop.value, skyUniforms.uHorizon.value, skyUniforms.uBottom.value];
+  for (let i = 0; i < 3; i++) {
+    dynamicDaySky[i].copy(live[i]);
+    blendDynamicColor(live[i], dynamicDaySky[i], dynamicDuskSky[i], dynamicNightSky[i], dayK, duskK, nightK);
+  }
+  skyUniforms.uSunDir.value.copy(sunDir);
+  skyUniforms.uSunColor.value.copy(dynamicSunLow).lerp(dynamicSunNoon, highSun);
+  skyUniforms.uSunPower.value = daylight * 1.15;
+  skyUniforms.uNight.value = nightK;
+  skyDome.visible = true;
+  scene.background = dynamicBackground.copy(skyUniforms.uHorizon.value);
+  scene.fog.color.copy(skyUniforms.uHorizon.value);
+  // Sun by day, a soft moon opposite it at night.
+  if (height > -0.03) {
+    dynamicSunDir.copy(sunDir);
+    sun.color.copy(dynamicSunLow).lerp(dynamicSunNoon, highSun);
+    sun.intensity = Math.max(0.18, daylight) * THREE.MathUtils.lerp(2.95, 2.35, highSun);
+  } else {
+    dynamicSunDir.set(-sunDir.x * 0.7, 0.78, -sunDir.z * 0.7 + 0.25).normalize();
+    sun.color.copy(dynamicMoonColor);
+    sun.intensity = 0.45;
+  }
+  blendDynamicColor(hemi.color, dynamicHemiDaySky, dynamicHemiDuskSky, dynamicHemiNightSky, dayK, duskK, nightK);
+  blendDynamicColor(hemi.groundColor, dynamicHemiDayGround, dynamicHemiDuskGround, dynamicHemiNightGround, dayK, duskK, nightK);
+  hemi.intensity = (1.0 * dayK + 0.82 * duskK + 0.44 * nightK) / totalK;
+  skyFill.intensity = (0.55 * dayK + 0.4 * duskK + 0.14 * nightK) / totalK;
+  scene.environmentIntensity = (skyHdri ? 0.85 : 0.62) * (0.3 + 0.7 * daylight);
+  photo.setExposure(preset.exposure * 0.78 * THREE.MathUtils.lerp(0.94, 1.0, daylight));
+  if (cityCloudBanks.length) {
+    const cloud = cityCloudBanks[0].material;
+    if (cloud?.color) {
+      blendDynamicColor(cloud.color, dynamicCloudDay, dynamicCloudDusk, dynamicCloudNight, dayK, duskK, nightK);
+      cloud.emissiveIntensity = 0.32 * (0.35 + 0.65 * daylight);
+    }
+  }
+  const lamp = player?.userData.headlamp;
+  if (lamp) lamp.intensity = flightModeActive ? 0 : (1 - daylight) * 2.6;
+}
+// This owns the sky and fog range for the fixed daytime look.
 function resetAtmosphere() {
 const theme=locationThemes[locationIndex] || locationThemes[0];
 // The dome owns the visible sky; the background and fog take the horizon
 // colour so distant geometry melts into the same haze band.
 const horizon = applySkyTheme(theme.sky);
 // Once the HDR panorama is in, the background is a texture and must not be
-// overwritten with a colour; the fog still takes the horizon tone.
-if (!skyHdri) scene.background = scene.background?.isColor ? scene.background.copy(horizon) : horizon.clone();
+// overwritten with a colour; the fog still takes the horizon tone. Dynamic
+// lighting paints its own sky, so the panorama then only feeds reflections.
+if (skyHdri && !dynamicLighting) {
+  scene.background = skyHdri;
+  scene.backgroundIntensity = 1.0;
+  scene.backgroundBlurriness = 0.02;
+  skyDome.visible = false;
+} else if (!skyHdri) {
+  scene.background = scene.background?.isColor ? scene.background.copy(horizon) : horizon.clone();
+  skyDome.visible = true;
+} else {
+  scene.background = dynamicBackground.copy(horizon);
+}
+scene.environmentIntensity = skyHdri ? 0.85 : 0.62;
 scene.fog.color.copy(horizon);
+hemi.color.set(0xd8efff);
+hemi.groundColor.set(0x455448);
 hemi.intensity = skyHdri ? 0.66 : 1.45;
 sun.intensity = skyHdri ? 2.35 : 2.6;
 sun.color.set(0xffd8ae);
+skyFill.intensity = 0.55;
+skyUniforms.uNight.value = 0;
+skyUniforms.uSunPower.value = 1;
 if (player?.userData.headlamp) player.userData.headlamp.intensity = 0;
 const fogScale=GRAPHICS_QUALITY_PRESETS[graphicsQuality].fogScale;
 scene.fog.near=140*fogScale; scene.fog.far=340*fogScale;
 roadMat.roughness = 0.94;
 roadMat.metalness = 0.02;
+if (dynamicLighting) applyDynamicLighting();
 }
 function setLocation(index) {
   locationIndex=(index+locationThemes.length)%locationThemes.length;
@@ -7506,6 +7650,7 @@ if (flightChartOpen) { updateFlightChart(dt); return; }
 if (!running || paused || phoneOpen) return;
 const spec = cars.find((car) => car.id === selectedCar) || cars.at(0);
 const stats = effectiveCarStats(spec);
+updateDynamicLighting(dt);
 if (gameMode === 'escape' && cityWorldReady) {
   updateOpenCity(dt, stats);
   return;
@@ -14019,6 +14164,12 @@ $('adaptive-toggle')?.addEventListener('click', () => {
   }
   syncSettings();
 });
+$('dynamic-light-toggle')?.addEventListener('click', () => {
+  dynamicLighting = !dynamicLighting;
+  save('tr-dynamic-light', dynamicLighting);
+  resetAtmosphere();
+  syncSettings();
+});
 // Two presses, so one stray click cannot erase a career.
 $('reset-progress')?.addEventListener('click', () => {
   const button = $('reset-progress');
@@ -14110,6 +14261,11 @@ function updatePhone(){
   if(adaptiveButton){
     adaptiveButton.textContent=adaptiveResolution?'ON':'OFF';
     adaptiveButton.classList.toggle('active',adaptiveResolution);
+  }
+  const dynamicButton=$('phone-dynamic-light');
+  if(dynamicButton){
+    dynamicButton.textContent=dynamicLighting?'ON':'OFF';
+    dynamicButton.classList.toggle('active',dynamicLighting);
   }
   $('phone-summon-note').textContent=cityOnFoot?'Stand on the street and your car will drive itself to you.':'You are already behind the wheel — press F to step out first.';
 }
@@ -14409,6 +14565,7 @@ function installPhone(){
   $('phone-auto').addEventListener('click',()=>{$('auto-toggle').click();updatePhone();});
   $('phone-quality').addEventListener('change',(event)=>applyGraphicsQuality(event.target.value));
   $('phone-adaptive')?.addEventListener('click',()=>{$('adaptive-toggle')?.click();updatePhone();});
+  $('phone-dynamic-light')?.addEventListener('click',()=>{$('dynamic-light-toggle')?.click();updatePhone();});
   renderPhoneCars();
   updatePhone();
 }
