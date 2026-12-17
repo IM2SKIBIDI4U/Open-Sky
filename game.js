@@ -33,17 +33,21 @@ const CITY_MAX_DRIVABLE_STEP = 0.65;
 // The picture used to be drawn below one screen pixel per pixel (0.6 to 0.9),
 // which is what made everything look blocky. Every level now draws at one pixel
 // per pixel at the least, and the two top levels supersample on top of that.
+// minPixelRatio is a floor for adaptive resolution: when frames get slow the
+// game draws fewer pixels than the screen has and lets the browser scale the
+// picture up. LOW starts and stays below one screen pixel per pixel, so a weak
+// phone or laptop has a real low setting.
 const GRAPHICS_QUALITY_PRESETS = Object.freeze({
-  low:    {initialPixelRatio:1,   minPixelRatio:1,   maxPixelRatio:1,  shadowMapSize:0,vegetationDistance:115,    fogScale:0.86,exposure:1.02,anisotropy:2,detail:0.4,shadowRadius:1},
-  medium: {initialPixelRatio:1.15,minPixelRatio:1,   maxPixelRatio:1.6,shadowMapSize:1024,vegetationDistance:205,fogScale:1.02,exposure:1.06,anisotropy:8,detail:0.85,shadowRadius:2},
-  high:   {initialPixelRatio:1.4, minPixelRatio:1.15,maxPixelRatio:2,  shadowMapSize:2048,vegetationDistance:265,fogScale:1.14,exposure:1.08,anisotropy:16,detail:1,shadowRadius:3},
-  max:    {initialPixelRatio:1.7, minPixelRatio:1.3, maxPixelRatio:2.2,shadowMapSize:2048,vegetationDistance:320,fogScale:1.26,exposure:1.1,anisotropy:16,detail:1.25,shadowRadius:4}
+  low:    {initialPixelRatio:0.85,minPixelRatio:0.55,maxPixelRatio:0.9,shadowMapSize:0,vegetationDistance:90,     fogScale:0.72,exposure:1.02,anisotropy:1,detail:0.3,shadowRadius:1},
+  medium: {initialPixelRatio:1.15,minPixelRatio:0.65,maxPixelRatio:1.6,shadowMapSize:1024,vegetationDistance:205,fogScale:1.02,exposure:1.06,anisotropy:8,detail:0.85,shadowRadius:2},
+  high:   {initialPixelRatio:1.4, minPixelRatio:0.75,maxPixelRatio:2,  shadowMapSize:2048,vegetationDistance:265,fogScale:1.14,exposure:1.08,anisotropy:16,detail:1,shadowRadius:3},
+  max:    {initialPixelRatio:1.7, minPixelRatio:0.85,maxPixelRatio:2.2,shadowMapSize:2048,vegetationDistance:320,fogScale:1.26,exposure:1.1,anisotropy:16,detail:1.25,shadowRadius:4}
 });
 // The highest render scale a level may reach, and the scale it starts on. A
 // retina or high-resolution panel wants its own device ratio, so native wins
-// when it is higher.
+// when it is higher. LOW can sit below 1.
 function pixelRatioCeiling(preset) {
-  return Math.min(2.5, Math.max(1, preset.maxPixelRatio));
+  return Math.min(2.5, Math.max(0.5, preset.maxPixelRatio));
 }
 // One drawing-buffer pixel per screen pixel at the least. Below this the canvas
 // is stretched to the panel and every edge turns into a block. Two is the cap:
@@ -52,13 +56,22 @@ function nativePixelRatio() {
   return Math.min(2, Math.max(1, window.devicePixelRatio || 1));
 }
 function initialRenderPixelRatio(preset) {
-  return Math.min(pixelRatioCeiling(preset), Math.max(nativePixelRatio(), preset.initialPixelRatio, 1));
+  const ceiling = pixelRatioCeiling(preset);
+  const native = Math.min(nativePixelRatio(), ceiling);
+  const want = Math.max(preset.initialPixelRatio, native);
+  return Math.min(ceiling, Math.max(preset.minPixelRatio, want));
 }
 let graphicsQuality = 'medium';
 try {
   const savedGraphicsQuality = localStorage.getItem('tr-graphics-quality');
   if (Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS,savedGraphicsQuality)) graphicsQuality=savedGraphicsQuality;
 } catch { /* Graphics preferences are optional. */ }
+// Adaptive resolution: lower the render scale when the frame rate drops and
+// raise it again when there is headroom. The player can turn it off.
+let adaptiveResolution = true;
+try {
+  adaptiveResolution = localStorage.getItem('tr-adaptive-resolution') !== '0';
+} catch { /* On by default. */ }
 const canvas = $('game-canvas');
 // --- Device detection -------------------------------------------------------
 // The game asks the browser what this device is. A phone or a tablet gets the
@@ -144,20 +157,41 @@ window.__photo = photo;
 
 let renderSampleFrames = 0;
 let renderSampleAt = performance.now();
+let adaptCooldownUntil = 0;
+let adaptLastDropAt = -100000;
 function adaptRenderQuality(now) {
+  if (!adaptiveResolution || document.hidden || now < adaptCooldownUntil) {
+    renderSampleFrames = 0;
+    renderSampleAt = now;
+    return;
+  }
   renderSampleFrames++;
   const elapsed = now - renderSampleAt;
-  if (elapsed < 2000) return;
+  if (elapsed < 1000) return;
+  // A long gap (tab switch, model load) or too few frames is not a slow GPU.
+  if (elapsed > 3000 || renderSampleFrames < 4) {
+    renderSampleFrames = 0;
+    renderSampleAt = now;
+    return;
+  }
   const fps = renderSampleFrames * 1000 / elapsed;
-  const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
-  const deviceLimit = pixelRatioCeiling(preset);
-  // The floor is the screen's own ratio, not 1. On a 2x panel a floor of 1 is
-  // half resolution and is exactly the pixelation the player sees.
-  const minimumRatio = Math.min(deviceLimit, Math.max(nativePixelRatio(), preset.minPixelRatio, 1));
+  const preset = GRAPHICS_QUALITY_PRESETS[graphicsQuality];
+  const ceiling = pixelRatioCeiling(preset);
+  // The floor can be below 1: the browser stretches the picture to the screen.
+  const floor = Math.min(ceiling, preset.minPixelRatio);
   let nextRatio = renderPixelRatio;
-  if (fps < 42) nextRatio = Math.max(minimumRatio, renderPixelRatio - 0.08);
-  else if (fps > 57) nextRatio = Math.min(deviceLimit, renderPixelRatio + 0.05);
-  if (Math.abs(nextRatio - renderPixelRatio) >= 0.015) {
+  if (fps < 28) nextRatio = renderPixelRatio - 0.14;
+  else if (fps < 45) nextRatio = renderPixelRatio - 0.06;
+  // Raise slowly, and only after the last drop has settled, so the scale does
+  // not bounce up and down every second.
+  else if (fps > 57 && now - adaptLastDropAt > 4000) nextRatio = renderPixelRatio + 0.04;
+  nextRatio = Math.max(floor, Math.min(ceiling, nextRatio));
+  if (Math.abs(nextRatio - renderPixelRatio) >= 0.01) {
+    if (nextRatio < renderPixelRatio) {
+      adaptLastDropAt = now;
+      // Let the new size settle before the next sample.
+      adaptCooldownUntil = now + 1200;
+    }
     renderPixelRatio = nextRatio;
     renderer.setPixelRatio(renderPixelRatio);
     resize();
@@ -3194,6 +3228,7 @@ button.setAttribute('aria-pressed', String(active));
 };
 set('auto-toggle', autoAccel ? 'ON' : 'OFF', autoAccel);
 set('assist-toggle', pilotAssist ? 'ON' : 'OFF', pilotAssist);
+set('adaptive-toggle', adaptiveResolution ? 'ON' : 'OFF', adaptiveResolution);
 set('road-mode-toggle', 'ONE WAY', true);
 
 set('sound-toggle', soundEnabled ? 'ON' : 'OFF', soundEnabled);
@@ -3239,6 +3274,7 @@ window.__cityQuality = (value) => {
     quality: graphicsQuality,
     photo: photo.stats(),
     pixelRatio: +renderPixelRatio.toFixed(2),
+    adaptive: adaptiveResolution,
     anisotropy: appliedSurfaceAnisotropy,
     calls: renderer.info.render.calls,
     triangles: renderer.info.render.triangles
@@ -3251,6 +3287,10 @@ function applyGraphicsQuality(value=graphicsQuality) {
   const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
   renderPixelRatio=initialRenderPixelRatio(preset);
   renderer.setPixelRatio(renderPixelRatio);
+  renderSampleFrames=0;
+  renderSampleAt=performance.now();
+  adaptCooldownUntil=0;
+  adaptLastDropAt=-100000;
   const shadowsEnabled=preset.shadowMapSize>0;
   renderer.shadowMap.enabled=shadowsEnabled;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -3873,6 +3913,109 @@ function emitDriftSmoke(vehicle, dt, speedMps, steer, drifting) {
       smoke: true,
       smokeOpacity: 0.26,
       startScale: puff.scale.x
+    });
+  }
+}
+
+// --- flight effects: wingtip vapour and tyre smoke ---------------------------
+// In a steep turn the wing pulls more than about 2 G. The pressure drop over the
+// upper surface condenses water in the air into thin white trails that curl off
+// both wingtips. Each puff stays where it formed, so the moving aircraft draws
+// the trail itself. Gravity is low, so the vapour hangs in the air.
+function updateFlightVapour(rig, dt) {
+  if (!rig) return;
+  if (planeGrounded || planeStalled || planeLoadG < 2.0 || planeTas < 28 || particles.length > 130) {
+    rig.userData.vapourTimer = 0;
+    return;
+  }
+  rig.userData.vapourTimer = Math.max(0, (rig.userData.vapourTimer || 0) - dt);
+  if (rig.userData.vapourTimer > 0) return;
+  rig.userData.vapourTimer = 0.03;
+  const strength = THREE.MathUtils.clamp((planeLoadG - 2.0) / 2.4, 0.2, 1);
+  const halfSpan = (rig.userData.collisionHalfWidth || 4.5) / (rig.scale.x || 1);
+  rig.updateMatrixWorld(true);
+  for (const side of [-1, 1]) {
+    const radius = 0.14 + strength * 0.12;
+    const puff = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 6, 4),
+      new THREE.MeshBasicMaterial({ color: 0xf4f8ff, transparent: true, opacity: 0.4, depthWrite: false, toneMapped: false })
+    );
+    puff.position.copy(rig.localToWorld(new THREE.Vector3(side * halfSpan, 0.32, 0.4)));
+    scene.add(puff);
+    particles.push({
+      mesh: puff,
+      velocity: new THREE.Vector3(-planeVelX * 0.05, 0.05, -planeVelZ * 0.05),
+      life: 0.5 + strength * 0.15,
+      maxLife: 0.65,
+      smoke: true,
+      smokeOpacity: 0.16 + strength * 0.26,
+      startScale: radius,
+      gravity: 0.4
+    });
+  }
+}
+
+// Tyre smoke on touchdown: a firm landing rubs the mains and leaves a short
+// grey puff, a greased one leaves almost none. A splashdown throws white spray.
+function emitTouchdownSpray(rig, sink, onWater) {
+  if (!rig || particles.length > 120) return;
+  if (!onWater && sink < 0.5) return;
+  const count = onWater ? 12 : THREE.MathUtils.clamp(Math.round(2 + sink * 3), 0, 12);
+  rig.updateMatrixWorld(true);
+  for (let i = 0; i < count; i++) {
+    const side = i % 2 ? 1 : -1;
+    const local = onWater
+      ? new THREE.Vector3((Math.random() - 0.5) * 5, -0.9, (Math.random() - 0.5) * 7)
+      : new THREE.Vector3(side * 1.5, -1.1, -0.4 + (Math.random() - 0.5) * 0.7);
+    const radius = onWater ? 0.24 + Math.random() * 0.22 : 0.18 + Math.random() * 0.14;
+    const puff = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 6, 4),
+      new THREE.MeshBasicMaterial({ color: onWater ? 0xe9f6fc : 0xdbd8d3, transparent: true, opacity: 0.3, depthWrite: false })
+    );
+    puff.position.copy(rig.localToWorld(local));
+    scene.add(puff);
+    particles.push({
+      mesh: puff,
+      velocity: new THREE.Vector3((Math.random() - 0.5) * 2.4, 0.5 + Math.random() * (onWater ? 2.2 : 1.2), (Math.random() - 0.5) * 2.4),
+      life: 0.7 + Math.random() * 0.5,
+      maxLife: 1.2,
+      smoke: true,
+      smokeOpacity: onWater ? 0.4 : 0.3,
+      startScale: radius,
+      gravity: 1.5
+    });
+  }
+}
+
+// Rubber on a dry runway leaves a thin grey haze under the main wheels when
+// the brakes are held at speed.
+function emitBrakeSmoke(rig, dt, speed, active) {
+  if (!rig || !active || speed < 14 || particles.length > 120) {
+    if (rig) rig.userData.brakeSmokeTimer = 0;
+    return;
+  }
+  rig.userData.brakeSmokeTimer = Math.max(0, (rig.userData.brakeSmokeTimer || 0) - dt);
+  if (rig.userData.brakeSmokeTimer > 0) return;
+  rig.userData.brakeSmokeTimer = 0.07;
+  rig.updateMatrixWorld(true);
+  const strength = THREE.MathUtils.clamp((speed - 14) / 28, 0.15, 1);
+  for (const side of [-1, 1]) {
+    const radius = 0.12 + strength * 0.1;
+    const puff = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 6, 4),
+      new THREE.MeshBasicMaterial({ color: 0xd2cfca, transparent: true, opacity: 0.2, depthWrite: false })
+    );
+    puff.position.copy(rig.localToWorld(new THREE.Vector3(side * 1.5, -1.1, -0.55)));
+    scene.add(puff);
+    particles.push({
+      mesh: puff,
+      velocity: new THREE.Vector3(side * 0.25, 0.35 + Math.random() * 0.3, -0.5),
+      life: 0.55 + Math.random() * 0.25,
+      maxLife: 0.8,
+      smoke: true,
+      smokeOpacity: 0.08 + strength * 0.14,
+      startScale: radius,
+      gravity: 1.0
     });
   }
 }
@@ -7344,7 +7487,7 @@ function update(dt) {
 for (let index = particles.length - 1; index >= 0; index--) {
 const p = particles[index];
 p.life -= dt;
-p.velocity.y -= 12 * dt;
+p.velocity.y -= (p.gravity ?? 12) * dt;
 p.mesh.position.addScaledVector(p.velocity, dt);
 if (p.smoke) {
   const fade = THREE.MathUtils.clamp(p.life / (p.maxLife || 1.85), 0, 1);
@@ -13336,6 +13479,7 @@ function updateCityAircraft(dt, stats) {
     // A brake stops the aircraft; it never rolls it backwards down the runway.
     if (wheelBrake && speedBeforeBrake > 0 && planeTas < 0) planeTas = 0;
     if (wheelBrake && speedBeforeBrake < 0 && planeTas > 0) planeTas = 0;
+    emitBrakeSmoke(rig, dt, Math.abs(planeTas), wheelBrake && onPavement);
     // Reversers only ever taxi at walking pace: this cap is what stops the key
     // from turning into a backwards runway run.
     if (planeTas < -3.5) planeTas = -3.5;
@@ -13417,6 +13561,7 @@ function updateCityAircraft(dt, stats) {
       if (nextAfloat) {
         if (!planeOnWater) {
           planeOnWater = true;
+          emitTouchdownSpray(rig, 2, true);
           cameraShake = Math.max(cameraShake, 0.2);
           playTone(170, 0.28, 'sine', 0.055);
           showCityHint('SPLASH · WATER · SPACE TO BRAKE · F TO RESET ON THE RUNWAY', 4600);
@@ -13663,6 +13808,7 @@ function updateCityAircraft(dt, stats) {
         planeAltitude = landingY + 0.2;
         planeGrounded = true;
         planeOnWater = true;
+        emitTouchdownSpray(rig, 2, true);
         planePitch = 0;
         planeRoll = 0;
         planeBeta = 0;
@@ -13715,6 +13861,7 @@ function updateCityAircraft(dt, stats) {
       }
       planeAltitude = landingY + 0.2;
       planeGrounded = true;
+      emitTouchdownSpray(rig, sink, false);
       // The nosewheel arrives after the mains, so the pitch eases down instead
       // of snapping level, and a sideload veers the aircraft down the strip.
       planePitch = Math.min(planePitch, 0.06);
@@ -13765,6 +13912,7 @@ function updateCityAircraft(dt, stats) {
   const gearVisible = planeGearDown || planeGrounded;
   for (const part of rig.userData.gearParts || []) part.visible = gearVisible;
   for (const hinge of rig.userData.flapParts || []) hinge.rotation.x = -planeFlaps * 0.62;
+  updateFlightVapour(rig, dt);
   actualSpeed = planeSpeedMps * 3.6;
   cityHeading = planeHeading;
   citySpeedMps = planeSpeedMps;
@@ -13861,6 +14009,16 @@ $('room-create')?.addEventListener('click', createPrivateRoom);
 $('room-join')?.addEventListener('click', joinPrivateRoom);
 syncMultiplayerSettings();
 $('graphics-quality').addEventListener('change',(event)=>applyGraphicsQuality(event.target.value));
+$('adaptive-toggle')?.addEventListener('click', () => {
+  adaptiveResolution = !adaptiveResolution;
+  save('tr-adaptive-resolution', adaptiveResolution);
+  if (!adaptiveResolution) {
+    renderPixelRatio = initialRenderPixelRatio(GRAPHICS_QUALITY_PRESETS[graphicsQuality]);
+    renderer.setPixelRatio(renderPixelRatio);
+    resize();
+  }
+  syncSettings();
+});
 // Two presses, so one stray click cannot erase a career.
 $('reset-progress')?.addEventListener('click', () => {
   const button = $('reset-progress');
@@ -13948,6 +14106,11 @@ function updatePhone(){
   autoButton.textContent=autoAccel?'ON':'OFF';
   autoButton.classList.toggle('active',autoAccel);
   $('phone-quality').value=graphicsQuality;
+  const adaptiveButton=$('phone-adaptive');
+  if(adaptiveButton){
+    adaptiveButton.textContent=adaptiveResolution?'ON':'OFF';
+    adaptiveButton.classList.toggle('active',adaptiveResolution);
+  }
   $('phone-summon-note').textContent=cityOnFoot?'Stand on the street and your car will drive itself to you.':'You are already behind the wheel — press F to step out first.';
 }
 function renderPhoneCars(){
@@ -14245,6 +14408,7 @@ function installPhone(){
   $('phone-sound').addEventListener('click',()=>{$('sound-toggle').click();updatePhone();});
   $('phone-auto').addEventListener('click',()=>{$('auto-toggle').click();updatePhone();});
   $('phone-quality').addEventListener('change',(event)=>applyGraphicsQuality(event.target.value));
+  $('phone-adaptive')?.addEventListener('click',()=>{$('adaptive-toggle')?.click();updatePhone();});
   renderPhoneCars();
   updatePhone();
 }
