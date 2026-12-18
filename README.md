@@ -7,7 +7,7 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 - **Create a pilot account.** A handle, a callsign and a password. The password is salted and hashed, and the account is stored on your device only.
 - **Add friends.** Share your pilot code (`OSKY-...`), add a friend by code or handle, accept a request, see who is online and invite them to a queue.
 - **Fly a 1v1 duel or a 2v2 squad fight.** Queue from the home screen. The match starts when the right number of pilots are ready. First team to five kills, or the higher score after four minutes, wins.
-- **Fight with real weapons.** `J` or left click for the cannon, `K` or right click for a missile. Hits cut a 100 point shield; a downed pilot respawns in the air after three seconds.
+- **Fight with real weapons.** `J` or left click for the cannon, `K` or right click for a missile, and `V` for flares to decoy an incoming enemy missile. Guns and locks follow the nose in 3D, and both wing guns converge ahead of the aircraft. Hits cut a 100 point shield; a downed pilot respawns in the air after three seconds. In the combat patrol, landing on a runway strip lets the ground crew repair the hull and rearm guns, missiles and flares.
 - **Fly freely on your own.** The whole archipelago, the hangar, the missions and the training flights are still there.
 
 ### Controls
@@ -21,6 +21,7 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 | Flaps / gear | Z / G |
 | Cannon | J or left click |
 | Missile | K or right click |
+| Flares | V |
 | Boost | Shift |
 | Pause | Esc |
 

@@ -449,7 +449,7 @@ body.flight-mode::after{content:'';position:fixed;inset:0;z-index:45;pointer-eve
 body.flight-mode #war-hud{display:block}
 #war-hud.hidden{display:none!important}
 body.paused #war-hud{display:none!important}
-#war-hud .war-strip{position:absolute;left:20px;top:92px;width:236px;padding:9px 11px;border:1px solid rgba(150,220,255,.28);border-radius:10px;background:linear-gradient(180deg,rgba(9,27,40,.9),rgba(6,14,22,.76));box-shadow:0 8px 24px #0006;backdrop-filter:blur(9px)}
+#war-hud .war-strip{position:absolute;left:20px;top:92px;width:272px;padding:9px 11px;border:1px solid rgba(150,220,255,.28);border-radius:10px;background:linear-gradient(180deg,rgba(9,27,40,.9),rgba(6,14,22,.76));box-shadow:0 8px 24px #0006;backdrop-filter:blur(9px)}
 #war-hud .war-hull{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:7px;font-size:9px;letter-spacing:1.6px;color:#9fc4d4}
 #war-hud .war-hull b{font-size:12px;color:#eaf9ff}
 #war-hud .war-bar{height:6px;border-radius:3px;background:#ffffff1f;overflow:hidden}

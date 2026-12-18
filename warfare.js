@@ -137,6 +137,9 @@ export function createWarfare(options) {
     missileRegen: 0,
     gunCooldown: 0,
     gunHeld: false,
+    flares: 6,
+    flareCooldown: 0,
+    flareRegen: 0,
     pvp: false,
     hitFlash: 0,
     started: false,
@@ -146,6 +149,7 @@ export function createWarfare(options) {
   const ships = [];
   const enemies = [];
   const missiles = [];
+  const enemyMissiles = [];
   const tracers = [];
   const particles = [];
   const wrecks = [];
@@ -704,15 +708,16 @@ export function createWarfare(options) {
         '<div class="war-stats">' +
           '<span>GUN <b id="war-gun">640</b></span>' +
           '<span>MSL <b id="war-msl">6</b></span>' +
+          '<span>FLR <b id="war-flr">6</b></span>' +
           '<span>KILLS <b id="war-kills">0</b></span>' +
         '</div>' +
         '<div class="war-objective">SINK SHIPS <b id="war-ships">0/4</b> · DOWN FIGHTERS <b id="war-fighters">0/4</b></div>' +
       '</div>' +
       '<div class="war-lock hidden" id="war-lock"><i></i><span id="war-lock-range"></span></div>' +
-      '<div class="war-alert" id="war-alert">MISSILE INCOMING</div>' +
+      '<div class="war-alert" id="war-alert">MISSILE INCOMING · PRESS V FOR FLARES</div>' +
       '<div class="war-flash" id="war-flash"></div>' +
-      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>GUNS: LEFT CLICK OR J · MISSILES: RIGHT CLICK OR K · SINK THE FLEET · DOWN THE FIGHTERS</small></div>' +
-      '<div class="war-touch"><button type="button" id="war-touch-gun">GUN</button><button type="button" id="war-touch-msl">MSL</button></div>';
+      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>GUNS: LEFT CLICK OR J · MISSILES: RIGHT CLICK OR K · FLARES: V · SINK THE FLEET · DOWN THE FIGHTERS</small></div>' +
+      '<div class="war-touch"><button type="button" id="war-touch-gun">GUN</button><button type="button" id="war-touch-msl">MSL</button><button type="button" id="war-touch-flr">FLR</button></div>';
     // The HUD sits over the canvas, so only the buttons take mouse clicks.
     hud.style.pointerEvents = 'none';
     hud.querySelectorAll('button').forEach((button) => { button.style.pointerEvents = 'auto'; });
@@ -722,6 +727,7 @@ export function createWarfare(options) {
       hullFill: hud.querySelector('#war-hull-fill'),
       gun: hud.querySelector('#war-gun'),
       msl: hud.querySelector('#war-msl'),
+      flr: hud.querySelector('#war-flr'),
       kills: hud.querySelector('#war-kills'),
       ships: hud.querySelector('#war-ships'),
       fighters: hud.querySelector('#war-fighters'),
@@ -733,6 +739,7 @@ export function createWarfare(options) {
     };
     const gunButton = hud.querySelector('#war-touch-gun');
     const mslButton = hud.querySelector('#war-touch-msl');
+    const flrButton = hud.querySelector('#war-touch-flr');
     const hold = (element, value) => {
       element.addEventListener('pointerdown', (event) => { event.preventDefault(); state.gunHeld = value; });
       element.addEventListener('pointerup', (event) => { event.preventDefault(); if (value) state.gunHeld = false; });
@@ -741,6 +748,7 @@ export function createWarfare(options) {
     };
     if (gunButton) hold(gunButton, true);
     if (mslButton) mslButton.addEventListener('pointerdown', (event) => { event.preventDefault(); fireMissile(); });
+    if (flrButton) flrButton.addEventListener('pointerdown', (event) => { event.preventDefault(); deployFlares(); });
   }
 
   function setText(node, text) {
@@ -757,6 +765,7 @@ export function createWarfare(options) {
     hudFields.hullFill.style.width = clamp(state.hull, 0, 100) + '%';
     setText(hudFields.gun, String(state.gunAmmo));
     setText(hudFields.msl, String(state.missileAmmo));
+    setText(hudFields.flr, String(state.flares));
     setText(hudFields.kills, String(state.kills));
     setText(hudFields.ships, state.shipsSunk + '/' + ships.length);
     setText(hudFields.fighters, String(state.fightersDown));
@@ -801,8 +810,28 @@ export function createWarfare(options) {
   // --- weapons ----------------------------------------------------------------
   const WATER = 3.16;
 
+  const UP = new THREE.Vector3(0, 1, 0);
   function forwardFromHeading(h) {
     return new THREE.Vector3(Math.sin(h), 0, Math.cos(h));
+  }
+  // The player rig is already posed by the flight model before this module
+  // ticks, so its nose vector includes pitch and bank. Guns, locks and missiles
+  // follow that real nose instead of firing flat along the compass heading.
+  function flightForward(player) {
+    const forward = new THREE.Vector3();
+    if (player && player.rig) player.rig.getWorldDirection(forward);
+    if (forward.lengthSq() < 0.01) {
+      const heading = player?.heading || 0;
+      forward.set(Math.sin(heading), 0, Math.cos(heading));
+    }
+    return forward.normalize();
+  }
+  function enemyForward(enemy) {
+    return new THREE.Vector3(
+      Math.sin(enemy.heading) * Math.cos(enemy.pitch),
+      Math.sin(enemy.pitch),
+      Math.cos(enemy.heading) * Math.cos(enemy.pitch)
+    ).normalize();
   }
 
   // Remote pilots in an arena match. Only groups that are still in the scene
@@ -818,7 +847,7 @@ export function createWarfare(options) {
     const player = getPlayer();
     if (!player || !player.rig) return null;
     const origin = player.rig.position;
-    const nose = forwardFromHeading(player.heading);
+    const nose = flightForward(player);
     let best = null;
     let bestScore = Infinity;
     for (const enemy of enemies) {
@@ -867,7 +896,7 @@ export function createWarfare(options) {
         if (player && player.rig) {
           const delta = state.lock.group.position.clone().sub(player.rig.position);
           const range = delta.length();
-          const angle = Math.acos(clamp(delta.normalize().dot(forwardFromHeading(player.heading)), -1, 1));
+          const angle = Math.acos(clamp(delta.normalize().dot(flightForward(player)), -1, 1));
           // A lock only holds while the target stays near the nose.
           if (range < 3000 && angle < 0.9) return;
         }
@@ -954,16 +983,20 @@ export function createWarfare(options) {
     state.gunCooldown = 0.07;
     state.gunAmmo--;
     const origin = player.rig.position.clone();
-    const nose = forwardFromHeading(player.heading);
-    const right = new THREE.Vector3(nose.z, 0, -nose.x);
+    const forward = flightForward(player);
+    const right = new THREE.Vector3().crossVectors(UP, forward);
+    if (right.lengthSq() < 0.01) right.set(1, 0, 0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(forward, right).normalize();
+    // Both wing guns converge on a point 500 m ahead of the nose.
+    const converge = origin.clone().addScaledVector(forward, 500);
     for (const side of [-1, 1]) {
-      const muzzle = origin.clone().addScaledVector(nose, 5).addScaledVector(right, side * 2.6);
+      const muzzle = origin.clone().addScaledVector(forward, 5).addScaledVector(right, side * 2.6);
       muzzle.y += 0.3;
-      const aim = nose.clone().add(new THREE.Vector3(
-        (Math.random() - 0.5) * 0.012,
-        (Math.random() - 0.5) * 0.012,
-        (Math.random() - 0.5) * 0.012
-      )).normalize();
+      const aim = converge.clone().sub(muzzle).normalize()
+        .addScaledVector(right, (Math.random() - 0.5) * 0.012)
+        .addScaledVector(up, (Math.random() - 0.5) * 0.012)
+        .normalize();
       const hit = hitTest(muzzle, aim, 950);
       const end = hit ? hit.point : muzzle.clone().addScaledVector(aim, 950);
       tracer(muzzle, aim, muzzle.distanceTo(end));
@@ -974,6 +1007,23 @@ export function createWarfare(options) {
     }
     if (state.gunAmmo % 6 === 0 && playTone) playTone(220 + Math.random() * 40, 0.03, 'square', 0.015);
     if (onWeaponFire) onWeaponFire('gun');
+  }
+
+  function buildMissileMesh() {
+    const group = new THREE.Group();
+    const body = cylinder(0.22, 4.2, MAT.missile, 0, 0, 0, 8);
+    body.rotation.x = Math.PI / 2;
+    group.add(body);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.9, 8), MAT.missileTip);
+    tip.rotation.x = Math.PI / 2;
+    tip.position.z = 2.5;
+    group.add(tip);
+    for (const side of [-1, 1]) {
+      const fin = box(0.9, 0.08, 0.7, MAT.missileTip, 0, 0, -1.6);
+      fin.rotation.y = side * 0.5;
+      group.add(fin);
+    }
+    return group;
   }
 
   function fireMissile() {
@@ -988,29 +1038,18 @@ export function createWarfare(options) {
     }
     state.missileCooldown = 0.9;
     state.missileAmmo--;
-    const nose = forwardFromHeading(player.heading);
-    const origin = player.rig.position.clone().addScaledVector(nose, 4);
-    origin.y -= 0.6;
-    const group = new THREE.Group();
-    const body = cylinder(0.22, 4.2, MAT.missile, 0, 0, 0, 8);
-    body.rotation.x = Math.PI / 2;
-    group.add(body);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.9, 8), MAT.missileTip);
-    tip.rotation.x = Math.PI / 2;
-    tip.position.z = 2.5;
-    group.add(tip);
-    for (const side of [-1, 1]) {
-      const fin = box(0.9, 0.08, 0.7, MAT.missileTip, 0, 0, -1.6);
-      fin.rotation.y = side * 0.5;
-      group.add(fin);
-    }
+    const forward = flightForward(player);
+    const origin = player.rig.position.clone().addScaledVector(forward, 4);
+    origin.y -= 0.4;
+    const group = buildMissileMesh();
     group.position.copy(origin);
+    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), forward);
     root.add(group);
     missiles.push({
       group,
       target,
       targetIsShip: !!target.isShip,
-      direction: nose.clone(),
+      direction: forward.clone(),
       speed: 260,
       life: 9,
       age: 0,
@@ -1018,6 +1057,45 @@ export function createWarfare(options) {
     });
     if (playTone) playTone(520, 0.22, 'sawtooth', 0.04);
     if (onWeaponFire) onWeaponFire('missile');
+  }
+
+  // Countermeasure: one press throws a burst of hot decoys behind the aircraft.
+  // Any incoming guided missile that is not already too close loses the lock.
+  function deployFlares() {
+    if (!isActive() || isPaused()) return;
+    const player = getPlayer();
+    if (!player || !player.rig || !player.alive) return;
+    if (state.flareCooldown > 0) return;
+    if (state.flares <= 0) {
+      if (onHint) onHint('NO FLARES LEFT', 1400);
+      return;
+    }
+    state.flares--;
+    state.flareCooldown = 0.8;
+    const forward = flightForward(player);
+    const right = new THREE.Vector3().crossVectors(UP, forward);
+    if (right.lengthSq() < 0.01) right.set(1, 0, 0);
+    right.normalize();
+    const origin = player.rig.position.clone().addScaledVector(forward, -3);
+    const decoyPoint = origin.clone().addScaledVector(forward, -16).addScaledVector(right, 34);
+    for (let i = 0; i < 10; i++) {
+      const velocity = forward.clone().multiplyScalar(-26 - Math.random() * 18)
+        .addScaledVector(right, (Math.random() - 0.5) * 24)
+        .add(new THREE.Vector3(0, (Math.random() - 0.5) * 16, 0));
+      addParticle(origin.clone(), velocity, 0.8 + Math.random() * 0.5, 1.8, 1.5, 0xfff0a8, 0.95, FIRE_TEXTURE, true);
+    }
+    let decoyed = 0;
+    for (const missile of enemyMissiles) {
+      if (missile.decoyed) continue;
+      const range = missile.group.position.distanceTo(origin);
+      if (range > 80 && range < 1900) {
+        missile.decoyed = true;
+        missile.decoy = decoyPoint.clone();
+        decoyed++;
+      }
+    }
+    if (playTone) playTone(760, 0.14, 'square', 0.03);
+    if (onHint) onHint(decoyed ? 'FLARES · MISSILE DECOYED' : 'FLARES DEPLOYED · ' + state.flares + ' LEFT', 1700);
   }
 
   function hitPlayer(amount) {
@@ -1034,9 +1112,10 @@ export function createWarfare(options) {
   function enemyFire(enemy) {
     const player = getPlayer();
     if (!player || !player.rig || !player.alive) return;
-    const origin = enemy.group.position.clone();
+    const origin = enemy.group.position.clone().addScaledVector(enemyForward(enemy), 5);
     origin.y += 0.5;
-    const lead = player.rig.position.clone().addScaledVector(forwardFromHeading(player.heading), player.speed * 0.4);
+    const leadTime = clamp(origin.distanceTo(player.rig.position) / 900, 0.15, 0.9);
+    const lead = player.rig.position.clone().addScaledVector(flightForward(player), player.speed * leadTime);
     const direction = lead.sub(origin).normalize();
     tracer(origin, direction, 900, true);
     const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.35, 0.94);
@@ -1114,21 +1193,100 @@ export function createWarfare(options) {
       enemy.fireTimer = 0.45 + Math.random() * 0.5;
       enemyFire(enemy);
     }
-    // A rare missile keeps the fight tense but does not swamp the pilot.
+    // A rare missile keeps the fight tense but does not swamp the pilot. It is
+    // a real guided projectile now, so a flare or a hard break can defeat it.
     enemy.missileTimer -= dt;
-    if (range < 1500 && enemy.missileTimer <= 0 && !player.grounded) {
+    if (range < 1500 && enemy.missileTimer <= 0 && !player.grounded && enemyMissiles.length < 2) {
       enemy.missileTimer = 16 + Math.random() * 14;
-      state.alert = 3.2;
-      if (onHint) onHint('ENEMY MISSILE · BREAK TURN', 2600);
-      if (playTone) playTone(880, 0.25, 'square', 0.03);
-      setTimeout(() => {
-        if (!isActive() || state.hull <= 0) return;
-        const chance = Math.random();
-        if (chance < 0.45) hitPlayer(14 + Math.random() * 10);
-        else if (onHint) onHint('MISSILE MISSED · GOOD EVADE', 2000);
-        explosion(state.lock && state.lock.group ? state.lock.group.position : position, 0.8);
-      }, 2600);
+      launchEnemyMissile(enemy, player);
     }
+  }
+
+  function launchEnemyMissile(enemy, player) {
+    const forward = enemyForward(enemy);
+    const origin = enemy.group.position.clone().addScaledVector(forward, 5);
+    const aim = player.rig.position.clone().addScaledVector(flightForward(player), player.speed * 0.35);
+    const direction = aim.sub(origin).normalize();
+    const group = buildMissileMesh();
+    group.scale.setScalar(1.15);
+    group.position.copy(origin);
+    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction);
+    root.add(group);
+    enemyMissiles.push({
+      group,
+      direction,
+      speed: 190,
+      turn: 1.05,
+      life: 8.5,
+      age: 0,
+      smokeTimer: 0,
+      decoyed: false,
+      decoy: null
+    });
+    state.alert = 4.2;
+    if (onHint) onHint('ENEMY MISSILE INCOMING · PRESS V FOR FLARES OR BREAK HARD', 3000);
+    if (playTone) playTone(880, 0.25, 'square', 0.03);
+  }
+
+  function updateEnemyMissiles(dt) {
+    const player = getPlayer();
+    if (!player || !player.rig) return;
+    for (let i = enemyMissiles.length - 1; i >= 0; i--) {
+      const missile = enemyMissiles[i];
+      const pos = missile.group.position;
+      let remove = false;
+      if (!player.alive) {
+        remove = true;
+      } else {
+        missile.age += dt;
+        missile.life -= dt;
+        let desired;
+        if (missile.decoyed && missile.decoy) {
+          desired = missile.decoy.clone().sub(pos).normalize();
+        } else {
+          const aim = player.rig.position.clone();
+          aim.y += 0.4;
+          desired = aim.sub(pos).normalize();
+        }
+        const angle = missile.direction.angleTo(desired);
+        if (angle > 0.001) {
+          const axis = new THREE.Vector3().crossVectors(missile.direction, desired);
+          if (axis.lengthSq() > 1e-6) {
+            axis.normalize();
+            missile.direction.applyAxisAngle(axis, Math.min(angle, missile.turn * dt));
+          }
+        }
+        missile.speed = Math.min(310, missile.speed + 140 * dt);
+        pos.addScaledVector(missile.direction, missile.speed * dt);
+        missile.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), missile.direction);
+        missile.smokeTimer -= dt;
+        if (missile.smokeTimer <= 0) {
+          missile.smokeTimer = 0.05;
+          smokePuff(pos, 0.9);
+          if (Math.random() < 0.4) {
+            addParticle(pos, new THREE.Vector3(0, 0, 0), 0.18, 1.8, 1.3, 0xffb35c, 0.9, FIRE_TEXTURE, true);
+          }
+        }
+        const distance = pos.distanceTo(player.rig.position);
+        if (!missile.decoyed && distance < 11) {
+          hitPlayer(16 + Math.random() * 8);
+          explosion(pos, 2.2);
+          if (onHint) onHint('MISSILE HIT · HULL ' + Math.round(state.hull) + '%', 2200);
+          remove = true;
+        } else if (missile.decoyed && missile.decoy && pos.distanceTo(missile.decoy) < 16) {
+          explosion(pos, 1.2);
+          remove = true;
+        } else if (pos.y <= WATER + 0.5 || missile.life <= 0) {
+          explosion(pos, 1.0, pos.y <= WATER + 1);
+          remove = true;
+        }
+      }
+      if (remove) {
+        root.remove(missile.group);
+        enemyMissiles.splice(i, 1);
+      }
+    }
+    if (enemyMissiles.length) state.alert = Math.max(state.alert, 0.35);
   }
 
   function updateMissiles(dt) {
@@ -1365,6 +1523,7 @@ export function createWarfare(options) {
     const key = event.key.toLowerCase();
     if (key === 'j') { state.gunHeld = true; return; }
     if (key === 'k') { fireMissile(); return; }
+    if (key === 'v') { deployFlares(); return; }
   };
   const onKeyUp = (event) => {
     if (event.key.toLowerCase() === 'j') state.gunHeld = false;
@@ -1408,14 +1567,29 @@ export function createWarfare(options) {
       state.hitFlash = 0;
       state.alert = 0;
       state.banner = 0;
+      state.flares = 6;
+      state.flareCooldown = 0;
+      state.flareRegen = 0;
       refreshLock();
     }
+  }
+
+  function clearEnemyMissiles() {
+    for (const missile of enemyMissiles) root.remove(missile.group);
+    enemyMissiles.length = 0;
+    state.alert = 0;
   }
 
   function resetPlayer() {
     state.hull = 100;
     state.hitFlash = 0;
     state.alert = 0;
+    state.flares = 6;
+    state.flareCooldown = 0;
+    state.flareRegen = 0;
+    state.rearming = false;
+    state.missileService = 0;
+    clearEnemyMissiles();
   }
 
   function update(dt) {
@@ -1429,10 +1603,22 @@ export function createWarfare(options) {
     if (!player || !player.rig) return;
     state.gunCooldown = Math.max(0, state.gunCooldown - dt);
     state.missileCooldown = Math.max(0, state.missileCooldown - dt);
-    state.missileRegen += dt;
-    if (state.missileRegen >= 18 && state.missileAmmo < 6) {
-      state.missileRegen = 0;
-      state.missileAmmo++;
+    state.flareCooldown = Math.max(0, state.flareCooldown - dt);
+    if (state.flares >= 6) state.flareRegen = 0;
+    else {
+      state.flareRegen += dt;
+      if (state.flareRegen >= 11) {
+        state.flareRegen = 0;
+        state.flares++;
+      }
+    }
+    if (state.missileAmmo >= 6) state.missileRegen = 0;
+    else {
+      state.missileRegen += dt;
+      if (state.missileRegen >= 18) {
+        state.missileRegen = 0;
+        state.missileAmmo++;
+      }
     }
     // Regenerate ammunition slowly so a long patrol cannot end in silence.
     if (state.gunAmmo < 640) state.gunAmmo = Math.min(640, state.gunAmmo + dt * 6);
@@ -1440,6 +1626,7 @@ export function createWarfare(options) {
     if (state.gunHeld && player.alive) fireGuns();
     for (let i = 0; i < enemies.length; i++) updateEnemy(enemies[i], i, dt);
     updateMissiles(dt);
+    updateEnemyMissiles(dt);
     updateShips(dt);
     shipFlak(dt);
     updateFallingEnemies(dt);
@@ -1452,6 +1639,29 @@ export function createWarfare(options) {
         state.damageSmoke = 0.11;
         smokePuff(player.rig.position.clone().add(new THREE.Vector3(0, 0.4, 0)), 1.1);
       }
+    }
+    // Landing on a strip brings the ground crew out: repair, refill and rearm.
+    // It gives the pilot a reason to land between fights instead of only crashing.
+    const servicing = player.alive && player.grounded && player.site && Math.abs(player.speed) < 2.5;
+    if (servicing) {
+      const needsService = state.hull < 99.5 || state.gunAmmo < 639 || state.missileAmmo < 6 || state.flares < 6;
+      if (needsService) {
+        state.hull = Math.min(100, state.hull + 14 * dt);
+        state.gunAmmo = Math.min(640, state.gunAmmo + 70 * dt);
+        if (state.flares < 6) state.flareRegen += dt * 1.5;
+        state.missileService = (state.missileService || 0) + dt;
+        if (state.missileService >= 1.4 && state.missileAmmo < 6) {
+          state.missileService = 0;
+          state.missileAmmo++;
+        }
+        if (!state.rearming) {
+          state.rearming = true;
+          if (onHint) onHint('GROUND CREW · REPAIRING AND REARMING', 2200);
+        }
+      }
+    } else {
+      state.rearming = false;
+      state.missileService = 0;
     }
     if (!state.complete && state.shipsSunk >= ships.length && state.fightersDown >= 4) {
       state.complete = true;
@@ -1471,6 +1681,7 @@ export function createWarfare(options) {
     for (const enemy of enemies) root.remove(enemy.group);
     ships.length = 0;
     enemies.length = 0;
+    clearEnemyMissiles();
     state.lock = null;
     state.hull = 100;
     state.complete = false;
@@ -1491,6 +1702,7 @@ export function createWarfare(options) {
       hull: Math.round(state.hull),
       gunAmmo: Math.round(state.gunAmmo),
       missileAmmo: state.missileAmmo,
+      flares: state.flares,
       kills: state.kills,
       shipsSunk: state.shipsSunk,
       fightersDown: state.fightersDown,
@@ -1501,9 +1713,9 @@ export function createWarfare(options) {
   }
 
   return {
-    update, setActive, setPvp, resetPlayer, getStats, state, ships, enemies,
+    update, setActive, setPvp, resetPlayer, getStats, state, ships, enemies, enemyMissiles,
     // Test hooks: the same calls the mouse and the K key make.
-    fireGuns, fireMissile,
+    fireGuns, fireMissile, deployFlares, launchEnemyMissile,
     setGunHeld: (held) => { state.gunHeld = !!held; }
   };
 }

@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=22';
-import { createWarfare } from './warfare.js?v=9';
+import { createWarfare } from './warfare.js?v=10';
 import { createPhotographicPipeline } from './photographic.js?v=4';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
@@ -12716,7 +12716,11 @@ function ensureWarfare() {
   warfare = createWarfare({
     scene,
     camera,
-    getPlayer: () => ({ rig: cityPlaneRig, heading: planeHeading, grounded: planeGrounded, speed: planeSpeedMps, alive: !flightWrecked }),
+    getPlayer: () => ({
+      rig: cityPlaneRig, heading: planeHeading, grounded: planeGrounded,
+      speed: planeSpeedMps, alive: !flightWrecked,
+      site: cityPlaneRig ? cityLandingSiteAt(cityPlaneRig.position.x, cityPlaneRig.position.z, planeAltitude - 0.2) : null
+    }),
     getSites: () => cityLandingSites,
     waterHeightAt: cityWaterHeightAt,
     isActive: () => flightModeActive && !!cityPlaneRig,
@@ -12812,6 +12816,9 @@ function refillArenaAircraft() {
   if (!war) return;
   war.state.gunAmmo = 640;
   war.state.missileAmmo = 6;
+  war.state.flares = 6;
+  war.state.flareCooldown = 0;
+  war.state.flareRegen = 0;
   war.state.hull = 100;
   war.state.hitFlash = 0;
   war.state.gunHeld = false;
