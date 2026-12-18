@@ -30,6 +30,8 @@ Open `multiplayer.js`. The config block is at the top, between the
 const ROOM_PREFIX = 'mygame/v1/';   // your own game name, end with a slash
 const MQTT_PATH = 'vendor/mqtt/mqtt.bundle.js';
 const BROKERS = [                   // add, remove or reorder brokers
+  // Port 443 broker first: it passes school and office proxies that block other ports.
+  { url: 'wss://public.cloud.shiftr.io/mqtt', options: { username: 'public', password: 'public' }, backup: false },
   { url: 'wss://broker.hivemq.com:8884/mqtt', options: {}, backup: false },
   { url: 'wss://broker.connectmq.com:8084/mqtt', options: {}, backup: false },
   { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: false },

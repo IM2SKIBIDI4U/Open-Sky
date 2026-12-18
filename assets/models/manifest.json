@@ -11,5 +11,13 @@
     "meridian": "plane-bizjet.glb",
     "airliner": "plane-airliner.glb",
     "freighter": "plane-freighter.glb"
+  },
+  "aircraftYaw": {
+    "note": "Radians to turn each supplied aircraft so its nose points forward (+Z). Measured from the model files: all five already face +Z.",
+    "skyhawk": 0,
+    "corsair": 0,
+    "meridian": 0,
+    "airliner": 0,
+    "freighter": 0
   }
 }

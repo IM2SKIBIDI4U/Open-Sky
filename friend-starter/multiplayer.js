@@ -13,6 +13,8 @@ const MQTT_PATH = 'vendor/mqtt/mqtt.bundle.js';
 // speaks MQTT over a WebSocket (wss://). Add, remove or reorder entries here.
 // Put backup: true on a broker that should only be used by the room scan.
 const BROKERS = [
+  // Port 443 broker first: it passes school and office proxies that block other ports.
+  { url: 'wss://public.cloud.shiftr.io/mqtt', options: { username: 'public', password: 'public' }, backup: false },
   { url: 'wss://broker.hivemq.com:8884/mqtt', options: {}, backup: false },
   { url: 'wss://broker.connectmq.com:8084/mqtt', options: {}, backup: false },
   { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: false },

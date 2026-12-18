@@ -4,7 +4,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
-import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=17';
+import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=22';
 import { createWarfare } from './warfare.js?v=9';
 import { createPhotographicPipeline } from './photographic.js?v=4';
 
@@ -231,10 +231,11 @@ const skyUniforms = {
   uSunDir: { value: new THREE.Vector3(-18, 30, 14).normalize() },
   uSunColor: { value: new THREE.Color(0xfff1d6) },
   uSunPower: { value: 1.0 },
-  uNight: { value: 0 }
+  uNight: { value: 0 },
+  uTime: { value: 0 }
 };
 const skyDome = new THREE.Mesh(
-  new THREE.SphereGeometry(140, 32, 20),
+  new THREE.SphereGeometry(140, 48, 28),
   new THREE.ShaderMaterial({
     uniforms: skyUniforms,
     side: THREE.BackSide,
@@ -258,6 +259,19 @@ const skyDome = new THREE.Mesh(
       uniform vec3 uSunColor;
       uniform float uSunPower;
       uniform float uNight;
+      uniform float uTime;
+      float skyHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float skyNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), f.x),
+                   mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), f.x), f.y);
+      }
+      float skyFbm(vec2 p) {
+        float v = 0.0, a = 0.52;
+        for (int i = 0; i < 4; i++) { v += a * skyNoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; }
+        return v;
+      }
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
@@ -270,6 +284,21 @@ const skyDome = new THREE.Mesh(
         col += uSunColor * (disc * 1.7 + glow) * uSunPower;
         // Haze thickens toward the horizon, the way humid sea air does.
         col = mix(col, uHorizon * 1.02, exp(-abs(h) * 6.5) * 0.24);
+        // Soft cloud deck painted on the dome: two octave sets drift with time,
+        // catching the sun colour at low angles and fading out at night.
+        float cloudCover = 0.0;
+        if (h > 0.0) {
+          vec2 cp = d.xz / (h + 0.22) * 1.15 + vec2(uTime * 0.011, uTime * 0.0045);
+          float f = skyFbm(cp);
+          float detail = skyFbm(cp * 2.6 + vec2(3.7, 1.3));
+          cloudCover = smoothstep(0.50, 0.78, f + detail * 0.18);
+          cloudCover *= smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.55, 0.95, h) * 0.35);
+          float lit = clamp(0.42 + 0.58 * smoothstep(0.0, 0.5, h) + pow(sunDot, 3.0) * 0.35, 0.0, 1.0);
+          vec3 cloudCol = mix(uHorizon * 0.92, vec3(1.0, 0.985, 0.96), lit);
+          cloudCol = mix(cloudCol, uSunColor * 1.05, pow(sunDot, 5.0) * 0.45);
+          cloudCol *= mix(1.0, 0.35, uNight) * (1.0 - uNight * 0.55);
+          col = mix(col, cloudCol, cloudCover * 0.78);
+        }
         // Stars come out at night, only above the horizon haze.
         vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(70.0, 46.0);
         vec2 starId = floor(starCell);
@@ -277,7 +306,7 @@ const skyDome = new THREE.Mesh(
         float starRnd = fract(sin(dot(starId, vec2(127.1, 311.7))) * 43758.5453);
         vec2 starOff = vec2(fract(starRnd * 13.57), fract(starRnd * 7.31)) - 0.5;
         float star = smoothstep(0.16, 0.02, length(starF - starOff * 0.55)) * step(0.90, starRnd);
-        col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8;
+        col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8 * (1.0 - cloudCover * 0.85);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -1461,7 +1490,7 @@ gltfLoader.register((parser) => new SpecularGlossinessExtension(parser));
 // can never cost the player a 404 or an invisible aircraft.
 const MODEL_MANIFEST_URL = './assets/models/manifest.json';
 const MODEL_DIRECTORY = './assets/models/';
-const modelPack = { airport: null, airliner: null, terminal: null, tower: null, hangar: null, aircraft: {}, files: {} };
+const modelPack = { airport: null, airliner: null, terminal: null, tower: null, hangar: null, aircraft: {}, aircraftYaw: {}, files: {} };
 
 function loadModelManifest() {
   return fetch(MODEL_MANIFEST_URL, { cache: 'no-store' })
@@ -1486,6 +1515,12 @@ function loadModelManifest() {
       add(manifest.tower, modelPack, 'tower');
       add(manifest.hangar, modelPack, 'hangar');
       for (const [planeId, file] of Object.entries(manifest.aircraft || {})) add(file, modelPack.aircraft, planeId);
+      // Optional measured nose direction per aircraft. When a slot is listed here
+      // its yaw is used as given instead of guessing the tail from the shape.
+      modelPack.aircraftYaw = {};
+      for (const [planeId, yaw] of Object.entries(manifest.aircraftYaw || {})) {
+        if (typeof yaw === 'number' && Number.isFinite(yaw)) modelPack.aircraftYaw[planeId] = yaw;
+      }
       return Promise.all(jobs).then(() => modelPack);
     })
     .catch(() => modelPack);
@@ -1511,7 +1546,14 @@ function groupChildBounds(group) {
 // end to the back of the rig (-Z); the wings then sit across it (X) and the nose
 // points forward like the sculpted aircraft. This is read from the vertices, so
 // a new file in the model pack lines up without a table of corrections.
-function orientSuppliedAircraft(model) {
+function orientSuppliedAircraft(model, yawOverride = null) {
+  if (typeof yawOverride === 'number' && Number.isFinite(yawOverride)) {
+    if (yawOverride) {
+      model.rotation.y += yawOverride;
+      model.updateMatrixWorld(true);
+    }
+    return yawOverride;
+  }
   const points = [];
   const vertex = new THREE.Vector3();
   model.updateMatrixWorld(true);
@@ -1526,7 +1568,7 @@ function orientSuppliedAircraft(model) {
   if (points.length < 9) return 0;
   // The tallest point within 22% of the box at each end of one axis. A wing end
   // has the same height on both sides, so only the fuselage axis is lopsided.
-  const endHeights = (axis) => {
+  const endProfile = (axis) => {
     let min = Infinity;
     let max = -Infinity;
     for (let i = axis; i < points.length; i += 3) {
@@ -1534,25 +1576,42 @@ function orientSuppliedAircraft(model) {
       if (points[i] > max) max = points[i];
     }
     const cut = (max - min) * 0.22;
-    let lowTop = -Infinity;
-    let highTop = -Infinity;
+    const otherAxis = axis === 0 ? 2 : 0;
+    let lowTop = -Infinity, highTop = -Infinity;
+    let lowMin = Infinity, lowMax = -Infinity, highMin = Infinity, highMax = -Infinity;
     for (let i = 0; i < points.length; i += 3) {
       const value = points[i + axis];
-      if (value <= min + cut) lowTop = Math.max(lowTop, points[i + 1]);
-      if (value >= max - cut) highTop = Math.max(highTop, points[i + 1]);
+      const other = points[i + otherAxis];
+      const y = points[i + 1];
+      if (value <= min + cut) {
+        if (y > lowTop) lowTop = y;
+        if (other < lowMin) lowMin = other;
+        if (other > lowMax) lowMax = other;
+      }
+      if (value >= max - cut) {
+        if (y > highTop) highTop = y;
+        if (other < highMin) highMin = other;
+        if (other > highMax) highMax = other;
+      }
     }
-    return { lowTop, highTop };
+    return { lowTop, highTop, lowWidth: lowMax - lowMin, highWidth: highMax - highMin };
   };
-  const acrossX = endHeights(0);
-  const alongZ = endHeights(2);
+  const acrossX = endProfile(0);
+  const alongZ = endProfile(2);
   const asymX = Math.abs(acrossX.lowTop - acrossX.highTop);
   const asymZ = Math.abs(alongZ.lowTop - alongZ.highTop);
   let yaw = 0;
+  // Width is the better tail clue: the tailplane is nearly always wider than
+  // the nose, while a propeller or spinner can be as tall as a small fin (the
+  // stall plane in the pack fooled the height rule and flew backwards). Score
+  // each end by height plus half its width and turn the heavier end to -Z.
   if (asymX > asymZ) {
     // The fuselage runs across X, so a quarter turn puts the fin at the back.
     yaw = acrossX.lowTop > acrossX.highTop ? -Math.PI / 2 : Math.PI / 2;
-  } else if (alongZ.highTop > alongZ.lowTop) {
-    yaw = Math.PI;
+  } else {
+    const tailLowZ = alongZ.lowTop + alongZ.lowWidth * 0.5;
+    const tailHighZ = alongZ.highTop + alongZ.highWidth * 0.5;
+    if (tailHighZ > tailLowZ) yaw = Math.PI;
   }
   if (yaw) {
     model.rotation.y += yaw;
@@ -1565,7 +1624,7 @@ function orientSuppliedAircraft(model) {
 // into the space its stand-in filled: longest horizontal axis down `axis`, never
 // wider than the stand-in's footprint, centred on it and resting on its ground.
 // With `faceForward` the nose is read from the shape instead of the axis rule.
-function fitSuppliedModel(source, bounds, axis, castShadow = true, faceForward = false) {
+function fitSuppliedModel(source, bounds, axis, castShadow = true, faceForward = false, yawOverride = null) {
   if (!source || bounds.isEmpty()) return null;
   const model = source.clone(true);
   model.traverse((node) => {
@@ -1575,7 +1634,7 @@ function fitSuppliedModel(source, bounds, axis, castShadow = true, faceForward =
   });
   let size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
   if (!size.x || !size.z) return null;
-  if (faceForward) orientSuppliedAircraft(model);
+  if (faceForward) orientSuppliedAircraft(model, yawOverride);
   else if ((axis === 'x') !== (size.x >= size.z)) model.rotation.y = Math.PI / 2;
   let box = new THREE.Box3().setFromObject(model);
   size = box.getSize(new THREE.Vector3());
@@ -1715,7 +1774,7 @@ function trySuppliedPlacement(placement) {
   if (placement.aircraft) {
     const source = modelPack.aircraft[placement.aircraft];
     if (!source) return false;
-    model = fitSuppliedModel(source, placement.box, 'z', false, true);
+    model = fitSuppliedModel(source, placement.box, 'z', false, true, modelPack.aircraftYaw[placement.aircraft]);
     if (model) model.name = 'supplied_' + placement.aircraft;
   } else {
     const source = modelPack[placement.kind];
@@ -1749,7 +1808,7 @@ function mountSuppliedAircraftModel(rig, planeId) {
   // of the newer fleet.
   const source = modelPack.aircraft[planeId];
   if (!source) return;
-  const model = fitSuppliedModel(source, groupChildBounds(rig), 'x', true, true);
+  const model = fitSuppliedModel(source, groupChildBounds(rig), 'x', true, true, modelPack.aircraftYaw[planeId]);
   if (!model) return;
   for (const child of rig.children) child.visible = false;
   model.name = 'supplied_aircraft';
@@ -3709,6 +3768,8 @@ sun.color.set(0xffd8ae);
 skyFill.intensity = 0.55;
 skyUniforms.uNight.value = 0;
 skyUniforms.uSunPower.value = 1;
+skyUniforms.uSunDir.value.set(-18, 30, 14).normalize();
+skyUniforms.uSunColor.value.set(0xfff1d6);
 if (player?.userData.headlamp) player.userData.headlamp.intensity = 0;
 const fogScale=GRAPHICS_QUALITY_PRESETS[graphicsQuality].fogScale;
 scene.fog.near=140*fogScale; scene.fog.far=340*fogScale;
@@ -7733,10 +7794,23 @@ updateCityBirds(frameDt);
 updateShadowAnchor();
 // The dome is a camera-centred backdrop, not a world object.
  skyDome.position.copy(camera.position);
-if (citySeaMaterial && citySeaMaterial.normalMap) {
+if (citySeaMaterial && citySeaMaterial.uniforms) {
   const seaTime = now * 0.001;
-  citySeaMaterial.normalMap.offset.set(seaTime * 0.004, seaTime * 0.0026);
+  const su = citySeaMaterial.uniforms;
+  su.uTime.value = seaTime;
+  su.uSunDir.value.copy(skyUniforms.uSunDir.value);
+  su.uSunColor.value.copy(skyUniforms.uSunColor.value);
+  su.uSunPower.value = skyUniforms.uSunPower.value;
+  su.uSkyTop.value.copy(skyUniforms.uTop.value);
+  su.uSkyHorizon.value.copy(skyUniforms.uHorizon.value);
+  su.uNight.value = skyUniforms.uNight.value;
+  if (scene.fog) {
+    su.uFogColor.value.copy(scene.fog.color);
+    su.uFogNear.value = scene.fog.near;
+    su.uFogFar.value = scene.fog.far;
+  }
 }
+skyUniforms.uTime.value = now * 0.001;
 // Focus on the aircraft (or the car) the way a photographer would: the subject
 // stays sharp and the distance falls off.
 const focusSubject = (flightModeActive && cityPlaneRig) ? cityPlaneRig : player;
@@ -7783,13 +7857,17 @@ if (key === 'arrowleft' || key === 'a') setControl('left', true);
 if (key === 'arrowright' || key === 'd') setControl('right', true);
 if (key === 'q') setControl('rudderLeft', true);
 if (key === 'e') setControl('rudderRight', true);
-// Arrow up/down are the power lever in every mode: up adds power, down takes it
-// away. W/S pitch the aircraft in the air, and still walk or drive on the
-// ground. Pitch follows the stick: W pushes the nose down, S pulls it up.
-if (key === 'w') setControl(flightPitchKeys() ? 'pitchDown' : 'accelerate', true);
-if (key === 's') setControl(flightPitchKeys() ? 'pitchUp' : 'brake', true);
-if (key === 'arrowup') setControl('accelerate', true);
-if (key === 'arrowdown') setControl('brake', true);
+// WASD and the arrow keys fly the aircraft: W or Up pushes the nose down, S or
+// Down pulls it up, A/D and Left/Right bank. The number keys 1-9 (and 0) are the
+// only throttle keys in the air. On foot, in a car or in the boat the same keys
+// still walk and drive: W/Up accelerate, S/Down brake, A/D and Left/Right steer.
+const stickFlying = flightPitchKeys();
+if (key === 'w' || key === 'arrowup') {
+  if (stickFlying) setControl('pitchDown', true); else setControl('accelerate', true);
+}
+if (key === 's' || key === 'arrowdown') {
+  if (stickFlying) setControl('pitchUp', true); else setControl('brake', true);
+}
 if (key === ' ') setControl('drift', true);
 if (key === 'shift') setControl('nitro', true);
 // R is the thrust-reverser mode: hold it on the ground to slow after landing
@@ -7836,10 +7914,8 @@ if (key === 'arrowleft' || key === 'a') setControl('left', false);
 if (key === 'arrowright' || key === 'd') setControl('right', false);
 if (key === 'q') setControl('rudderLeft', false);
 if (key === 'e') setControl('rudderRight', false);
-if (key === 'w') { setControl('accelerate', false); setControl('pitchDown', false); }
-if (key === 's') { setControl('brake', false); setControl('pitchUp', false); }
-if (key === 'arrowup') setControl('accelerate', false);
-if (key === 'arrowdown') setControl('brake', false);
+if (key === 'w' || key === 'arrowup') { setControl('accelerate', false); setControl('pitchDown', false); }
+if (key === 's' || key === 'arrowdown') { setControl('brake', false); setControl('pitchUp', false); }
 if (key === ' ') setControl('drift', false);
 if (key === 'shift') setControl('nitro', false);
 if (key === 'r') setControl('reverse', false);
@@ -9044,13 +9120,112 @@ function buildCitySea() {
   // swell, so the sea stops reading as a flat blue table.
   // Tropical water: a teal body with a light green cast in the swell, the
   // colour an island bay has in a photograph rather than deep ocean blue.
-  citySeaMaterial = new THREE.MeshStandardMaterial({
-    color: 0x115e63,
-    roughness: 0.085,
-    metalness: 0.36,
-    normalMap: waterNormalTexture,
-    normalScale: new THREE.Vector2(0.72, 0.72),
-    envMapIntensity: 1.35
+  // A custom water shader: six crossing wave trains build the normal from a sum
+  // of sines, the surface mixes deep and shallow turquoise near each island,
+  // a Fresnel term reflects the painted sky and the sun disc glitters on the
+  // swell, and a broken white foam ring laps at every shore. One material
+  // paints all four ocean quadrants, and the sky and fog uniforms are copied
+  // from the live sky every frame so sunset and night reach the water too.
+  const islandUniforms = CITY_ISLAND_SPECS.slice(0, 8).map((spec) => new THREE.Vector4(spec.x, spec.z, spec.radius, spec.top || 0));
+  while (islandUniforms.length < 8) islandUniforms.push(new THREE.Vector4(0, 0, 0, 0));
+  citySeaMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(-18, 30, 14).normalize() },
+      uSunColor: { value: new THREE.Color(0xfff1d6) },
+      uSunPower: { value: 1 },
+      uSkyTop: { value: new THREE.Color(0x2f6fae) },
+      uSkyHorizon: { value: new THREE.Color(0xb9d4e1) },
+      uDeep: { value: new THREE.Color(0x0a4654) },
+      uShallow: { value: new THREE.Color(0x2fb9b0) },
+      uFoam: { value: new THREE.Color(0xe8fbf8) },
+      uNight: { value: 0 },
+      uFogColor: { value: new THREE.Color(0xb9d4e1) },
+      uFogNear: { value: 320 },
+      uFogFar: { value: 1500 },
+      uIslands: { value: islandUniforms }
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vWorldPos = world.xyz;
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uSunPower;
+      uniform vec3 uSkyTop;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uDeep;
+      uniform vec3 uShallow;
+      uniform vec3 uFoam;
+      uniform float uNight;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
+      uniform vec4 uIslands[8];
+      varying vec3 vWorldPos;
+      void main() {
+        vec2 p = vWorldPos.xz;
+        float t = uTime;
+        // Sum of travelling waves: the gradient of the height field gives the
+        // surface normal with only one cosine per wave and no texture lookups.
+        vec2 g = vec2(0.0);
+        g += vec2(0.055, 0.032) * (0.95 * cos(dot(p, vec2(0.055, 0.032)) + t * 0.75));
+        g += vec2(-0.038, 0.071) * (0.55 * cos(dot(p, vec2(-0.038, 0.071)) + t * 0.95));
+        g += vec2(0.140, -0.100) * (0.22 * cos(dot(p, vec2(0.140, -0.100)) + t * 1.40));
+        g += vec2(-0.220, -0.160) * (0.085 * cos(dot(p, vec2(-0.220, -0.160)) + t * 1.80));
+        g += vec2(0.390, 0.240) * (0.032 * cos(dot(p, vec2(0.390, 0.240)) + t * 2.30));
+        g += vec2(-0.580, 0.660) * (0.014 * cos(dot(p, vec2(-0.580, 0.660)) + t * 2.90));
+        g += vec2(1.050, -0.820) * (0.006 * cos(dot(p, vec2(1.050, -0.820)) + t * 3.60));
+        vec3 N = normalize(vec3(-g.x * 1.9, 1.0, -g.y * 1.9));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 sunDir = normalize(uSunDir);
+        // Shallow water and a lapping foam ring around every island.
+        float shore = 0.0;
+        float foam = 0.0;
+        for (int i = 0; i < 8; i++) {
+          vec4 isl = uIslands[i];
+          if (isl.z > 1.0) {
+            vec2 dv = vWorldPos.xz - isl.xy;
+            float dd = length(dv);
+            float rel = dd / isl.z;
+            shore = max(shore, 1.0 - smoothstep(0.98, 1.72, rel));
+            float band = smoothstep(0.93, 1.02, rel) * (1.0 - smoothstep(1.04, 1.24, rel));
+            float ang = atan(dv.y, dv.x);
+            float ripple = 0.5 + 0.5 * sin(rel * 42.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
+            float breakup = 0.65 + 0.35 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
+            foam = max(foam, band * smoothstep(0.42, 0.86, ripple * breakup + shore * 0.15));
+          }
+        }
+        float ndv = max(dot(N, V), 0.0);
+        float fresnel = 0.035 + 0.965 * pow(1.0 - ndv, 5.0);
+        vec3 R = reflect(-V, N);
+        float ry = clamp(R.y, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(ry, 0.55));
+        float sunAmt = max(dot(R, sunDir), 0.0);
+        skyRefl += uSunColor * (pow(sunAmt, 8.0) * 0.35 + pow(sunAmt, 120.0) * 1.6) * uSunPower;
+        float dim = 1.0 - uNight * 0.72;
+        vec3 body = mix(uDeep, uShallow, clamp(shore * 0.85 + 0.10, 0.0, 1.0));
+        body *= dim * (0.55 + 0.45 * max(sunDir.y, 0.0));
+        vec3 col = mix(body, skyRefl, fresnel);
+        vec3 H = normalize(V + sunDir);
+        float nh = max(dot(N, H), 0.0);
+        float spec = pow(nh, 260.0) * 3.2 + pow(nh, 48.0) * 0.35;
+        col += uSunColor * spec * uSunPower;
+        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.85 * (0.35 + 0.65 * dim));
+        float dist = distance(cameraPosition, vWorldPos);
+        float fogF = smoothstep(uFogNear, uFogFar, dist);
+        col = mix(col, uFogColor, fogF);
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `
   });
   const water = citySeaMaterial;
   // The playable area is a few kilometres across, but the ocean must not stop
@@ -11415,7 +11590,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'FULL POWER',
-    text: 'Hold \u2191 until the throttle reads 80%. Space is the wheel brake.',
+    text: 'Press 8 for 80% throttle. Space is the wheel brake.',
     value: () => flightThrottle * 100,
     target: 80,
     live: () => 'THROTTLE ' + Math.round(flightThrottle * 100) + '% / 80% \u00B7 ' + Math.round(flightIas() * 1.94384) + ' KT'
@@ -11444,7 +11619,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'APPROACH',
-    text: 'Press \u2193 to bring the power under 50%, Z for flaps 20\u00B0, then descend below 900 ft.',
+    text: 'Press 4 for 40% power, Z for flaps 20\u00B0, then descend below 900 ft.',
     value: () => planeFlaps * 30,
     target: 20,
     done: () => planeFlaps * 30 >= 20 && flightThrottle <= 0.5 && tutorialAltitudeFt() <= 900,
@@ -12454,7 +12629,7 @@ function boardOwnAircraft() {
   planeHeading = cityPlaneRig.rotation.y;
   player.position.copy(cityPlaneRig.position);
   player.rotation.y = planeHeading;
-  showCityHint('BACK IN THE COCKPIT \u00B7 HOLD \u2191 AND ROTATE AT 52 KT', 3400);
+  showCityHint('BACK IN THE COCKPIT \u00B7 1-9 THROTTLE \u00B7 ROTATE AT 52 KT', 3400);
 }
 function boardPassenger(entry) {
   if (cityAvatar) { scene.remove(cityAvatar); cityAvatar = null; }

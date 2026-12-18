@@ -20,13 +20,16 @@
 // socket warnings.
 const MQTT_PATH = 'vendor/mqtt/mqtt.bundle.js';
 // A WSS URL must not carry a port, or a proxy that only allows 443 drops it.
-// The first broker listens on 443. The other two are backups for a network that
-// blocks the first one; they use different ports, so they are opened last.
-// HiveMQ and EMQX answer a connect in under a second. They come first. The tbmq
+// The first broker listens on the standard HTTPS port 443, so it passes school
+// and office proxies that block other ports. The other brokers use different
+// ports and vendors, so one block or outage does not close the room. The tbmq
 // broker is kept last, because in testing it accepted the socket, answered
 // nothing, and then refused the connection, so a pilot who waited on it sat in
 // the room alone.
 const BROKERS = [
+  // Shiftr public broker: secure WebSocket on port 443. The public instance
+  // uses the shared login public / public.
+  { url: 'wss://public.cloud.shiftr.io/mqtt', options: { username: 'public', password: 'public' }, backup: false },
   { url: 'wss://broker.hivemq.com:8884/mqtt', options: {}, backup: false },
   // A separate vendor, so one broker's block or rate limit does not close the room.
   { url: 'wss://broker.connectmq.com:8084/mqtt', options: {}, backup: false },
@@ -171,6 +174,7 @@ export function netDisconnect() {
   net.connectToken++;
   clearTimers();
   dropAllBrokers();
+  net.online.clear();
   net.peers.clear();
   net.lastSend = 0;
   net.topic = '';
@@ -410,7 +414,11 @@ function openBroker(spec, token) {
   }
   net.clients.set(url, client);
   client.on('connect', () => {
-    if (token !== net.connectToken) { stopClient(url); return; }
+    // A late connect from an older socket must not touch the current one.
+    if (token !== net.connectToken || net.clients.get(url) !== client) {
+      try { client.end(true); } catch { /* already closed */ }
+      return;
+    }
     clearTimeout(net.openTimer);
     net.openTimer = 0;
     net.online.add(url);
@@ -442,16 +450,22 @@ function openBroker(spec, token) {
   });
   client.on('message', (receivedTopic, payload) => handleMessage(client, receivedTopic, payload));
   client.on('close', () => {
+    // An old socket closing after a reconnect must not remove the new socket
+    // from the room. Only the socket that is still current owns the room slot.
+    if (net.clients.get(url) !== client) return;
     const wasOnline = net.online.delete(url);
-    const wasOpen = net.clients.has(url);
     net.clients.delete(url);
     if (token !== net.connectToken) return;
     if (wasOnline && net.status === 'online' && !net.online.size) seatLost();
     if (net.online.size) return;
     // A socket that closes before its connect answer just moves the room on.
-    if (wasOpen || !wasOnline) advanceBroker(token);
+    advanceBroker(token);
   });
   client.on('error', (error) => {
+    if (net.clients.get(url) !== client) {
+      try { client.end(true); } catch { /* already closed */ }
+      return;
+    }
     if (!client.connected) noteUnreachable(url, error?.message || 'connect failed');
     if (token !== net.connectToken) return;
     stopClient(url);
@@ -461,25 +475,7 @@ function openBroker(spec, token) {
   });
 }
 
-export async function netConnect({ kind, code, hash, name, planeId, capacity = ROOM_CAPACITY, handlers }) {
-  netDisconnect();
-  const token = net.connectToken;
-  net.kind = kind === 'private' ? 'private' : 'public';
-  net.code = sanitizeCode(code);
-  net.hash = net.kind === 'private' ? String(hash || '').slice(0, 16) : '';
-  net.topic = roomTopic(net.kind, net.code, net.hash);
-  net.capacity = Math.max(2, Math.min(ROOM_CAPACITY, capacity));
-  net.name = String(name || 'PILOT').toUpperCase().slice(0, 14);
-  net.planeId = planeId || 'skyhawk';
-  net.id = randomId();
-  net.handlers = {
-    peer: handlers?.peer || null,
-    gone: handlers?.gone || null,
-    status: handlers?.status || null,
-    hello: handlers?.hello || null,
-    arena: handlers?.arena || null
-  };
-  setStatus('connecting');
+async function startMqttConnect(token) {
   // A proxy can drop the first download while it opens its own tunnel, so try
   // the client twice before the room gives up. The game still flies either way.
   let clientReady = false;
@@ -502,6 +498,28 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
   net.retries = 0;
   openCandidate(token);
   return true;
+}
+
+export async function netConnect({ kind, code, hash, name, planeId, capacity = ROOM_CAPACITY, handlers }) {
+  netDisconnect();
+  const token = net.connectToken;
+  net.kind = kind === 'private' ? 'private' : 'public';
+  net.code = sanitizeCode(code);
+  net.hash = net.kind === 'private' ? String(hash || '').slice(0, 16) : '';
+  net.topic = roomTopic(net.kind, net.code, net.hash);
+  net.capacity = Math.max(2, Math.min(ROOM_CAPACITY, capacity));
+  net.name = String(name || 'PILOT').toUpperCase().slice(0, 14);
+  net.planeId = planeId || 'skyhawk';
+  net.id = randomId();
+  net.handlers = {
+    peer: handlers?.peer || null,
+    gone: handlers?.gone || null,
+    status: handlers?.status || null,
+    hello: handlers?.hello || null,
+    arena: handlers?.arena || null
+  };
+  setStatus('connecting');
+  return startMqttConnect(token);
 }
 
 // Call once at start-up from a network that may block the broker sockets. The

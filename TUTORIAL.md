@@ -10,9 +10,9 @@ You can also read the steps here and fly them on your own from **Start flight**.
 
 | Key | Action |
 | --- | --- |
-| ↑ / ↓ | Throttle up / down |
-| W / S | Nose down / nose up |
-| A / D | Bank left / right |
+| 1 – 9 | Throttle 10% – 90% (0 stops it) |
+| W or ↑ / S or ↓ | Nose down / nose up |
+| A or ← / D or → | Bank left / right |
 | Q / E | Rudder left / right |
 | Z / X | Flaps up / down (0°, 10°, 20°, 30°) |
 | G | Landing gear |
@@ -31,13 +31,13 @@ On a phone, the same actions are on the touch buttons.
 ## The seven training steps
 
 1. **Flaps 10°** — press Z. Flaps add lift at low speed.
-2. **Full power** — hold ↑ until the throttle reads 80%.
+2. **Full power** — press 8 for 80% throttle.
 3. **Rotate at 52 kt** — hold S to raise the nose. The wheels leave the runway
    near 55 kt.
 4. **Climb to 1,500 ft** — hold the climb with S, then tap W to hold the
    height.
 5. **Turn 60°** — bank with D, watch the heading, then level with A.
-6. **Approach** — power under 50% with ↓, flaps 20° with Z, then descend below
+6. **Approach** — press 4 for 40% power, flaps 20° with Z, then descend below
    900 ft.
 7. **Touchdown** — line up with a strip and let it settle.
 
@@ -76,21 +76,17 @@ password join the same room.
 
 Your callsign in the room is set in **Settings**.
 
-The room needs a network that allows a website to open a live connection to a
-server. A school or office proxy can block the ports the brokers use. The game
-opens two brokers at the start and adds one more if they stay silent. If the
-status still says **NO SERVER**, the proxy blocks all of them: turn the proxy
-off, or ask the network staff to allow these three names:
+The rooms run on public MQTT brokers over secure WebSocket, so there is no
+game server to deploy. The first broker is `wss://public.cloud.shiftr.io/mqtt`
+on port 443, the standard HTTPS port. School and office proxies that allow only
+standard HTTPS traffic let this broker through.
 
-- `wss://broker.hivemq.com:8884/mqtt`
-- `wss://broker.connectmq.com:8084/mqtt`
-- `wss://broker.emqx.io:8084/mqtt`
-- `wss://demo.tbmq.io/mqtt`
-
-The game tries these one at a time, and moves to the next name when a server
-stays silent for nine seconds. A room that opens in about six seconds is normal.
-If every name fails, the queue screen says **ROOM SERVER NOT ANSWERING** and the
-game waits longer before it tries again.
+If that broker is blocked or down, the game tries other public brokers:
+`wss://broker.hivemq.com:8884/mqtt`, `wss://broker.connectmq.com:8084/mqtt`,
+`wss://broker.emqx.io:8084/mqtt` and `wss://demo.tbmq.io/mqtt`. A proxy that
+blocks every WebSocket still stops the room. If the status says **NO SERVER**,
+turn the proxy off, or ask the network staff to allow WebSocket traffic on port
+443 to `public.cloud.shiftr.io`.
 
 ## Airports and walking
 

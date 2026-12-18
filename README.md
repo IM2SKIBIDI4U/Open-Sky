@@ -14,9 +14,9 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 
 | Action | Key |
 | --- | --- |
-| Throttle up / down | ↑ / ↓, or the THR buttons |
-| Nose down / up | W / S |
-| Bank | A / D |
+| Throttle | 1 to 9 (10% to 90%), 0 stops it; or the THR buttons on a phone |
+| Nose down / up | W or ↑ / S or ↓ |
+| Bank | A or ← / D or → |
 | Rudder | Q / E |
 | Flaps / gear | Z / G |
 | Cannon | J or left click |
@@ -29,7 +29,9 @@ the buttons run the throttle, flaps, gear, boost, pause and the weapons.
 
 ### Online play
 
-All matches run on public MQTT brokers, so there is no server to host. Every pilot joins the room `arena-hub`; one deterministic host forms each match, so two clients cannot start competing matches from the same queue. A match is client-authoritative: the pilot who is hit decides the damage and reports its own death. That keeps the game serverless, and it means a modified client can cheat.
+Rooms run on public MQTT brokers over secure WebSocket, with no game server to deploy. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers on other ports. Each room holds ten pilots.
+
+Every pilot joins the room `arena-hub`; one deterministic host forms each match, so two clients cannot start competing matches from the same queue. A match is client-authoritative: the pilot who is hit decides the damage and reports its own death. A modified client can still cheat in a match.
 
 ### Files
 
@@ -37,6 +39,7 @@ All matches run on public MQTT brokers, so there is no server to host. Every pil
 - `arena/arena.js` — queue, teams, the match protocol and combat scoring
 - `arena/ui.js`, `arena.css` — the new front end and theme
 - `game.js`, `warfare.js`, `multiplayer.js` — the 3D engine, weapons and room transport
+- `vendor/mqtt/mqtt.bundle.js` — bundled MQTT browser client
 
 Dm me at im2skibidi4u on discord for update requests.
 
