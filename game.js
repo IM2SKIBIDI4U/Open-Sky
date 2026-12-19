@@ -6,7 +6,7 @@ import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=23';
 import { createWarfare } from './warfare.js?v=10';
-import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop } from './crazygames.js?v=4';
+import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop } from './crazygames.js?v=7';
 import { createPhotographicPipeline } from './photographic.js?v=5';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported

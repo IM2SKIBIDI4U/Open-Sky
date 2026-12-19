@@ -121,11 +121,34 @@ function roomSdk() {
 }
 let lastRoomUpdate = '';
 let lastInviteRoom = '';
+// The room gate. The UI shuts it at boot (setSdkGate) until the CrazyGames SDK
+// has started, so the first updateRoom goes out after init(), never before it.
+// The registered join requests wait behind the same gate, so they never run
+// before the SDK is up. Without the UI (a module check) the gate is open.
+let sdkGate = true;
+const pendingJoins = [];
+export function setSdkGate() { sdkGate = false; lastRoomUpdate = ''; lastInviteRoom = ''; }
+export function sdkGateShut() { return !sdkGate; }
+export function sdkGateOpen() { return sdkGate; }
+export function openSdkGate() { sdkGate = true; lastRoomUpdate = ''; }
+// Open the gate without a report (the SDK will never start).
+export function openSdkGateQuiet() { sdkGate = true; }
+// A join request from the portal waits for the SDK. Only the latest is kept.
+export function queueJoin(fn) {
+  if (typeof fn !== 'function') return false;
+  if (sdkGate) { try { fn(); } catch { /* optional */ } return true; }
+  pendingJoins.length = 0;
+  pendingJoins.push(fn);
+  return true;
+}
+export function runJoins() { for (const fn of pendingJoins.splice(0)) { try { fn(); } catch { /* optional */ } } }
+export function dropJoins() { pendingJoins.length = 0; }
 function partyRoomName(code) {
   const raw = String(code || '');
   return raw.startsWith('p-') ? raw.slice(2) : raw;
 }
-export function syncRoomData() {
+export function syncRoomData(force = false) {
+  if (!sdkGate) return false;
   const api = roomSdk();
   const game = api && api.game;
   if (!game || typeof game.updateRoom !== 'function') return false;
@@ -159,7 +182,9 @@ export function syncRoomData() {
     joinable = status === 'queued';
   }
   const key = JSON.stringify([roomId, joinable, invite]);
-  if (key === lastRoomUpdate) return true;
+  // The gate was checked at the top: before the SDK starts nothing is sent,
+  // and the UI sends the room again once it has.
+  if (force !== true && key === lastRoomUpdate) return true;
   lastRoomUpdate = key;
   const update = { roomId, isJoinable: joinable };
   // inviteParams always go with the room id they belong to: the portal passes
@@ -201,6 +226,7 @@ export function portalInviteLink() { return sdkInviteLink; }
 // First state for a freshly opened room: the room id is sent at once, so the
 // portal knows the room while the pilot is still on the home screen.
 function announceRoom(roomId) {
+  if (!sdkGate) return;   // the SDK has not started: syncRoomData sends the room later
   const api = roomSdk();
   const game = api && api.game;
   if (!game || typeof game.updateRoom !== 'function') return;
@@ -556,6 +582,9 @@ export function currentRoom() {
 // Back to the public hub after a party room: the pilot leaves the party and
 // the hub opens again. The pilot is not in a hub queue, only in the hub.
 export async function leaveParty({ callsign } = {}) {
+  // The party is closed before the hub opens: the next room report closes
+  // the party room, so a report from a timer cannot open it again.
+  if (arena.party) { arena.party = false; arena.roomCode = ROOM_CODE; }
   // leftRoom tells the portal the pilot left the party room. The arena keeps
   // the same room object; the next updateRoom goes to the public hub.
   const api = roomSdk();
@@ -704,6 +733,9 @@ export function queue(mode) {
 export function leaveQueue() {
   if (arena.status !== 'queued') {
     arena.me.ready = false;
+    // A party on the results screen also went back to the home screen: the
+    // portal room closes with it (the pilot is in the hub, not in the party).
+    if (arena.party && arena.status === 'results') { arena.status = connected ? 'hub' : 'offline'; flushEmit(); }
     return;
   }
   arena.me.ready = false;
@@ -1316,6 +1348,8 @@ function finishMatch({ winner = null, reason = 'time' } = {}) {
     }
   }
   arena.status = 'results';
+  // The match is over: the roster now shows the results card, not the flight.
+  arena.match = null;
   arena.results = {
     win,
     mode: match.mode,
@@ -1330,7 +1364,6 @@ function finishMatch({ winner = null, reason = 'time' } = {}) {
   respawnTimer = 0;
   send({ t: 'a-end', m: match.id, winner: resolved, reason });
   feed(win ? 'VICTORY · ' + a + ' — ' + b : (resolved == null ? 'DRAW · ' + a + ' — ' + b : 'DEFEAT · ' + a + ' — ' + b));
-  arena.match = null;
   // The cockpit HUD covers the results card; step out of the aircraft first.
   // The results screen is a lobby again: in a party the room opens for new
   // players, so friends can join for the next round.
@@ -1339,7 +1372,7 @@ function finishMatch({ winner = null, reason = 'time' } = {}) {
     if (api && typeof api.arenaEnd === 'function') {
       try { api.arenaEnd(); } catch { /* the UI still shows the result */ }
     }
-    if (arena.party) emit();
+    if (arena.party) { emit(); try { syncRoomData(); } catch { /* optional */ } }
   }, 1200);
   flushEmit();
 }
@@ -1357,6 +1390,7 @@ export function leaveMatch() {
     arena.match = null;
     arena.status = 'hub';
     emit();
+    flushEmit();
   }
 }
 

@@ -16,12 +16,13 @@ import {
   arena, onArenaUpdate, connect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults,
   joinParty, leaveParty, newPartyRoom, partyRoomCode, setChatAllowed, currentRoom, partyMembers,
-  syncRoomData as syncArenaRoom, setInviteRoom, portalInviteLink
-} from './arena.js?v=18';
+  syncRoomData as syncArenaRoom, setInviteRoom, portalInviteLink, setSdkGate, sdkGateOpen, openSdkGate, sdkGateShut,
+  openSdkGateQuiet, queueJoin, runJoins, dropJoins
+} from './arena.js?v=19';
 import {
   cgIsInstant, cgInviteParams, cgOnJoinRoom, cgOnRoomState,
-  cgOnRoomChange, cgChatDisabled
-} from '../crazygames.js?v=4';
+  cgOnRoomChange, cgChatDisabled, cgWhenReady, cgIsReady
+} from '../crazygames.js?v=7';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -160,6 +161,64 @@ function mount() {
     const field = screens.friends?.querySelector('.arena-add-input');
     if (field && document.activeElement === field) field.blur();
   });
+}
+
+// Hold the first updateRoom until the SDK has started (or will never start).
+function holdRoom() {
+  // Without the wait hook or the gate exports (an SDK module that is older),
+  // report at once, as before.
+  if (typeof cgWhenReady !== 'function' || typeof setSdkGate !== 'function' || typeof sdkGateOpen !== 'function' || typeof openSdkGate !== 'function') {
+    cgWhenReady(() => { try { reportRoom(); } catch { /* optional */ } });
+    return;
+  }
+  // Close the gate at boot: no updateRoom goes out until the SDK has started
+  // (or the wait hook fires and says the SDK will never start).
+  try { setSdkGate(); } catch { /* optional */ }
+  cgWhenReady(() => {
+    try {
+      // The SDK will never start (normal website, SDK blocked): drop queued
+      // join requests, open the gate quietly and send nothing.
+      if (typeof cgIsReady === 'function' && !cgIsReady()) {
+        try { dropJoins(); } catch { /* optional */ }
+        try { openSdkGateQuiet(); } catch { /* optional */ }
+        return;
+      }
+      try { openSdkGate(); } catch { /* optional */ }
+      if (!sdkGateOpen()) return;
+      try { syncArenaRoom(true); } catch { /* optional */ }
+      try { markJoinable(); } catch { /* optional */ }
+      // Join requests that came in while the SDK started run after the first
+      // room report.
+      try { runJoins(); } catch { /* optional */ }
+    } catch { /* optional */ }
+  });
+}
+
+// Start only what the page address can decide now: an invite link that names a
+// room, or a party link. A portal invite needs the SDK, so it runs on ready.
+let flowRoom = null;
+function startFlow() {
+  if (partyBooted) return;
+  // A portal (CrazyGames) invite link carries the room in inviteParams.
+  const portal = roomFromPortal();
+  if (portal) {
+    partyBooted = true;
+    enterParty(portal.room, portal.mode, { hub: portal.hub === true });
+    return;
+  }
+  // A page link can name a party room: ?room=<name>&mode=<mode>
+  if (flowRoom) {
+    partyBooted = true;
+    enterParty(flowRoom.room, flowRoom.mode, { hub: flowRoom.hub === true });
+    return;
+  }
+  // Instant multiplayer: the portal asks for a fresh, joinable party at once.
+  if (call(cgIsInstant)) {
+    startInstantParty();
+    return;
+  }
+  // Join the online hub at once, so the room is open when the player picks a match.
+  call(connect, { callsign: pilotCallsign(), planeId: 'skyhawk' });
 }
 
 // --- brand block -------------------------------------------------------------
@@ -549,6 +608,10 @@ function partyRoomForInvite() {
 }
 
 async function enterParty(room, mode, options = {}) {
+  // An invite link or a join request that opens while the boot flow is still
+  // deciding must not move the pilot out of the room it already opened.
+  if (!partyBooted && state.partyRoom) return false;
+
   // A share link carries the room code itself ("p-123"); a portal invite
   // carries the room name ("123"). Both name the same room.
   const clean = String(room || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18);
@@ -586,6 +649,8 @@ async function enterParty(room, mode, options = {}) {
 }
 
 async function startQueue(mode) {
+  if (!partyBooted && state.partyRoom) return false;
+
   call(ensureLocalPilot, { callsign: pilotCallsign() });
   // In a party room from a link the queue stays in the party room.
   if (arena?.party) {
@@ -823,6 +888,8 @@ function clearResults() {
 // pilots and the same room stay; the room is closed for new players during the
 // match and opens again on the next results screen.
 function playAgain() {
+  if (!partyBooted && state.partyRoom) return false;
+
   const mode = arena?.results?.mode || arena?.mode || state.queueMode;
   clearResults();
   startQueue(mode);
@@ -856,6 +923,7 @@ function renderResults() {
   const result = arena?.results || {};
   const win = result.win === true;
   refs.verdict.textContent = win ? 'VICTORY' : 'DEFEAT';
+  try { markJoinable(); } catch { /* optional */ }
   refs.verdict.classList.toggle('is-win', win);
   refs.verdict.classList.toggle('is-loss', !win);
   refs.resultsMode.textContent = MODE_LABEL[result.mode || arena?.mode] || 'MATCH';
@@ -864,6 +932,10 @@ function renderResults() {
   const myTeam = num(result.team, num(arena?.me?.team, 0));
   const mine = num(score[myTeam === 1 ? 1 : 0]);
   const theirs = num(score[myTeam === 1 ? 0 : 1]);
+  // A party room is open again on this screen, so the preview videos can show
+  // the lobby that others can join while the party exists.
+  const lobby = document.querySelector('.arena-results');
+  if (lobby) lobby.dataset.partyRoom = arena?.party === true ? String(arena?.roomCode || '').replace(/^p-/, '') : '';
   refs.resultsScore.append(el('b', null, String(mine)));
   refs.resultsScore.append(el('span', null, 'V'));
   refs.resultsScore.append(el('b', null, String(theirs)));
@@ -1048,6 +1120,7 @@ function syncStatus() {
       hideScreens();
       showScreen('results');
     }
+    try { markJoinable(); } catch { /* optional */ }
     return;
   }
   if (status === 'queued') {
@@ -1055,11 +1128,13 @@ function syncStatus() {
       state.queueStartedAt = state.queueStartedAt || Date.now();
       showScreen('queue');
     }
+    try { markJoinable(); } catch { /* optional */ }
     return;
   }
   if (previous === 'live' || previous === 'results') {
     showScreen('home');
   }
+  try { markJoinable(); } catch { /* optional */ }
 }
 
 // --- room reporting (CrazyGames room data) ------------------------------------
@@ -1069,10 +1144,37 @@ function syncStatus() {
 // change; this nudges it after the UI changed something the SDK should hear
 // about, such as a new invite room or a return to the home screen.
 function reportRoom() {
-  try { syncArenaRoom(); } catch { /* optional */ }
+  if (typeof sdkGateShut === 'function' && sdkGateShut()) return;
+  try { syncArenaRoom(true); } catch { /* optional */ }
+  try { markJoinable(); } catch { /* optional */ }
+}
+
+// A lobby that others can join now: data-cg-room on <body> is the portal room
+// id (the plain room name), or empty when the room is closed. data-cg-screen
+// is the screen that is up. Only used to record the preview videos.
+function markJoinable() {
+  try {
+    const status = String(arena?.status || 'offline');
+    const room = arena?.party === true ? String(arena?.roomCode || '').replace(/^p-/, '') : '';
+    const id = String(arena?.roomCode || '').split('-')[1] || '';
+    // The queue is open for others to join while this pilot waits there.
+    const queueOpen = state.active === 'queue' && status === 'queued' && Boolean(id);
+    // A party on the results screen is the lobby for the next round.
+    const resultsOpen = state.active === 'results' && status === 'results' && arena?.party === true && Boolean(room);
+    document.body.dataset.cgScreen = state.active || '';
+    document.body.dataset.cgRoom = queueOpen ? id : (resultsOpen ? room : '');
+    document.body.dataset.cgParty = arena?.party === true ? room : '';
+    const lobby = document.querySelector('.arena-queue');
+    if (lobby) lobby.dataset.partyRoom = queueOpen && arena?.party === true ? id : '';
+    const results = document.querySelector('.arena-results');
+    if (results) results.dataset.partyRoom = resultsOpen ? room : '';
+    const arenaRoot = document.getElementById('arena-root');
+    if (arenaRoot) arenaRoot.dataset.partyRoom = arena?.party === true ? room : '';
+  } catch { /* optional */ }
 }
 
 // Copy text to the clipboard. Returns true when the copy worked.
+
 async function copyText(value) {
   try { await navigator.clipboard.writeText(value); return true; } catch { /* fall back */ }
   const helper = el('textarea', 'arena-copy-helper');
@@ -1102,12 +1204,23 @@ function roomFromPortal() {
 
 function wirePortalRooms() {
   try {
+    holdRoom();
     setChatAllowed(!cgChatDisabled());
     cgOnRoomChange(() => { try { setChatAllowed(!cgChatDisabled()); } catch { /* optional */ } });
     // A join request from the CrazyGames UI while the game is open.
     cgOnJoinRoom(({ room, mode, hub } = {}) => {
       if (!room) return;
-      enterParty(room, mode, { hub: hub === true });
+      // A join request waits until the room gate is open (SDK started), so two
+      // rooms never open side by side at start.
+      // A request that names the room this pilot just opened is not a move.
+      const open = () => {
+        const current = String(arena?.roomCode || '').replace(/^p-/, '');
+        const clean = String(room || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18);
+        if (arena?.party && clean && current === clean) return;
+        enterParty(room, mode, { hub: hub === true });
+      };
+      if (typeof queueJoin === 'function') { queueJoin(open); return; }
+      open();
     });
     // The invite link that opened the page names a room.
     cgOnRoomState(({ room, mode } = {}) => {
@@ -1132,31 +1245,20 @@ async function startInstantParty() {
 export function boot() {
   mount();
   const callsign = pilotCallsign();
-  const account = call(ensureLocalPilot, { callsign });
+  call(ensureLocalPilot, { callsign });
   renderHome();
   showScreen('home');
   wirePortalRooms();
-  // A portal (CrazyGames) invite link carries the room in inviteParams.
-  const portal = roomFromPortal();
-  if (portal) {
-    partyBooted = true;
-    enterParty(portal.room, portal.mode, { hub: portal.hub === true });
-    return;
+  // A page party link opens at once; a portal invite waits for the SDK.
+  flowRoom = roomFromAddress();
+  // Hold the first room report until the SDK has started (or will never start).
+  holdRoom();
+  if (flowRoom) { partyBooted = true; startFlow(); return; }
+  cgWhenReady(() => startFlow());
+  // An SDK module without the wait hook: start the portal flow soon after.
+  if (typeof cgWhenReady !== 'function') {
+    for (const delay of [100, 400, 1200, 3000]) setTimeout(() => { try { startFlow(); } catch { /* optional */ } }, delay);
   }
-  // A page link can name a party room: ?room=<name>&mode=<mode>
-  const address = roomFromAddress();
-  if (address) {
-    partyBooted = true;
-    enterParty(address.room, address.mode, { hub: address.hub === true });
-    return;
-  }
-  // Instant multiplayer: the portal asks for a fresh, joinable party at once.
-  if (call(cgIsInstant)) {
-    startInstantParty();
-    return;
-  }
-  // Join the online hub at once, so the room is open when the player picks a match.
-  call(connect, { callsign: account?.callsign || callsign, planeId: 'skyhawk' });
 }
 
 export function showHome() {

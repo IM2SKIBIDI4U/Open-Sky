@@ -31,6 +31,8 @@ let currentRoom = null;      // { roomId, isJoinable, inviteParams }
 let joinHandler = null;      // fn({ room, mode }) when a player joins from the portal
 let roomStateHandler = null; // fn(room) when the URL names a room at start
 let roomListeners = new Set();
+let sdkReady = false;
+const readyWaiters = [];
 const audioListeners = new Set();
 const panel = { root: null, button: null, note: null };
 
@@ -344,6 +346,19 @@ export function cgOnRoomState(fn) {
   roomStateHandler = typeof fn === 'function' ? fn : null;
 }
 
+// Runs fn once the SDK has started (or at once when it never will). The arena
+// boots before the SDK on a cold load; this keeps its first room report from
+// going out before init().
+export function cgWhenReady(fn) {
+  if (typeof fn !== 'function') return;
+  if (sdkReady) { fn(); return; }
+  readyWaiters.push(fn);
+}
+
+export function cgIsReady() {
+  return usableSdk() !== null;
+}
+
 function listenJoinRequests() {
   const api = usableSdk();
   if (!api || typeof api.game.addJoinRoomListener !== 'function') return;
@@ -362,16 +377,18 @@ function listenJoinRequests() {
 // --- start -------------------------------------------------------------------
 async function boot() {
   const api = window.CrazyGames && window.CrazyGames.SDK;
-  if (!api || typeof api.init !== 'function') return;
+  const wake = () => { sdkReady = true; for (const fn of readyWaiters.splice(0)) { try { fn(); } catch { /* optional */ } } };
+  if (!api || typeof api.init !== 'function') { wake(); return; }
   try {
     await api.init();
   } catch (error) {
     console.warn('[crazygames] SDK init failed', error);
+    wake();
     return;
   }
   let env = '';
   try { env = api.environment; } catch { env = ''; }
-  if (env !== 'local' && env !== 'crazygames') return; // normal website: leave the game as it is
+  if (env !== 'local' && env !== 'crazygames') { wake(); return; } // normal website: leave the game as it is
 
   sdk = api;
   try { sdk.game.loadingStart(); } catch { /* optional */ }
@@ -379,9 +396,10 @@ async function boot() {
   if (gameplayOn) { try { sdk.game.gameplayStart(); } catch { /* optional */ } }
   readCooldown();
   applySettings(sdk.game && sdk.game.settings);
-  // Accept a join request that arrives while the game is already open.
-  listenJoinRequests();
   try { if (sdk.game.addSettingsChangeListener) sdk.game.addSettingsChangeListener(applySettings); } catch { /* optional */ }
+  wake();
+  // Accept a join request that is already waiting when the game finishes loading.
+  listenJoinRequests();
 
   // Ad blockers still play normally; only the reward offer is disabled.
   try {
