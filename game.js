@@ -4,9 +4,10 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
-import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=22';
+import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=23';
 import { createWarfare } from './warfare.js?v=10';
-import { createPhotographicPipeline } from './photographic.js?v=4';
+import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop } from './crazygames.js?v=1';
+import { createPhotographicPipeline } from './photographic.js?v=5';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -61,18 +62,6 @@ function initialRenderPixelRatio(preset) {
   const want = Math.max(preset.initialPixelRatio, native);
   return Math.min(ceiling, Math.max(preset.minPixelRatio, want));
 }
-let graphicsQuality = 'medium';
-try {
-  const savedGraphicsQuality = localStorage.getItem('tr-graphics-quality');
-  if (Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS,savedGraphicsQuality)) graphicsQuality=savedGraphicsQuality;
-} catch { /* Graphics preferences are optional. */ }
-// Adaptive resolution: lower the render scale when the frame rate drops and
-// raise it again when there is headroom. The player can turn it off.
-let adaptiveResolution = true;
-try {
-  adaptiveResolution = localStorage.getItem('tr-adaptive-resolution') !== '0';
-} catch { /* On by default. */ }
-const canvas = $('game-canvas');
 // --- Device detection -------------------------------------------------------
 // The game asks the browser what this device is. A phone or a tablet gets the
 // finger layout: the round stick, the throttle buttons and the touch note in
@@ -112,6 +101,10 @@ function applyDeviceProfile(profile = readDeviceProfile()) {
   body.classList.toggle('device-mobile', profile.mobile);
   body.classList.toggle('device-computer', !profile.mobile);
   window.__cityDevice = profile;
+  // Phones cannot pick a preset heavier than LOW.
+  document.querySelectorAll('#graphics-quality option, #phone-quality option').forEach((option) => {
+    if (profile.mobile) option.disabled = option.value !== 'low';
+  });
   return profile;
 }
 const deviceProfile = applyDeviceProfile();
@@ -121,6 +114,26 @@ if (pointerQuery.addEventListener) pointerQuery.addEventListener('change', refre
 else if (pointerQuery.addListener) pointerQuery.addListener(refreshDeviceProfile);
 window.addEventListener('orientationchange', refreshDeviceProfile);
 window.addEventListener('resize', refreshDeviceProfile);
+
+// Phones and tablets always run the light preset: the photographic pass,
+// shadows, the 2K sky panorama and the 2K texture set run mobile browsers out
+// of memory.
+function qualityForDevice(value) {
+  if (deviceProfile.mobile) return 'low';
+  return Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS, value) ? value : 'medium';
+}
+let graphicsQuality = qualityForDevice('medium');
+try {
+  const savedGraphicsQuality = localStorage.getItem('tr-graphics-quality');
+  if (savedGraphicsQuality) graphicsQuality = qualityForDevice(savedGraphicsQuality);
+} catch { /* Graphics preferences are optional. */ }
+// Adaptive resolution: lower the render scale when the frame rate drops and
+// raise it again when there is headroom. The player can turn it off.
+let adaptiveResolution = true;
+try {
+  adaptiveResolution = localStorage.getItem('tr-adaptive-resolution') !== '0';
+} catch { /* On by default. */ }
+const canvas = $('game-canvas');
 const scene = new THREE.Scene();
 const dayColor = new THREE.Color(0x9bbdd0);
 
@@ -152,7 +165,9 @@ renderer.toneMappingExposure = 1.06;
 // The world is drawn through a 35 mm f/2.0 lens now: every frame goes to an
 // HDR buffer and then through the photographic pass (grain, shallow focus,
 // chromatic fringing, vignette, bloom). See photographic.js.
-const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure * 0.78 });
+// Phones draw straight to the screen: no half-float scene buffer, no MSAA
+// target and no full-screen lens pass.
+const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure * 0.78, enabled: !deviceProfile.mobile });
 window.__photo = photo;
 
 let renderSampleFrames = 0;
@@ -1141,6 +1156,9 @@ installSkyEnvironment();
 const SKY_HDRI_URL = './assets/hdri/kloofendal_puresky_2k.hdr';
 let skyHdri = null;
 function installSkyHdri() {
+  // Phones keep the painted sky dome and its painted environment map: the 2K
+  // HDR panorama and its cube map take memory that mobile browsers need.
+  if (deviceProfile.mobile) return;
   new HDRLoader().load(SKY_HDRI_URL, (texture) => {
     texture.mapping = THREE.EquirectangularReflectionMapping;
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -1492,6 +1510,67 @@ const MODEL_MANIFEST_URL = './assets/models/manifest.json';
 const MODEL_DIRECTORY = './assets/models/';
 const modelPack = { airport: null, airliner: null, terminal: null, tower: null, hangar: null, aircraft: {}, aircraftYaw: {}, files: {} };
 
+// Mobile browsers kill a tab once decoded textures grow past a few hundred
+// megabytes. Several models carry 2048 x 2048 textures (about 22 MB each in
+// GPU memory with mipmaps), so on a phone every larger texture is redrawn into
+// a smaller canvas before it is uploaded.
+const MOBILE_TEXTURE_LIMIT = 512;
+const MOBILE_CITY_TEXTURE_LIMIT = 1024;
+const MODEL_TEXTURE_KEYS = ['map','normalMap','roughnessMap','metalnessMap','aoMap','emissiveMap','alphaMap','bumpMap','specularMap','displacementMap','clearcoatMap','clearcoatNormalMap','clearcoatRoughnessMap','sheenColorMap','sheenRoughnessMap','transmissionMap','thicknessMap','specularColorMap','specularIntensityMap','iridescenceMap','iridescenceThicknessMap','anisotropyMap'];
+function shrinkTexture(source, limit, cache) {
+  if (!source || !source.image) return source;
+  if (cache.has(source.uuid)) return cache.get(source.uuid);
+  const image = source.image;
+  const width = image.width || image.videoWidth || 0;
+  const height = image.height || image.videoHeight || 0;
+  if (!width || !height || Math.max(width, height) <= limit) return source;
+  try {
+    const scale = limit / Math.max(width, height);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const smaller = new THREE.CanvasTexture(canvas);
+    smaller.name = source.name;
+    smaller.colorSpace = source.colorSpace;
+    smaller.flipY = source.flipY;
+    smaller.wrapS = source.wrapS;
+    smaller.wrapT = source.wrapT;
+    smaller.magFilter = source.magFilter;
+    smaller.minFilter = source.minFilter;
+    smaller.anisotropy = source.anisotropy;
+    smaller.channel = source.channel;
+    smaller.repeat.copy(source.repeat);
+    smaller.offset.copy(source.offset);
+    smaller.center.copy(source.center);
+    smaller.rotation = source.rotation;
+    smaller.needsUpdate = true;
+    cache.set(source.uuid, smaller);
+    return smaller;
+  } catch (error) {
+    console.warn('Texture downscale skipped:', error);
+    return source;
+  }
+}
+function shrinkModelTextures(root, limit = MOBILE_TEXTURE_LIMIT) {
+  if (!root) return root;
+  const cache = new Map();
+  root.traverse((object) => {
+    if (!object.isMesh) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      if (!material) continue;
+      for (const key of MODEL_TEXTURE_KEYS) {
+        const texture = material[key];
+        if (!texture || !texture.isTexture) continue;
+        const smaller = shrinkTexture(texture, limit, cache);
+        if (smaller !== texture) material[key] = smaller;
+      }
+    }
+  });
+  return root;
+}
 function loadModelManifest() {
   return fetch(MODEL_MANIFEST_URL, { cache: 'no-store' })
     .then((response) => (response.ok ? response.json() : null))
@@ -1505,6 +1584,7 @@ function loadModelManifest() {
         if (typeof file !== 'string' || !file) return;
         if (!downloads.has(file)) downloads.set(file, gltfLoader.loadAsync(MODEL_DIRECTORY + file));
         jobs.push(downloads.get(file).then((gltf) => {
+          if (deviceProfile.mobile) shrinkModelTextures(gltf.scene);
           store[key] = gltf.scene;
           modelPack.files[key] = file;
         }).catch((error) => console.warn('Supplied model could not be loaded:', file, error)));
@@ -1961,8 +2041,9 @@ function finishLoadingScreen() {
   $('loading-progress').setAttribute('aria-valuenow', '100');
   $('loading-message').textContent = 'Ready! Airport and aircraft are loaded.';
   $('loading-screen').classList.add('hidden');
-  // The arena front end owns the menu now: it opens sign-in or the home screen.
-  // The old menu stays as a fallback if the new module did not load.
+  cgLoadingStop();
+  // The arena front end owns the menu now: it opens the home screen and joins
+  // the online hub. The old menu stays as a fallback if the new module did not load.
   if (window.__arenaUI?.boot) window.__arenaUI.boot();
   else $('main-menu').classList.remove('hidden');
   scheduleVehicleModelLoads();
@@ -2019,6 +2100,14 @@ let vehicleModelLoadsScheduled = false;
 function scheduleVehicleModelLoads() {
   if (vehicleModelLoadsScheduled) return;
   vehicleModelLoadsScheduled = true;
+  // Phones keep the light procedural cars. The 16 MB traffic fleet decodes to
+  // about 160 MB of textures, and the detailed player car adds more on top of
+  // the city and aircraft, which is more than a mobile browser can hold.
+  if (deviceProfile.mobile) {
+    trafficLoadFinished = true;
+    roadsideLoadFinished = true;
+    return;
+  }
   // Let the menu paint and the first flight start before these downloads begin.
   window.setTimeout(() => {
     vehicleAssetsAllowed = true;
@@ -3254,6 +3343,9 @@ list.append(link);
 refreshWallet();
 }
 function showPage(id) {
+// Report real gameplay to the portal: paused menus and dialogs stop it, and
+// the flight or arena screen starts or resumes it.
+cgGameplay(!id && running && !paused);
 // Pause must hide the flight instruments, map and touch pad: they sit at a
 // higher z-index than the overlays and would otherwise cover the pause card.
 document.body.classList.toggle('paused', id === 'pause-page');
@@ -3315,7 +3407,8 @@ set('adaptive-toggle', adaptiveResolution ? 'ON' : 'OFF', adaptiveResolution);
 set('dynamic-light-toggle', dynamicLighting ? 'ON' : 'OFF', dynamicLighting);
 set('road-mode-toggle', 'ONE WAY', true);
 
-set('sound-toggle', soundEnabled ? 'ON' : 'OFF', soundEnabled);
+const soundLive = gameAudioAllowed();
+set('sound-toggle', soundLive ? 'ON' : 'OFF', soundLive);
 $('graphics-quality').value=graphicsQuality;
 $('road-mode-note').textContent = roadMode === 'one-way'
 ? 'All four lanes travel in your direction.'
@@ -3367,6 +3460,7 @@ window.__cityQuality = (value) => {
   };
 };
 function applyGraphicsQuality(value=graphicsQuality) {
+  if (deviceProfile.mobile) value = 'low';
   if(!Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS,value))return;
   graphicsQuality=value;
   save('tr-graphics-quality',graphicsQuality);
@@ -3526,7 +3620,7 @@ if (!cityWorldReady && gameMode === 'escape') spawnPoliceChaser(0);
 updateHealthHudVisibility();
 spawnTimer = 0.75;
 showPage('');
-if (soundEnabled) {
+if (gameAudioAllowed()) {
 initAudio();
 audioContext?.resume();
 }
@@ -3602,8 +3696,21 @@ function finishGame() {
   // inline display styles, which can override .overlay.hidden on Main Menu.
   showPage('game-over');
 }
+// Game audio plays only when the player wants sound and the portal is not
+// muting the game or playing a video ad.
+function gameAudioAllowed() { return soundEnabled && !cgAudioBlocked(); }
+function applyGameAudio() {
+  syncSettings();
+  if (gameAudioAllowed()) {
+    initAudio();
+    if (audioContext && audioContext.state === 'suspended') audioContext.resume();
+  } else if (audioContext && engineGain) {
+    engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+  }
+}
+cgOnAudioBlockedChange(applyGameAudio);
 function initAudio() {
-if (!soundEnabled || audioContext) return;
+if (!gameAudioAllowed() || audioContext) return;
 const AudioClass = window.AudioContext || window.webkitAudioContext;
 if (!AudioClass) return;
 audioContext = new AudioClass();
@@ -3618,7 +3725,7 @@ engineOscillator.connect(engineFilter).connect(engineGain).connect(audioContext.
 engineOscillator.start();
 }
 function playTone(frequency, duration, type = 'sine', volume = 0.06) {
-if (!soundEnabled) return;
+if (!gameAudioAllowed()) return;
 initAudio();
 if (!audioContext) return;
 const oscillator = audioContext.createOscillator();
@@ -3633,6 +3740,10 @@ oscillator.stop(audioContext.currentTime + duration);
 }
 function updateAudio() {
 if (!audioContext || !engineOscillator) return;
+if (!gameAudioAllowed()) {
+  engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+  return;
+}
 if (audioContext.state === 'suspended') audioContext.resume();
 if (flightModeActive) {
   // Prop RPM follows the throttle, not the airspeed: the note rises as the
@@ -5885,6 +5996,7 @@ function createOpenCityWorld() {
     try {
       performance.mark('city-map-parsed');
       const map = gltf.scene;
+      if (deviceProfile.mobile) shrinkModelTextures(map, MOBILE_CITY_TEXTURE_LIMIT);
       map.name = 'Drive_For_Speed_City';
       map.updateMatrixWorld(true);
       const sourceBounds = new THREE.Box3().setFromObject(map);
@@ -7938,6 +8050,73 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 button.addEventListener(type, release);
 }
 });
+// Flight joystick: one round stick on the left of the touch controls. Push it
+// up or down to pitch, left or right to bank. Let go and it re-centres.
+const flightStickState = { x: 0, y: 0, active: false, controls: { left: false, right: false, pitchUp: false, pitchDown: false } };
+(() => {
+  const stick = document.getElementById('flight-stick');
+  const knob = document.getElementById('flight-stick-knob');
+  if (!stick) return;
+  let pointerId = null;
+  const active = flightStickState.controls;
+  const setStickControl = (name, value) => {
+    if (active[name] === value) return;
+    active[name] = value;
+    setControl(name, value);
+  };
+  const releaseStick = () => {
+    pointerId = null;
+    flightStickState.x = 0;
+    flightStickState.y = 0;
+    flightStickState.active = false;
+    if (knob) knob.style.transform = 'translate(0px, 0px)';
+    stick.classList.remove('is-active');
+    for (const name of Object.keys(active)) setStickControl(name, false);
+  };
+  const moveStick = (clientX, clientY) => {
+    const box = stick.getBoundingClientRect();
+    if (!box.width) return;
+    const knobWidth = knob?.offsetWidth || box.width * 0.44;
+    const limit = Math.max(14, (box.width - knobWidth) / 2 - 2);
+    const dx = clientX - (box.left + box.width / 2);
+    const dy = clientY - (box.top + box.height / 2);
+    const length = Math.hypot(dx, dy) || 1;
+    const scale = Math.min(1, limit / length);
+    const x = dx * scale;
+    const y = dy * scale;
+    flightStickState.x = x;
+    flightStickState.y = y;
+    if (knob) knob.style.transform = 'translate(' + x.toFixed(1) + 'px, ' + y.toFixed(1) + 'px)';
+    const dead = limit * 0.34;
+    setStickControl('left', x < -dead);
+    setStickControl('right', x > dead);
+    setStickControl('pitchDown', y < -dead);
+    setStickControl('pitchUp', y > dead);
+  };
+  stick.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    if (pointerId !== null) return;
+    pointerId = event.pointerId;
+    flightStickState.active = true;
+    stick.setPointerCapture?.(event.pointerId);
+    stick.classList.add('is-active');
+    moveStick(event.clientX, event.clientY);
+  });
+  stick.addEventListener('pointermove', (event) => {
+    if (pointerId !== event.pointerId) return;
+    event.preventDefault();
+    moveStick(event.clientX, event.clientY);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    stick.addEventListener(type, (event) => {
+      if (pointerId === null || event.pointerId !== pointerId) return;
+      releaseStick();
+    });
+  }
+  window.addEventListener('blur', () => { if (pointerId !== null) releaseStick(); });
+})();
+// Read-only joystick state for automated checks.
+window.__flightStickDebug = () => ({ x: flightStickState.x, y: flightStickState.y, active: flightStickState.active, controls: { ...flightStickState.controls } });
 // The pilot on foot is a jointed figure: shoulders, elbows, hips and knees are
 // separate pivots, so the walk swings the arms, bends the knees and lifts the
 // shoulders instead of sliding a capsule down the pavement. About twenty small
@@ -8901,6 +9080,9 @@ function islandStripWidth(spec) {
 // already draws one sea at one level, and the model is turned so the strip runs
 // along its coast with the island rising behind the runway.
 function loadCityIslandLand(spec, island) {
+  // Phones skip the supplied island land models (about 100 MB of textures for
+  // the chain) and keep the paved strips that are built in code.
+  if (deviceProfile.mobile) return;
   const entry = ISLAND_LANDFORMS[spec.name];
   if (!entry) return;
   gltfLoader.loadAsync('./assets/models/' + entry.file).then((gltf) => {
@@ -9830,6 +10012,7 @@ function buildCityIsland(spec, index) {
 // own height field, so a forced landing on an islet is survivable.
 function buildCityIsletModels() {
   if (!cityIsletRequests.length) return;
+  if (deviceProfile.mobile) return;
   gltfLoader.loadAsync('./assets/models/rocky-islet.glb').then((gltf) => {
     for (const islet of cityIsletRequests) {
       const model = gltf.scene.clone(true);
@@ -12892,6 +13075,7 @@ window.__openSky = {
   pose() { return arenaPose(); },
   stats() { return warfare ? warfare.getStats() : { hull: 100, gunAmmo: 640, missileAmmo: 6 }; },
   planeId() { try { return selectedPlaneSpec().id; } catch { return ''; } },
+  pilotName() { return multiplayerName || ''; },
   getCredits() { try { return credits; } catch { return 0; } },
   addCredits(amount) {
     try {
@@ -14352,9 +14536,10 @@ $('dynamic-light-toggle')?.addEventListener('click', () => {
   resetAtmosphere();
   syncSettings();
 });
-// Two presses, so one stray click cannot erase a career.
-$('reset-progress')?.addEventListener('click', () => {
-  const button = $('reset-progress');
+// Two presses, so one stray click cannot erase a career. The same helper is
+// used by the Settings page and by the reset row in the in-game phone.
+function armResetButton(button) {
+  if (!button) return;
   if (button.dataset.armed !== '1') {
     button.dataset.armed = '1';
     button.textContent = 'PRESS AGAIN';
@@ -14364,20 +14549,19 @@ $('reset-progress')?.addEventListener('click', () => {
   }
   try {
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('tr-')) localStorage.removeItem(key);
+      if (key.startsWith('tr-') || key.startsWith('opensky.')) localStorage.removeItem(key);
     }
   } catch { /* Storage may be disabled. */ }
   location.reload();
-});
+}
+$('reset-progress')?.addEventListener('click', () => armResetButton($('reset-progress')));
 $('road-mode-toggle').disabled = true;
 $('road-mode-toggle').setAttribute('aria-label', 'One-way traffic only');
 $('location-toggle').addEventListener('click', () => setLocation(locationIndex+1));
 $('sound-toggle').addEventListener('click', () => {
 soundEnabled = !soundEnabled;
 save('tr-sound', soundEnabled);
-syncSettings();
-if (soundEnabled) initAudio();
-else if (audioContext) engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+applyGameAudio();
 });
 // --- phone: jobs, showroom, pickup service and settings ---------------------
 let phoneLayer=null;
@@ -14434,8 +14618,9 @@ function updatePhone(){
   raceButton.textContent=phoneJob.type==='race'?'RACE IN PROGRESS':'START RACE';
   cancelButton.disabled=!active;
   const soundButton=$('phone-sound'),autoButton=$('phone-auto');
-  soundButton.textContent=soundEnabled?'ON':'OFF';
-  soundButton.classList.toggle('active',soundEnabled);
+  const soundLive=gameAudioAllowed();
+  soundButton.textContent=soundLive?'ON':'OFF';
+  soundButton.classList.toggle('active',soundLive);
   autoButton.textContent=autoAccel?'ON':'OFF';
   autoButton.classList.toggle('active',autoAccel);
   $('phone-quality').value=graphicsQuality;
@@ -14748,6 +14933,7 @@ function installPhone(){
   $('phone-quality').addEventListener('change',(event)=>applyGraphicsQuality(event.target.value));
   $('phone-adaptive')?.addEventListener('click',()=>{$('adaptive-toggle')?.click();updatePhone();});
   $('phone-dynamic-light')?.addEventListener('click',()=>{$('dynamic-light-toggle')?.click();updatePhone();});
+  $('phone-reset')?.addEventListener('click',()=>armResetButton($('phone-reset')));
   renderPhoneCars();
   updatePhone();
 }

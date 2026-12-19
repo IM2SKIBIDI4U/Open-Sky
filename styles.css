@@ -176,6 +176,20 @@ body.flight-chart-open #flight-hud,body.flight-chart-open #touch-controls,body.f
 .menu-contract b{display:block;margin-top:3px;font:800 16px 'Barlow Condensed',sans-serif;letter-spacing:.05em;color:#fff}
 .menu-contract span{display:block;margin-top:2px;color:#8be0ff;font-size:10px;letter-spacing:.08em}
 .hangar-card{width:min(720px,100%)}
+/* CrazyGames rewarded-ad offer in the hangar. Hidden until the SDK is active. */
+.cg-reward{margin-top:18px;padding:13px 14px;border:1px solid #75e4ef40;border-left:3px solid var(--cyan);border-radius:10px;background:linear-gradient(90deg,#75e4ef12,#ffffff04)}
+.cg-reward.hidden{display:none}
+.cg-reward-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.cg-reward-tag{color:var(--cyan);font:800 10px 'DM Sans',sans-serif;letter-spacing:.18em}
+.cg-reward-head b{color:#ffd166;font:800 15px 'Barlow Condensed',sans-serif;letter-spacing:.05em}
+.cg-reward-copy{margin:7px 0 10px;color:#a9c8d2;font-size:11px;line-height:1.55}
+.cg-reward-button{padding:12px 14px;font-size:11px}
+.cg-reward-button:disabled{opacity:.55;cursor:default;filter:none;transform:none}
+.menu-card.cg-ad-busy > *:not(.cg-reward){opacity:.45;pointer-events:none}
+.cg-reward-note{margin:8px 0 0;color:#91a5ab;font-size:10px;line-height:1.5;letter-spacing:.03em}
+.cg-reward-note.good{color:#9fe0b5;font-weight:700;animation:cg-reward-flash .6s ease}
+.cg-reward-note.bad{color:#ffb19b}
+@keyframes cg-reward-flash{0%{opacity:.2}100%{opacity:1}}
 .hangar-stats{margin-top:0}
 .hangar-subtitle{margin:18px 0 8px;color:var(--cyan);font:800 13px 'Barlow Condensed',sans-serif;letter-spacing:.2em}
 .setting-toggle.danger{color:#ff9a86;border-color:#ff9a8655}
@@ -549,3 +563,14 @@ body.touch-device .phone-note{display:block}
   body.touch-device #flight-hud .fh-dial-left{left:16px;right:auto;bottom:auto;top:36%;transform:scale(.82);transform-origin:left top}
   body.touch-device #flight-hud .fh-dial-right{right:16px;left:auto;bottom:auto;top:50%;transform:scale(.82);transform-origin:right top}
 }
+
+/* --- flight joystick and phone reset --------------------------------------- */
+/* One round stick replaces the four arrow buttons on the phone. Drag it to
+   bank and pitch; the knob follows the finger and re-centres on release. */
+.flight-touch-pad{display:block;position:relative;width:132px;height:132px;padding:0;border-radius:50%;border:1px solid rgba(150,225,245,.45);background:radial-gradient(circle,rgba(8,26,40,.6) 0 42%,rgba(8,26,40,.24) 42% 100%);box-shadow:0 0 24px #2bb6ff22;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}
+.flight-stick-knob{position:absolute;left:50%;top:50%;width:58px;height:58px;margin:-29px 0 0 -29px;border-radius:50%;border:1px solid #a8f0ff99;background:radial-gradient(circle at 35% 30%,#d8fbff,#5ac6e8 55%,#1b6f92);box-shadow:0 6px 14px #0007,0 0 18px #6fe4ff55;pointer-events:none;transition:transform .12s ease-out;will-change:transform}
+.flight-touch-pad.is-active .flight-stick-knob{transition:none;border-color:#e6fdff;box-shadow:0 4px 12px #0008,0 0 26px #8ff0ff99}
+body.touch-device .flight-touch-pad{width:116px;height:116px;grid-template-columns:none;grid-template-rows:none;gap:0}
+body.touch-device .flight-stick-knob{width:50px;height:50px;margin:-25px 0 0 -25px}
+.phone-toggle.danger{color:#ff9a86;border-color:#ff9a8655}
+.phone-toggle.danger[data-armed="1"]{background:#ff9a8622;border-color:#ff9a86}

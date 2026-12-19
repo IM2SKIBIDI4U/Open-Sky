@@ -30,11 +30,11 @@
 //   a-invite {mode, to}                 invite a friend to the queue
 //   a-friend {kind, a, c, code, target} friend request / acceptance
 //   a-chat   {text}                     short lobby chat
-import { net, netConnect, netDisconnect, netRaw } from '../multiplayer.js?v=22';
+import { net, netConnect, netDisconnect, netRaw } from '../multiplayer.js?v=23';
 import {
-  currentAccount, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
+  currentAccount, ensureLocalPilot, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
   receiveFriendRequest, confirmFriend
-} from './accounts.js?v=1';
+} from './accounts.js?v=2';
 
 export const ROOM_CODE = 'arena-hub';
 export const ROOM_CAPACITY = 10;
@@ -206,7 +206,7 @@ function flushEmit() {
 // --- accounts ----------------------------------------------------------------
 function loadAccount() {
   let account = null;
-  try { account = currentAccount(); } catch { account = null; }
+  try { account = currentAccount() || ensureLocalPilot(); } catch { account = null; }
   ownAccountId = text(account && account.id, 24);
   try { ownPilotCode = text(accountCode(), 16); } catch { ownPilotCode = ''; }
   arena.me.handle = text(account && account.handle, 16) || 'pilot';

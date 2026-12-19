@@ -8,14 +8,14 @@
 // engine's showPage() never hides them. The in-match HUD is appended to <body>
 // at z-index 2, below every engine dialog, so pause and results stay readable.
 import {
-  currentAccount, isSignedIn, createAccount, signIn, signOut, accountCode,
+  currentAccount, ensureLocalPilot, accountCode,
   setCallsign, listFriends, addFriend, acceptFriend, declineFriend, removeFriend,
   playerStats, onChange as onAccountChange
-} from './accounts.js?v=1';
+} from './accounts.js?v=2';
 import {
-  arena, onArenaUpdate, connect, disconnect, queue, leaveQueue, leaveMatch,
+  arena, onArenaUpdate, connect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=11';
+} from './arena.js?v=12';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -32,8 +32,6 @@ const state = {
   queueMode: '1v1',
   queueStartedAt: 0,
   queueNotice: '',
-  authMode: 'signin',
-  authBusy: false,
   friendNotice: '',
   friendNoticeBad: false,
   hudLive: false
@@ -120,7 +118,7 @@ function mount() {
   ui.id = 'arena-ui';
   root.append(ui);
 
-  for (const name of ['home', 'auth', 'queue', 'friends', 'results']) {
+  for (const name of ['home', 'queue', 'friends', 'results']) {
     const section = el('section', 'arena-screen');
     section.dataset.screen = name;
     section.setAttribute('aria-label', name + ' screen');
@@ -128,7 +126,6 @@ function mount() {
     ui.append(section);
   }
   buildHome(screens.home);
-  buildAuth(screens.auth);
   buildQueue(screens.queue);
   buildFriends(screens.friends);
   buildResults(screens.results);
@@ -174,21 +171,7 @@ function buildHome(screen) {
   const body = el('div', 'arena-home-body');
   screen.append(body);
 
-  const signedOut = el('div', 'arena-signedout is-hidden');
-  signedOut.append(el('h2', 'arena-signedout-title', 'SIGN IN TO FLY'));
-  signedOut.append(el('p', 'arena-muted', 'Make a pilot account to queue for 1v1 and 2v2 matches and to keep your friends list.'));
-  const createButton = el('button', 'arena-btn arena-btn-primary', 'CREATE ACCOUNT');
-  createButton.type = 'button';
-  on(createButton, 'click', () => openAuth('create'));
-  const signInButton = el('button', 'arena-btn arena-btn-ghost', 'SIGN IN');
-  signInButton.type = 'button';
-  on(signInButton, 'click', () => openAuth('signin'));
-  const actions = el('div', 'arena-signedout-actions');
-  actions.append(createButton, signInButton);
-  signedOut.append(actions);
-  body.append(signedOut);
-
-  const modeGrid = el('div', 'arena-mode-grid is-hidden');
+  const modeGrid = el('div', 'arena-mode-grid');
   refs.modeGrid = modeGrid;
   modeGrid.append(buildModeCard('1v1'), buildModeCard('2v2'));
   body.append(modeGrid);
@@ -235,14 +218,6 @@ function accountChip(account) {
   credits.append(el('i', 'arena-credits-mark', ''));
   credits.append(el('b', null, money(walletCredits(stats))));
   chip.append(credits);
-  const out = el('button', 'arena-chip-out', 'SIGN OUT');
-  out.type = 'button';
-  on(out, 'click', () => {
-    call(disconnect);
-    call(signOut);
-    showScreen('auth');
-  });
-  chip.append(out);
   return chip;
 }
 
@@ -291,21 +266,10 @@ function quickButton(label, note, action) {
 
 function renderHome() {
   if (!mounted) return;
-  const signed = call(isSignedIn) === true;
-  const account = call(currentAccount);
+  const account = call(currentAccount) || call(ensureLocalPilot, { callsign: pilotCallsign() });
   clear(refs.chipSlot);
-  if (signed && account) {
-    refs.chipSlot.append(accountChip(account));
-  } else {
-    const button = el('button', 'arena-btn arena-btn-primary arena-chip-signin', 'SIGN IN');
-    button.type = 'button';
-    on(button, 'click', () => openAuth('signin'));
-    refs.chipSlot.append(button);
-  }
-  screens.home?.querySelector('.arena-signedout')?.classList.toggle('is-hidden', signed);
-  refs.modeGrid?.classList.toggle('is-hidden', !signed);
-  refs.stats?.classList.toggle('is-hidden', !signed);
-  if (signed) renderStats();
+  if (account) refs.chipSlot.append(accountChip(account));
+  renderStats();
   updateHomeLive();
 }
 
@@ -360,136 +324,16 @@ function updateHomeLive() {
   }
 }
 
-// --- auth --------------------------------------------------------------------
-function openAuth(mode) {
-  state.authMode = mode || 'signin';
-  setAuthError('');
-  syncAuthMode();
-  showScreen('auth');
-}
-
-function buildAuth(screen) {
-  const card = el('div', 'arena-auth-card');
-  const head = el('div', 'arena-auth-head');
-  head.append(brandBlock(true));
-  const close = el('button', 'arena-link', 'BACK');
-  close.type = 'button';
-  on(close, 'click', () => showScreen('home'));
-  head.append(close);
-  card.append(head);
-
-  const tabs = el('div', 'arena-tabs');
-  refs.tabSignin = el('button', 'arena-tab is-active', 'SIGN IN');
-  refs.tabCreate = el('button', 'arena-tab', 'CREATE ACCOUNT');
-  for (const tab of [refs.tabSignin, refs.tabCreate]) tab.type = 'button';
-  on(refs.tabSignin, 'click', () => openAuth('signin'));
-  on(refs.tabCreate, 'click', () => openAuth('create'));
-  tabs.append(refs.tabSignin, refs.tabCreate);
-  card.append(tabs);
-
-  const form = el('form', 'arena-form');
-  form.noValidate = true;
-
-  const handleField = field('PILOT HANDLE', 'handle', 'text', 'im2skibidi', 'lowercase letters, numbers, underscore; 3 to 16');
-  refs.authHandle = handleField.input;
-  form.append(handleField.row);
-
-  const callsignField = field('CALLSIGN', 'callsign', 'text', 'FALCON', 'name shown in the air; 2 to 14');
-  refs.authCallsign = callsignField.input;
-  refs.callsignRow = callsignField.row;
-  form.append(callsignField.row);
-
-  const passwordField = field('PASSWORD', 'password', 'password', '', 'at least 4 characters');
-  refs.authPassword = passwordField.input;
-  form.append(passwordField.row);
-
-  refs.authError = el('p', 'arena-error');
-  refs.authError.setAttribute('role', 'alert');
-  form.append(refs.authError);
-
-  refs.authSubmit = el('button', 'arena-btn arena-btn-primary arena-submit', 'SIGN IN');
-  refs.authSubmit.type = 'submit';
-  form.append(refs.authSubmit);
-
-  const note = el('p', 'arena-note', 'This account is stored on this device only. Your password is never sent anywhere.');
-  form.append(note);
-
-  on(form, 'submit', submitAuth);
-  card.append(form);
-  screen.append(card);
-}
-
-function field(label, name, type, placeholder, hint) {
-  const row = el('label', 'arena-field');
-  row.htmlFor = 'arena-' + name;
-  row.append(el('span', 'arena-field-label', label));
-  const input = el('input', 'arena-input');
-  input.id = 'arena-' + name;
-  input.name = name;
-  input.type = type;
-  input.placeholder = placeholder || '';
-  input.autocomplete = type === 'password' ? 'current-password' : 'off';
-  input.spellcheck = false;
-  row.append(input);
-  if (hint) row.append(el('small', 'arena-field-hint', hint));
-  return { row, input };
-}
-
-function syncAuthMode() {
-  const creating = state.authMode === 'create';
-  refs.tabSignin?.classList.toggle('is-active', !creating);
-  refs.tabCreate?.classList.toggle('is-active', creating);
-  refs.callsignRow?.classList.toggle('is-hidden', !creating);
-  if (refs.authSubmit) refs.authSubmit.textContent = creating ? 'CREATE PILOT' : 'SIGN IN';
-  if (refs.authPassword) refs.authPassword.autocomplete = creating ? 'new-password' : 'current-password';
-}
-
-function setAuthError(text) {
-  if (!refs.authError) return;
-  refs.authError.textContent = text || '';
-  refs.authError.classList.toggle('is-visible', Boolean(text));
-}
-
-function setAuthBusy(busy) {
-  state.authBusy = busy;
-  if (!refs.authSubmit) return;
-  refs.authSubmit.disabled = busy;
-  refs.authSubmit.classList.toggle('is-busy', busy);
-  refs.authSubmit.textContent = busy ? 'WORKING' : state.authMode === 'create' ? 'CREATE PILOT' : 'SIGN IN';
-}
-
-async function submitAuth(event) {
-  event.preventDefault();
-  if (state.authBusy) return;
-  const creating = state.authMode === 'create';
-  const handle = String(refs.authHandle?.value || '').trim();
-  const callsign = String(refs.authCallsign?.value || '').trim();
-  const password = String(refs.authPassword?.value || '');
-  if (!handle || !password || (creating && !callsign)) {
-    setAuthError('Fill every field to continue.');
-    return;
-  }
-  setAuthError('');
-  setAuthBusy(true);
-  let result = null;
+// The game has no sign-in. The name saved by the cockpit, or the name the
+// engine made for this visit, becomes the local pilot callsign.
+function pilotCallsign() {
   try {
-    result = creating
-      ? await createAccount({ handle, callsign, password })
-      : await signIn({ handle, password });
-  } catch (error) {
-    result = { ok: false, error: 'The account could not be saved on this device.' };
-    console.warn('[arena] auth failed', error);
-  }
-  setAuthBusy(false);
-  if (!result || result.ok !== true) {
-    setAuthError(result?.error || 'That did not work. Check your details.');
-    return;
-  }
-  if (refs.authPassword) refs.authPassword.value = '';
-  const account = call(currentAccount);
-  showScreen('home');
-  renderHome();
-  call(connect, { callsign: account?.callsign || callsign || 'PILOT', planeId: 'skyhawk' });
+    const saved = String(localStorage.getItem('tr-multiplayer-name') || '').trim();
+    if (saved) return saved.toUpperCase().slice(0, 14);
+  } catch { /* storage can be blocked */ }
+  const fromEngine = call(window.__openSky?.pilotName);
+  if (fromEngine) return String(fromEngine).toUpperCase().slice(0, 14);
+  return 'PILOT';
 }
 
 // --- queue -------------------------------------------------------------------
@@ -603,10 +447,7 @@ async function ensureConnected() {
 }
 
 async function startQueue(mode) {
-  if (call(isSignedIn) !== true) {
-    openAuth('signin');
-    return;
-  }
+  call(ensureLocalPilot, { callsign: pilotCallsign() });
   state.queueMode = mode;
   state.queueStartedAt = Date.now();
   state.queueNotice = '';
@@ -675,13 +516,10 @@ function buildFriends(screen) {
   wrap.append(refs.friendList);
 
   const foot = el('div', 'arena-friends-foot');
-  const dj = el('button', 'arena-link danger', 'SIGN OUT');
-  dj.type = 'button';
-  on(dj, 'click', () => { call(disconnect); call(signOut); showScreen('auth'); });
   const settings = el('button', 'arena-link', 'SETTINGS');
   settings.type = 'button';
   on(settings, 'click', () => enginePage('settings'));
-  foot.append(settings, dj);
+  foot.append(settings);
   wrap.append(foot);
   screen.append(wrap);
 }
@@ -993,7 +831,6 @@ function showScreen(name) {
   for (const [key, node] of Object.entries(screens)) node.classList.toggle('is-active', key === name);
   if (ui) ui.classList.remove('is-hidden');
   if (name === 'home') renderHome();
-  if (name === 'auth') syncAuthMode();
   if (name === 'queue') renderQueue();
   if (name === 'friends') renderFriends();
   if (name === 'results') renderResults();
@@ -1043,19 +880,17 @@ function syncStatus() {
 // --- public API --------------------------------------------------------------
 export function boot() {
   mount();
-  const signed = call(isSignedIn) === true;
+  const callsign = pilotCallsign();
+  const account = call(ensureLocalPilot, { callsign });
   renderHome();
-  if (!signed) {
-    showScreen('auth');
-    return;
-  }
   showScreen('home');
-  const account = call(currentAccount);
-  call(connect, { callsign: account?.callsign || 'PILOT', planeId: 'skyhawk' });
+  // Join the online hub at once, so the room is open when the player picks a match.
+  call(connect, { callsign: account?.callsign || callsign, planeId: 'skyhawk' });
 }
 
 export function showHome() {
   mount();
+  call(ensureLocalPilot, { callsign: pilotCallsign() });
   renderHome();
   // Leaving the cockpit through Pause, Main menu ends a live match as a
   // forfeit instead of leaving it running in the background.
@@ -1066,7 +901,7 @@ export function showHome() {
     showScreen('results');
     return;
   }
-  showScreen(call(isSignedIn) === true ? 'home' : 'auth');
+  showScreen('home');
 }
 
 export function showResults(result) {
@@ -1075,9 +910,13 @@ export function showResults(result) {
   showScreen('results');
 }
 
-// The engine Settings page edits the callsign; keep the pilot account in step.
+// The engine Settings page edits the callsign; keep the local pilot in step.
 window.__arenaSetCallsign = (name) => {
-  const result = call(setCallsign, name);
+  let result = call(setCallsign, name);
+  if (!result || result.ok !== true) {
+    call(ensureLocalPilot, { callsign: name });
+    result = { ok: true };
+  }
   if (result && result.ok) {
     const account = call(currentAccount);
     call(connect, { callsign: account?.callsign || name });

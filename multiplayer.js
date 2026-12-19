@@ -22,10 +22,10 @@ const MQTT_PATH = 'vendor/mqtt/mqtt.bundle.js';
 // A WSS URL must not carry a port, or a proxy that only allows 443 drops it.
 // The first broker listens on the standard HTTPS port 443, so it passes school
 // and office proxies that block other ports. The other brokers use different
-// ports and vendors, so one block or outage does not close the room. The tbmq
-// broker is kept last, because in testing it accepted the socket, answered
-// nothing, and then refused the connection, so a pilot who waited on it sat in
-// the room alone.
+// ports and vendors, so one block or outage does not close the room. The old
+// tbmq broker is gone: it now refuses new connections (not authorized).
+// Tested on 19 December 2026: Shiftr on 443 accepts a room and carries messages
+// between two clients. Some networks block the other ports; they stay as backup.
 const BROKERS = [
   // Shiftr public broker: secure WebSocket on port 443. The public instance
   // uses the shared login public / public.
@@ -34,7 +34,7 @@ const BROKERS = [
   // A separate vendor, so one broker's block or rate limit does not close the room.
   { url: 'wss://broker.connectmq.com:8084/mqtt', options: {}, backup: false },
   { url: 'wss://broker.emqx.io:8084/mqtt', options: {}, backup: false },
-  { url: 'wss://demo.tbmq.io/mqtt', options: {}, backup: true }
+  { url: 'wss://test.mosquitto.org:8081/mqtt', options: {}, backup: false }
 ];
 // One broker is tried at a time. A public broker on a slow network can take ten
 // seconds to answer, so a second socket is opened only after this long.

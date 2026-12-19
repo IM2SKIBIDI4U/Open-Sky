@@ -349,6 +349,15 @@ export function createPhotographicPipeline(renderer, options = {}) {
   }
 
   function resize(force = false) {
+    // A disabled pipeline (phones) must not allocate any offscreen targets:
+    // the half-float buffer, its depth texture and its MSAA samples are a big
+    // part of what runs mobile browsers out of memory.
+    if (!state.enabled) {
+      disposeTargets();
+      state.width = 0;
+      state.height = 0;
+      return;
+    }
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const width = Math.max(2, Math.floor(size.x));
     const height = Math.max(2, Math.floor(size.y));
@@ -458,7 +467,17 @@ export function createPhotographicPipeline(renderer, options = {}) {
       const u = compositeMaterial.uniforms;
       u.uExposure.value = state.exposure;
     },
-    setEnabled(value) { state.enabled = value !== false; },
+    setEnabled(value) {
+      const next = value !== false;
+      if (next === state.enabled) return;
+      state.enabled = next;
+      if (next) resize(true);
+      else {
+        disposeTargets();
+        state.width = 0;
+        state.height = 0;
+      }
+    },
     get enabled() { return state.enabled; },
     get quality() { return state.quality; },
     stats() {

@@ -328,6 +328,39 @@ export function signOut() {
   notify();
 }
 
+// The game has no sign-in. Every device gets one local pilot profile, so the
+// callsign, pilot code, friends list and stats work as soon as the game opens.
+// An account that is already saved on this device is reused.
+export function ensureLocalPilot({ callsign } = {}) {
+  let account = liveAccount();
+  if (!account) {
+    const handles = Object.keys(db.accounts);
+    account = handles.length ? db.accounts[handles[0]] : null;
+  }
+  const wanted = normalizeCallsign(callsign);
+  const validWanted = wanted.length >= 2 && validateCallsign(wanted) === '' ? wanted : '';
+  if (!account) {
+    account = {
+      id: randomHex(12),
+      handle: 'pilot',
+      callsign: validWanted || 'PILOT',
+      code: makePilotCode(),
+      salt: randomHex(16),
+      hash: '',
+      createdAt: Date.now(),
+      stats: defaultStats(),
+      friends: []
+    };
+    db.accounts[account.handle] = account;
+  } else if (validWanted && account.callsign !== validWanted) {
+    account.callsign = validWanted;
+  }
+  db.current = account.handle;
+  saveDb();
+  notify();
+  return exportAccount();
+}
+
 export function accountCode() {
   return liveAccount()?.code || '';
 }

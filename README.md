@@ -4,7 +4,7 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 
 ### What you can do
 
-- **Create a pilot account.** A handle, a callsign and a password. The password is salted and hashed, and the account is stored on your device only.
+- **No sign-in.** The game gives your device a pilot callsign and pilot code on first open. Change the callsign in Settings; the profile is stored on your device only.
 - **Add friends.** Share your pilot code (`OSKY-...`), add a friend by code or handle, accept a request, see who is online and invite them to a queue.
 - **Fly a 1v1 duel or a 2v2 squad fight.** Queue from the home screen. The match starts when the right number of pilots are ready. First team to five kills, or the higher score after four minutes, wins.
 - **Fight with real weapons.** `J` or left click for the cannon, `K` or right click for a missile, and `V` for flares to decoy an incoming enemy missile. Guns and locks follow the nose in 3D, and both wing guns converge ahead of the aircraft. Hits cut a 100 point shield; a downed pilot respawns in the air after three seconds. In the combat patrol, landing on a runway strip lets the ground crew repair the hull and rearm guns, missiles and flares.
@@ -25,21 +25,45 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 | Boost | Shift |
 | Pause | Esc |
 
-A phone or tablet gets touch controls instead: the stick banks and pitches, and
-the buttons run the throttle, flaps, gear, boost, pause and the weapons.
+A phone or tablet gets touch controls instead: drag the round joystick on the
+left to bank and pitch, and use the buttons for throttle, flaps, gear, boost,
+pause and weapons. The in-game phone (Settings app) and the Settings page both
+have a Reset progress button on mobile.
 
 ### Online play
 
-Rooms run on public MQTT brokers over secure WebSocket, with no game server to deploy. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers on other ports. Each room holds ten pilots.
+Rooms run on public MQTT brokers over secure WebSocket, with no game server to deploy. The game joins the online hub by itself when the menu opens, with no sign-in. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers (HiveMQ, ConnectMQ, EMQX and Eclipse Mosquitto). Each room holds ten pilots.
 
 Every pilot joins the room `arena-hub`; one deterministic host forms each match, so two clients cannot start competing matches from the same queue. A match is client-authoritative: the pilot who is hit decides the damage and reports its own death. A modified client can still cheat in a match.
 
+### CrazyGames
+
+The game loads the CrazyGames HTML5 SDK v3 (`https://sdk.crazygames.com/crazygames-sdk-v3.js` in `index.html`). On CrazyGames and on localhost the SDK reports a live environment, and `crazygames.js` then does these things:
+
+- Sends loading start/stop and gameplay start/stop events, so CrazyGames can measure load time and pause its own work in menus. Gameplay starts with the flight or arena screen and stops on pause, crash results and menus.
+- Follows the portal `muteAudio` setting. This overrides the in-game sound toggle while it is on.
+- Shows one optional rewarded-ad offer in the hangar: watch a short video ad and get 250 credits. The offer is never shown during gameplay. It shows a video icon, says the reward is optional, and points to the free alternative: contracts, missions and arena matches give credits. The reward is added only after the `adFinished` callback. An `adError` (no ad, cooldown, ad blocker, ads off) gives no reward and shows a message.
+- The reward has a 3-minute cooldown and a visible countdown, kept in `localStorage`.
+- If the player has an ad blocker, the game still plays normally. Only the reward offer is disabled, with a short notice.
+- On any other website the SDK is disabled, the offer stays hidden, and the game runs as before.
+
+To test locally, run the game on `localhost` and add `?useLocalSdk=true` to the URL. CrazyGames then shows demo ads and console logs for the events. To publish, zip the game folder (with `index.html` at the top) and upload it at https://developer.crazygames.com/ , then use their preview and QA tool. The portal first runs a Basic Launch (ads off), and after a good review moves the game to a Full Launch with ads on.
+
+### Phones and tablets
+
+Phones and tablets use a lighter mode so the browser does not run out of memory and close the tab:
+
+- Flight and driving use the touch controls, and graphics are locked to LOW. Medium, high and max are disabled in the settings on mobile. LOW turns off shadows, multisampling, the film-lens post effect (no half-float render target) and the 2K HDR sky panorama.
+- Large model textures are redrawn smaller before upload: city textures are capped at 1024 px and aircraft, airport and other model textures at 512 px, instead of 2048 px (about 22 MB each in GPU memory).
+- Heavy extras are skipped on mobile and the light built-in versions are used instead: the 16 MB traffic fleet (about 160 MB of decoded textures), the detailed player car, the island land models and the offshore islet models. The paved island strips, airports and every flyable aircraft are still there.
+
 ### Files
 
-- `arena/accounts.js` — accounts, friends, stats, local storage
+- `arena/accounts.js` — local pilot profile, friends, stats, local storage
 - `arena/arena.js` — queue, teams, the match protocol and combat scoring
 - `arena/ui.js`, `arena.css` — the new front end and theme
 - `game.js`, `warfare.js`, `multiplayer.js` — the 3D engine, weapons and room transport
+- `crazygames.js` — CrazyGames SDK hooks, portal mute setting and the hangar reward offer
 - `vendor/mqtt/mqtt.bundle.js` — bundled MQTT browser client
 
 Dm me at im2skibidi4u on discord for update requests.
