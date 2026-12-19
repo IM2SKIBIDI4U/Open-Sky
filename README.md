@@ -46,6 +46,12 @@ The game loads the CrazyGames HTML5 SDK v3 (`https://sdk.crazygames.com/crazygam
 - The reward has a 3-minute cooldown and a visible countdown, kept in `localStorage`.
 - If the player has an ad blocker, the game still plays normally. Only the reward offer is disabled, with a short notice.
 - On any other website the SDK is disabled, the offer stays hidden, and the game runs as before.
+- Multiplayer rooms for the portal:
+  - **Instant Multiplayer.** When the portal opens the game with `isInstantMultiplayer`, the game skips the menu and goes straight into the 1V1 queue of a new party room. The room is joinable at once.
+  - **Invite links.** The room name is in the link: `?room=<name>&mode=<1v1|2v2>` in the page address, and `inviteParams: { roomName }` on the portal. Opening such a link joins that party room and its queue. The arena screen has a COPY INVITE LINK button, which asks `inviteLink` from the SDK and copies the link.
+  - **Room data.** In a room the game calls `updateRoom` with the room id (the room name used in the link), `isJoinable` (true while the queue is open, false in the hub and during a match) and `inviteParams: { roomName }`. The room is kept across matches, and `leftRoom` is called when the player leaves it.
+  - **Join requests.** `addJoinRoomListener` handles a join from the portal while the game is open; the game switches to that party room.
+  - The portal `disableChat` setting turns the arena chat off for that player.
 
 To test locally, run the game on `localhost` and add `?useLocalSdk=true` to the URL. CrazyGames then shows demo ads and console logs for the events. To publish, zip the game folder (with `index.html` at the top) and upload it at https://developer.crazygames.com/ , then use their preview and QA tool. The portal first runs a Basic Launch (ads off), and after a good review moves the game to a Full Launch with ads on.
 
@@ -63,7 +69,7 @@ Phones and tablets use a lighter mode so the browser does not run out of memory 
 - `arena/arena.js` — queue, teams, the match protocol and combat scoring
 - `arena/ui.js`, `arena.css` — the new front end and theme
 - `game.js`, `warfare.js`, `multiplayer.js` — the 3D engine, weapons and room transport
-- `crazygames.js` — CrazyGames SDK hooks, portal mute setting and the hangar reward offer
+- `crazygames.js` — CrazyGames SDK hooks, portal mute setting, the hangar reward offer and portal multiplayer room data
 - `vendor/mqtt/mqtt.bundle.js` — bundled MQTT browser client
 
 Dm me at im2skibidi4u on discord for update requests.

@@ -14,8 +14,13 @@ import {
 } from './accounts.js?v=2';
 import {
   arena, onArenaUpdate, connect, queue, leaveQueue, leaveMatch,
-  sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults
-} from './arena.js?v=12';
+  sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults,
+  joinParty, newPartyRoom, partyRoomCode, setChatAllowed, currentRoom
+} from './arena.js?v=16';
+import {
+  cgIsInstant, cgInviteParams, cgSetRoom, cgLeftRoom, cgOnJoinRoom, cgOnRoomState,
+  cgOnRoomChange, cgChatDisabled
+} from '../crazygames.js?v=2';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -34,7 +39,9 @@ const state = {
   queueNotice: '',
   friendNotice: '',
   friendNoticeBad: false,
-  hudLive: false
+  hudLive: false,
+  partyRoom: '',       // room code from the page link (?room=), if any
+  partyMode: '1v1'
 };
 const refs = {};
 
@@ -145,6 +152,7 @@ function mount() {
     syncStatus();
     if (state.active === 'home') updateHomeLive();
     if (state.active === 'queue') renderQueue();
+    try { reportRoom(); } catch { /* optional */ }
   });
   window.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
@@ -374,8 +382,13 @@ function buildQueue(screen) {
   const invite = el('button', 'arena-btn arena-btn-ghost', 'INVITE FRIENDS');
   invite.type = 'button';
   on(invite, 'click', () => showScreen('friends'));
-  foot.append(cancel, invite);
+  refs.inviteLinkButton = el('button', 'arena-btn arena-btn-ghost', 'COPY INVITE LINK');
+  refs.inviteLinkButton.type = 'button';
+  on(refs.inviteLinkButton, 'click', copyInviteLink);
+  foot.append(cancel, invite, refs.inviteLinkButton);
   wrap.append(foot);
+  refs.partyLine = el('p', 'arena-party-line');
+  wrap.append(refs.partyLine);
   wrap.append(el('p', 'arena-note', 'A match starts on its own when enough pilots are ready. Keep this screen open.'));
   screen.append(wrap);
 }
@@ -393,6 +406,14 @@ function renderQueue() {
     refs.queueNotice.textContent = state.queueNotice || '';
     refs.queueNotice.classList.toggle('is-visible', Boolean(state.queueNotice));
   }
+  if (refs.partyLine) {
+    const party = arena?.party === true;
+    refs.partyLine.textContent = party
+      ? 'PARTY ROOM · ' + String(arena?.roomCode || '').replace(/^p-/, '').toUpperCase() + ' · FRIENDS CAN JOIN WITH YOUR LINK'
+      : '';
+    refs.partyLine.classList.toggle('is-visible', party);
+  }
+  if (refs.inviteLinkButton) refs.inviteLinkButton.classList.toggle('is-hidden', arena?.party === true);
   if (refs.queueClock) {
     refs.queueClock.classList.toggle('is-idle', String(arena?.status) !== 'queued');
   }
@@ -446,8 +467,109 @@ async function ensureConnected() {
   return false;
 }
 
+// --- party links (CrazyGames invites and share links) ------------------------
+// The page address can name a room: ?room=<name>&mode=<1v1|2v2>. A partner's
+// invite link, and the link behind COPY INVITE LINK, use that form.
+function roomFromAddress() {
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const room = String(params.get('room') || params.get('roomCode') || '').trim().toLowerCase().slice(0, 24);
+    const mode = params.get('mode') === '2v2' ? '2v2' : '1v1';
+    return room ? { room, mode } : null;
+  } catch { return null; }
+}
+
+// The link a friend opens to join this queue. On the portal the SDK link adds
+// the room as an invite parameter; elsewhere the room sits in the address.
+function inviteLinkFor(room, mode) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', room);
+    url.searchParams.set('mode', mode === '2v2' ? '2v2' : '1v1');
+    url.searchParams.delete('useLocalSdk');
+    return url.href;
+  } catch { return ''; }
+}
+
+let copiedTimer = 0;
+async function copyInviteLink() {
+  const room = partyRoomForInvite();
+  const mode = arena?.mode || state.queueMode || '1v1';
+  const link = inviteLinkFor(room, mode);
+  if (!link) return;
+  let api = null;
+  try { api = window.CrazyGames && window.CrazyGames.SDK; } catch { api = null; }
+  let sdkLink = '';
+  if (api && typeof api.game?.inviteLink === 'function') {
+    try { sdkLink = await api.game.inviteLink({ roomName: room }); } catch { sdkLink = ''; }
+  }
+  let copied = false;
+  try { await navigator.clipboard.writeText(sdkLink || link); copied = true; } catch {
+    const helper = el('textarea', 'arena-copy-helper');
+    helper.value = sdkLink || link;
+    document.body.append(helper);
+    helper.select();
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+    helper.remove();
+  }
+  if (refs.inviteLinkButton) {
+    refs.inviteLinkButton.textContent = copied ? 'LINK COPIED' : 'COPY FAILED';
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => { if (refs.inviteLinkButton) refs.inviteLinkButton.textContent = 'COPY INVITE LINK'; }, 1800);
+  }
+}
+
+// The room a pilot shares: the party the pilot is in, or a new room name that
+// the SDK link then carries. The room name is kept for the session so the
+// portal lists one room for this pilot, not a new one on every click.
+let inviteRoom = '';
+function partyRoomForInvite() {
+  if (arena?.party && arena.roomCode) return String(arena.roomCode).replace(/^p-/, '');
+  if (!inviteRoom) {
+    inviteRoom = newPartyRoom();
+    state.partyRoom = partyRoomCode(inviteRoom);
+  }
+  return inviteRoom;
+}
+
+async function enterParty(room, mode) {
+  // A share link carries the room code itself ("p-123"); a portal invite
+  // carries the room name ("123"). Both name the same room.
+  const clean = String(room || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18);
+  if (!clean) return false;
+  const code = partyRoomCode(clean);
+  if (!code) return false;
+  state.partyRoom = code;
+  state.partyMode = mode === '2v2' ? '2v2' : '1v1';
+  state.queueMode = state.partyMode;
+  state.queueStartedAt = Date.now();
+  state.queueNotice = '';
+  showScreen('queue');
+  const callsign = call(currentAccount)?.callsign || pilotCallsign();
+  // joinParty takes the plain room name; a full room code ("p-123") is
+  // reduced to its name first so the room is never named twice.
+  const name = code.replace(/^p-/, '');
+  const ok = await call(joinParty, name, { mode: state.partyMode, callsign });
+  if (!ok) {
+    state.queueNotice = 'The party room did not open. Try again in a moment.';
+    renderQueue();
+    return false;
+  }
+  return true;
+}
+
 async function startQueue(mode) {
   call(ensureLocalPilot, { callsign: pilotCallsign() });
+  // In a party room from a link the queue stays in the party room.
+  if (arena?.party) {
+    state.queueMode = mode === '2v2' ? '2v2' : '1v1';
+    state.queueStartedAt = Date.now();
+    state.queueNotice = '';
+    showScreen('queue');
+    const started = call(queue, mode);
+    if (started === false) { state.queueNotice = arena?.error || 'The party room is not open. Try again in a moment.'; renderQueue(); }
+    return;
+  }
   state.queueMode = mode;
   state.queueStartedAt = Date.now();
   state.queueNotice = '';
@@ -877,6 +999,87 @@ function syncStatus() {
   }
 }
 
+// --- room reporting (CrazyGames room data) ------------------------------------
+// The portal shows which room this pilot is in, and friends can join it from
+// there. The room id is the room code from the link, so both sides agree.
+let lastReported = '';
+function reportRoom() {
+  const room = currentRoom ? call(currentRoom) : { code: 'arena-hub', party: false };
+  const code = String(room?.code || 'arena-hub');
+  const party = room?.party === true;
+  const status = String(arena?.status || '');
+  // A pilot is joinable while in the pre-game list (the queue), not mid-match.
+  // A party room is listed by its name at once, so a friend can join it from
+  // the portal while the host is still on the home screen.
+  const joinable = status === 'queued' || (party && status === 'hub');
+  let roomId = 'arena-hub';
+  const invite = {};
+  if (party) {
+    const name = partyLinkName(code);
+    roomId = name || 'party';
+    invite.roomName = name;
+  } else if (status === 'queued' && inviteRoom) {
+    // The link the pilot shared names the room the friend opens.
+    roomId = inviteRoom;
+    invite.roomName = inviteRoom;
+  }
+  const key = [roomId, joinable ? 1 : 0].join('|');
+  if (key === lastReported) return;
+  lastReported = key;
+  try {
+    cgSetRoom({ roomId: String(roomId).slice(0, 64), isJoinable: joinable, inviteParams: invite });
+  } catch { /* the portal room data is optional */ }
+}
+
+// The name this room has in a link: the party room code is "p-<name>".
+function partyLinkName(code) {
+  const text = String(code || '');
+  return text.startsWith('p-') ? text.slice(2) : text;
+}
+
+let partyBooted = false;
+// Portal parameters from the invite link: roomName (the host's room name), mode.
+function portalRoomParams() {
+  const out = {};
+  for (const [key, value] of Object.entries(cgInviteParams() || {})) out[String(key).toLowerCase()] = String(value);
+  return out;
+}
+
+function roomFromPortal() {
+  const params = portalRoomParams();
+  const room = String(params.roomname || params.room || params.roomcode || params.arena || '').trim().toLowerCase().slice(0, 24);
+  if (!room) return null;
+  return { room, mode: params.mode === '2v2' ? '2v2' : '1v1' };
+}
+
+function wirePortalRooms() {
+  try {
+    setChatAllowed(!cgChatDisabled());
+    cgOnRoomChange(() => { try { setChatAllowed(!cgChatDisabled()); } catch { /* optional */ } });
+    // A join request from the CrazyGames UI while the game is open.
+    cgOnJoinRoom(({ room, mode } = {}) => {
+      if (!room) return;
+      enterParty(room, mode);
+    });
+    // The invite link that opened the page names a room.
+    cgOnRoomState(({ room, mode } = {}) => {
+      if (!room || partyBooted || state.partyRoom) return;
+      partyBooted = true;
+      enterParty(room, mode);
+    });
+  } catch { /* optional */ }
+}
+
+// CrazyGames opens the game with isInstantMultiplayer=true when a player starts
+// it from the portal's multiplayer pages: the pilot goes straight into a fresh
+// room that friends can join, with no menu in between.
+async function startInstantParty() {
+  const room = newPartyRoom();
+  partyBooted = true;
+  state.partyRoom = partyRoomCode(room);
+  await enterParty(room, '1v1');
+}
+
 // --- public API --------------------------------------------------------------
 export function boot() {
   mount();
@@ -884,6 +1087,26 @@ export function boot() {
   const account = call(ensureLocalPilot, { callsign });
   renderHome();
   showScreen('home');
+  wirePortalRooms();
+  // A portal (CrazyGames) invite link carries the room in inviteParams.
+  const portal = roomFromPortal();
+  if (portal) {
+    partyBooted = true;
+    enterParty(portal.room, portal.mode);
+    return;
+  }
+  // A page link can name a party room: ?room=<name>&mode=<mode>
+  const address = roomFromAddress();
+  if (address) {
+    partyBooted = true;
+    enterParty(address.room, address.mode);
+    return;
+  }
+  // Instant multiplayer: the portal asks for a fresh, joinable party at once.
+  if (call(cgIsInstant)) {
+    startInstantParty();
+    return;
+  }
   // Join the online hub at once, so the room is open when the player picks a match.
   call(connect, { callsign: account?.callsign || callsign, planeId: 'skyhawk' });
 }
@@ -923,4 +1146,4 @@ window.__arenaSetCallsign = (name) => {
   }
   return result;
 };
-window.__arenaUI = { boot, showHome, showResults };
+window.__arenaUI = { boot, showHome, showResults, enterParty, roomFromPortal, roomFromAddress, invitedRoom: () => state.partyRoom, reportRoom };

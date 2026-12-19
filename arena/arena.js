@@ -30,7 +30,7 @@
 //   a-invite {mode, to}                 invite a friend to the queue
 //   a-friend {kind, a, c, code, target} friend request / acceptance
 //   a-chat   {text}                     short lobby chat
-import { net, netConnect, netDisconnect, netRaw } from '../multiplayer.js?v=23';
+import { net, netConnect, netDisconnect, netRaw, sanitizeCode } from '../multiplayer.js?v=23';
 import {
   currentAccount, ensureLocalPilot, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
   receiveFriendRequest, confirmFriend
@@ -38,6 +38,22 @@ import {
 
 export const ROOM_CODE = 'arena-hub';
 export const ROOM_CAPACITY = 10;
+// A party room that friends can join: the host makes the name, and the page
+// link carries it (?room=<name>&mode=<mode>). Any name is accepted, so a room
+// from an invite link always lands in the same place.
+function roomCodeFromName(name) {
+  const clean = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14);
+  return clean ? 'p-' + clean : '';
+}
+export function partyRoomCode(name) { return roomCodeFromName(name); }
+export function newPartyRoom() {
+  const letters = 'abcdefghjkmnpqrstuvwxyz';
+  let out = '';
+  const bytes = new Uint8Array(5);
+  try { crypto.getRandomValues(bytes); } catch { for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256); }
+  for (const byte of bytes) out += letters[byte % letters.length];
+  return out;
+}
 export const MATCH_MS = 240000;       // four minutes
 export const KILL_TARGET = 5;
 const HELLO_MS = 2000;
@@ -90,7 +106,9 @@ export const arena = {
   queueCount: { '1v1': 0, '2v2': 0 },
   match: null,
   feed: [],
-  results: null
+  results: null,
+  roomCode: ROOM_CODE,
+  party: false               // true while the room is a party from a link
 };
 
 // --- internal state ----------------------------------------------------------
@@ -120,6 +138,10 @@ let friendRequestSentTo = '';
 const seenDowns = new Set();
 const seenHits = new Set();
 let finishGuard = false;
+let roomWanted = ROOM_CODE;
+let chatAllowed = true;
+let onPartyJoined = null;   // callback for a join from a CrazyGames invite
+let lastRoomReport = '';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const text = (value, max) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -257,8 +279,9 @@ function noteFriendPresence(now) {
 }
 
 // --- connection --------------------------------------------------------------
-export async function connect({ callsign, planeId } = {}) {
+export async function connect({ callsign, planeId, room } = {}) {
   if (callsign) callsignWanted = text(callsign, 14).toUpperCase();
+  if (room) roomWanted = roomCodeFromName(room) || ROOM_CODE;
   // The plane that will fly the match is the one in the hangar now, so the
   // other pilots see the right aircraft instead of always a trainer.
   const api = bridge();
@@ -268,6 +291,13 @@ export async function connect({ callsign, planeId } = {}) {
   else if (planeId) planeIdWanted = String(planeId).slice(0, 16);
   loadAccount();
   arena.me.callsign = displayCallsign();
+  if (connected && net.code !== roomWanted) {
+    // The pilot moved to another room (a party link, for example).
+    connected = false;
+    try { netDisconnect(); } catch { /* already closed */ }
+    pilots.clear();
+    readyMap.clear();
+  }
   if (connected) {
     // A later call just renames the pilot, as the settings screen does.
     try { net.planeId = planeIdWanted; } catch { /* the next room join uses it */ }
@@ -284,7 +314,7 @@ export async function connect({ callsign, planeId } = {}) {
   try {
     ok = await netConnect({
       kind: 'public',
-      code: ROOM_CODE,
+      code: roomWanted,
       hash: '',
       name: displayCallsign(),
       planeId: planeIdWanted,
@@ -311,6 +341,9 @@ export async function connect({ callsign, planeId } = {}) {
   arena.me.id = ownId();
   arena.status = 'hub';
   arena.error = '';
+  arena.roomCode = roomWanted;
+  arena.party = roomWanted !== ROOM_CODE;
+  lastRoomReport = '';
   installWeaponHook();
   startClock();
   hello(true);
@@ -359,7 +392,49 @@ export function disconnect() {
   arena.roster = [];
   arena.queueCount = { '1v1': 0, '2v2': 0 };
   arena.match = null;
+  arena.roomCode = ROOM_CODE;
+  arena.party = false;
   emit();
+}
+
+// Switch to another room (a party from a CrazyGames invite). The hub is left and
+// the queue, a running match or the room list are dropped with it.
+export async function joinRoom(room, { callsign } = {}) {
+  // room is a plain room name ("123"); the room code is made from it.
+  const code = roomCodeFromName(room);
+  roomWanted = code || ROOM_CODE;
+  stopClock();
+  connected = false;
+  connecting = false;
+  clearTimeout(respawnTimer);
+  respawnTimer = 0;
+  clearTimeout(pendingStart?.timer);
+  pendingStart = null;
+  try { netDisconnect(); } catch { /* already closed */ }
+  pilots.clear();
+  readyMap.clear();
+  seenDowns.clear();
+  seenHits.clear();
+  finishGuard = false;
+  arena.match = null;
+  arena.results = null;
+  arena.me.ready = false;
+  arena.roster = [];
+  arena.queueCount = { '1v1': 0, '2v2': 0 };
+  arena.status = 'connecting';
+  arena.netStatus = 'connecting';
+  arena.roomCode = roomWanted;
+  arena.party = roomWanted !== ROOM_CODE;
+  emit();
+  // roomWanted is already a full room code ("p-123"); pass no room so connect()
+  // does not prefix it a second time.
+  const ok = await connect({ callsign: callsign || arena.me.callsign, planeId: planeIdWanted });
+  if (ok) { try { installWeaponHook(); } catch { /* optional */ } }
+  return ok;
+}
+
+export function currentRoom() {
+  return { code: arena.roomCode || ROOM_CODE, party: arena.party === true };
 }
 
 function onNetStatus() {
@@ -416,7 +491,7 @@ export function queue(mode) {
   const clean = mode === '2v2' ? '2v2' : '1v1';
   // A free flight in between moves the shared connection to its own room. The
   // queue must live in the arena room to be heard, so rejoin it first.
-  if (connected && net.code !== ROOM_CODE) {
+  if (connected && net.code !== roomWanted) {
     connected = false;
     try { netDisconnect(); } catch { /* already closed */ }
   }
@@ -1131,11 +1206,22 @@ export function leaveMatch() {
 export function sendChat(value) {
   const body = text(value, 90);
   if (!body) return;
+  if (!chatAllowed) { feed('CHAT IS OFF IN THIS ROOM'); return; }
   send({ t: 'a-chat', text: body });
   feed(displayCallsign() + ': ' + body);
 }
 
+// CrazyGames can switch chat off for a player (the disableChat setting).
+export function setChatAllowed(allowed) {
+  chatAllowed = allowed !== false;
+}
+
+export function chatIsAllowed() {
+  return chatAllowed;
+}
+
 function onChatMessage(from, data) {
+  if (!chatAllowed) return;
   const body = text(data.text, 90);
   if (!body) return;
   feed(callsignOf(from) + ': ' + body);
@@ -1259,6 +1345,33 @@ export function tick(now = performance.now()) {
   if (emitPending) emit();
 }
 
+// --- party rooms from CrazyGames links ----------------------------------------
+// The link opened for a friend carries the room name. The arena joins that room
+// at once, in the queue, so the host's party list shows the new pilot.
+let partyIntent = null;     // { room, mode } waiting for the connection
+let partyJoinHandler = null;
+
+export function setPartyJoinHandler(fn) {
+  partyJoinHandler = typeof fn === 'function' ? fn : null;
+}
+
+export function partyIntentPending() {
+  return partyIntent;
+}
+
+// Join a party room from an invite link or a CrazyGames join request.
+export async function joinParty(room, { mode, callsign } = {}) {
+  const code = roomCodeFromName(room);
+  if (!code) return false;
+  const cleanMode = mode === '2v2' ? '2v2' : '1v1';
+  partyIntent = { room: code, mode: cleanMode };
+  const ok = await joinRoom(room, { callsign });
+  if (!ok) { partyIntent = null; return false; }
+  partyIntent = null;
+  queue(cleanMode);
+  return true;
+}
+
 // A tiny readable dump for tests and the console.
 export function debugState() {
   return {
@@ -1267,6 +1380,8 @@ export function debugState() {
     mode: arena.mode,
     id: ownId(),
     netStatus: net.status,
+    room: arena.roomCode,
+    party: arena.party,
     peers: net.peers.size,
     ready: [...readyMap.entries()].map(([id, entry]) => ({ id, mode: entry.mode, callsign: entry.callsign })),
     match: arena.match ? {

@@ -1,6 +1,7 @@
 // --- CrazyGames SDK integration ---------------------------------------------
 // Hooks for the CrazyGames HTML5 SDK v3: loading and gameplay events, the
-// portal's mute setting, and one optional rewarded-ad offer in the hangar.
+// portal's mute setting, one optional rewarded-ad offer in the hangar, and the
+// portal's multiplayer room data (instant multiplayer, invites, join requests).
 //
 // Outside CrazyGames (and outside localhost) the SDK reports the environment
 // "disabled". Every call here then does nothing, the rewarded-ad panel stays
@@ -25,6 +26,11 @@ let rewardUntil = 0;
 let transientNote = '';
 let transientTone = '';
 let ticker = 0;
+let disabledChat = false;
+let currentRoom = null;      // { roomId, isJoinable, inviteParams }
+let joinHandler = null;      // fn({ room, mode }) when a player joins from the portal
+let roomStateHandler = null; // fn(room) when the URL names a room at start
+let roomListeners = new Set();
 const audioListeners = new Set();
 const panel = { root: null, button: null, note: null };
 
@@ -53,9 +59,16 @@ function notifyAudio() {
 function applySettings(settings) {
   if (!settings) return;
   const next = settings.muteAudio === true;
-  if (next === platformMuted) return;
-  platformMuted = next;
-  notifyAudio();
+  if (next !== platformMuted) {
+    platformMuted = next;
+    notifyAudio();
+  }
+  disabledChat = settings.disableChat === true;
+  for (const fn of [...roomListeners]) { try { fn({ disableChat: disabledChat }); } catch { /* optional */ } }
+}
+
+export function cgChatDisabled() {
+  return disabledChat;
 }
 
 function setAdPlaying(value) {
@@ -243,6 +256,102 @@ function requestReward() {
   }
 }
 
+
+// --- multiplayer rooms -------------------------------------------------------
+// The portal knows which player sits in which room, so friends can join from the
+// CrazyGames UI. A room id is the room code used in the page link (see below),
+// optionally followed by the pre-game part, so every listed room is unique.
+export function cgIsInstant() {
+  const api = usableSdk();
+  try { return !!(api && api.game && (api.game.isInstantMultiplayer === true || api.game.isInstantJoin === true)); }
+  catch { return false; }
+}
+
+// Parameters of the invite link that opened the game, or null.
+export function cgInviteParams() {
+  const api = usableSdk();
+  if (!api) return null;
+  try {
+    const raw = api.game && api.game.inviteParams;
+    if (!raw || typeof raw !== 'object') return null;
+    const out = {};
+    for (const key of Object.keys(raw)) {
+      const value = raw[key];
+      if (value === null || value === undefined) continue;
+      out[String(key).slice(0, 40)] = String(value).slice(0, 120);
+    }
+    return Object.keys(out).length ? out : null;
+  } catch { return null; }
+}
+
+function notifyRoom() {
+  for (const fn of [...roomListeners]) { try { fn({ room: currentRoom, disableChat: disabledChat }); } catch { /* optional */ } }
+}
+
+// Tell the portal which room this player is in. isJoinable is true while other
+// players can still join. Only the fields that changed are sent.
+export function cgSetRoom(next) {
+  const api = usableSdk();
+  if (!api) return false;
+  const prev = currentRoom || {};
+  const update = {};
+  if (Object.prototype.hasOwnProperty.call(next, 'roomId') && next.roomId !== prev.roomId) update.roomId = String(next.roomId || '').slice(0, 64) || 'lobby';
+  if (Object.prototype.hasOwnProperty.call(next, 'isJoinable') && next.isJoinable !== prev.isJoinable) update.isJoinable = next.isJoinable === true;
+  if (Object.prototype.hasOwnProperty.call(next, 'inviteParams') && JSON.stringify(next.inviteParams || null) !== JSON.stringify(prev.inviteParams || null)) {
+    update.inviteParams = next.inviteParams || {};
+  }
+  currentRoom = { roomId: next.roomId ?? prev.roomId ?? 'lobby', isJoinable: next.isJoinable ?? prev.isJoinable ?? false, inviteParams: next.inviteParams ?? prev.inviteParams ?? {} };
+  if (Object.keys(update).length) {
+    try {
+      const result = api.game.updateRoom(update);
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch { /* the portal room data is optional */ }
+  }
+  notifyRoom();
+  return true;
+}
+
+export function cgLeftRoom() {
+  const api = usableSdk();
+  const had = currentRoom !== null;
+  currentRoom = null;
+  if (api && had) { try { api.game.leftRoom(); } catch { /* optional */ } }
+  notifyRoom();
+}
+
+export function cgRoom() {
+  return currentRoom ? { ...currentRoom, inviteParams: { ...(currentRoom.inviteParams || {}) } } : null;
+}
+
+export function cgOnRoomChange(fn) {
+  if (typeof fn !== 'function') return () => {};
+  roomListeners.add(fn);
+  return () => roomListeners.delete(fn);
+}
+
+// Called by the arena when the browser address names a room (a link opened from
+// an invite, or the address bar) and when the portal sends a join request.
+export function cgOnJoinRoom(fn) {
+  joinHandler = typeof fn === 'function' ? fn : null;
+}
+
+export function cgOnRoomState(fn) {
+  roomStateHandler = typeof fn === 'function' ? fn : null;
+}
+
+function listenJoinRequests() {
+  const api = usableSdk();
+  if (!api || typeof api.game.addJoinRoomListener !== 'function') return;
+  try {
+    api.game.addJoinRoomListener((params) => {
+      const p = params && typeof params === 'object' ? params : {};
+      const room = String(p.roomName || p.room || p.roomCode || p.roomId || '').slice(0, 40).toLowerCase();
+      const mode = p.mode === '2v2' ? '2v2' : '1v1';
+      if (joinHandler) { try { joinHandler({ room, mode }); } catch { /* optional */ } }
+    });
+  } catch { /* optional */ }
+}
+
 // --- start -------------------------------------------------------------------
 async function boot() {
   const api = window.CrazyGames && window.CrazyGames.SDK;
@@ -263,6 +372,8 @@ async function boot() {
   if (gameplayOn) { try { sdk.game.gameplayStart(); } catch { /* optional */ } }
   readCooldown();
   applySettings(sdk.game && sdk.game.settings);
+  // Accept a join request that arrives while the game is already open.
+  listenJoinRequests();
   try { if (sdk.game.addSettingsChangeListener) sdk.game.addSettingsChangeListener(applySettings); } catch { /* optional */ }
 
   // Ad blockers still play normally; only the reward offer is disabled.
