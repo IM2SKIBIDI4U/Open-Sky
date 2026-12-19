@@ -108,8 +108,118 @@ export const arena = {
   feed: [],
   results: null,
   roomCode: ROOM_CODE,
-  party: false               // true while the room is a party from a link
+  party: false,              // true while the room is a party from a link
+  inviteRoom: ''             // room name a hub pilot shared (COPY INVITE LINK)
 };
+
+// --- SDK room data -----------------------------------------------------------
+// The CrazyGames SDK module is optional. The arena reads the SDK itself, so the
+// portal's room data stays in step on every status change: roomId and
+// inviteParams go with isJoinable, never in pieces.
+function roomSdk() {
+  try { return typeof window !== 'undefined' ? (window.CrazyGames && window.CrazyGames.SDK) || null : null; } catch { return null; }
+}
+let lastRoomUpdate = '';
+let lastInviteRoom = '';
+function partyRoomName(code) {
+  const raw = String(code || '');
+  return raw.startsWith('p-') ? raw.slice(2) : raw;
+}
+export function syncRoomData() {
+  const api = roomSdk();
+  const game = api && api.game;
+  if (!game || typeof game.updateRoom !== 'function') return false;
+  const status = arena.status;
+  const party = arena.party === true;
+  const name = partyRoomName(arena.roomCode || ROOM_CODE);
+  const shared = arena.inviteRoom || '';
+  let roomId = 'arena-hub';
+  let invite = {};
+  let joinable = false;
+  if (party) {
+    // The room id is the plain room name used in links and invite params, so
+    // the portal and the game always agree on which room this is.
+    roomId = name || 'party';
+    invite = { roomName: name };
+    // A party room is open on the home screen, in the queue and on the results
+    // screen (the lobby for the next round). It is closed during a match.
+    joinable = status === 'hub' || status === 'queued' || status === 'results';
+  } else if (shared) {
+    // The public hub with a shared link: the room id is the shared name, so
+    // the portal, the invite link and the friend who opens that link all name
+    // the same room. The friend queues in the public hub, like this pilot.
+    roomId = shared;
+    invite = { roomName: shared, mode: 'hub' };
+    // A friend who joins from the portal lands in the hub. The pilot is
+    // joinable while the queue is open; in a match it is closed.
+    joinable = status === 'queued';
+  } else {
+    // The public hub without a shared link.
+    roomId = 'arena-hub';
+    joinable = status === 'queued';
+  }
+  const key = JSON.stringify([roomId, joinable, invite]);
+  if (key === lastRoomUpdate) return true;
+  lastRoomUpdate = key;
+  const update = { roomId, isJoinable: joinable };
+  // inviteParams always go with the room id they belong to: the portal passes
+  // them to the friend who joins, and an empty object clears old parameters.
+  if (joinable || invite.roomName) update.inviteParams = invite;
+  lastInviteRoom = roomId;
+  try {
+    sendRoomUpdate(game, update);
+  } catch { /* the portal room data is optional */ return false; }
+  return true;
+}
+
+// updateRoom on its own is plain SDK use. This thin wrapper does two things:
+// it never throws, and when the lobby opens (isJoinable true) it also asks the
+// SDK for the invite link of this room. The link is the portal's game link
+// with the room parameters in it; COPY INVITE LINK copies the link the SDK
+// gives back, so the friend who opens it joins through the portal.
+function sendRoomUpdate(game, update) {
+  let result = null;
+  try { result = game.updateRoom(update); } catch { return; }
+  if (result && typeof result.catch === 'function') result.catch(() => {});
+  if (update.isJoinable === true && typeof game.inviteLink === 'function') {
+    const name = (update.inviteParams && update.inviteParams.roomName) || (!arena.party && arena.inviteRoom) || 'arena-hub';
+    // The link carries the same parameters as the room data: the friend who
+    // opens it reaches the same room (the hub or the party room).
+    const params = { roomName: name };
+    if (update.inviteParams && update.inviteParams.mode) params.mode = update.inviteParams.mode;
+    else if (!arena.party) params.mode = 'hub';
+    try {
+      const link = game.inviteLink(params);
+      if (link && typeof link.then === 'function') link.then((value) => { sdkInviteLink = String(value || ''); }, () => {});
+      else if (typeof link === 'string') sdkInviteLink = link;
+    } catch { /* the SDK link is optional */ }
+  }
+}
+let sdkInviteLink = '';
+export function portalInviteLink() { return sdkInviteLink; }
+
+// First state for a freshly opened room: the room id is sent at once, so the
+// portal knows the room while the pilot is still on the home screen.
+function announceRoom(roomId) {
+  const api = roomSdk();
+  const game = api && api.game;
+  if (!game || typeof game.updateRoom !== 'function') return;
+  lastRoomUpdate = '';
+  try {
+    const result = game.updateRoom({ roomId: String(roomId || 'arena-hub').slice(0, 64) });
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch { /* optional */ }
+}
+
+// Leave the portal room for good (the player went back to the public hub).
+export function leaveRoomData() {
+  const api = roomSdk();
+  lastRoomUpdate = '';
+  lastInviteRoom = '';
+  if (api && api.game && typeof api.game.leftRoom === 'function') {
+    try { api.game.leftRoom(); } catch { /* optional */ }
+  }
+}
 
 // --- internal state ----------------------------------------------------------
 const listeners = new Set();
@@ -212,6 +322,7 @@ function emit() {
       try { fn(arena); } catch { /* a broken listener must not stop the match */ }
     }
   }, EMIT_MS);
+  try { syncRoomData(); } catch { /* optional */ }
 }
 
 function flushEmit() {
@@ -344,6 +455,8 @@ export async function connect({ callsign, planeId, room } = {}) {
   arena.roomCode = roomWanted;
   arena.party = roomWanted !== ROOM_CODE;
   lastRoomReport = '';
+  if (arena.party) announceRoom(partyRoomName(roomWanted));
+  else if (net.code !== ROOM_CODE) announceRoom(ROOM_CODE);
   installWeaponHook();
   startClock();
   hello(true);
@@ -403,6 +516,7 @@ export async function joinRoom(room, { callsign } = {}) {
   // room is a plain room name ("123"); the room code is made from it.
   const code = roomCodeFromName(room);
   roomWanted = code || ROOM_CODE;
+  if (!code) { arena.inviteRoom = ''; lastRoomUpdate = ''; lastInviteRoom = ''; }
   stopClock();
   connected = false;
   connecting = false;
@@ -425,16 +539,58 @@ export async function joinRoom(room, { callsign } = {}) {
   arena.netStatus = 'connecting';
   arena.roomCode = roomWanted;
   arena.party = roomWanted !== ROOM_CODE;
+  announceRoom(arena.party ? partyRoomName(roomWanted) : ROOM_CODE);
   emit();
   // roomWanted is already a full room code ("p-123"); pass no room so connect()
   // does not prefix it a second time.
   const ok = await connect({ callsign: callsign || arena.me.callsign, planeId: planeIdWanted });
   if (ok) { try { installWeaponHook(); } catch { /* optional */ } }
+  syncRoomData();
   return ok;
 }
 
 export function currentRoom() {
   return { code: arena.roomCode || ROOM_CODE, party: arena.party === true };
+}
+
+// Back to the public hub after a party room: the pilot leaves the party and
+// the hub opens again. The pilot is not in a hub queue, only in the hub.
+export async function leaveParty({ callsign } = {}) {
+  // leftRoom tells the portal the pilot left the party room. The arena keeps
+  // the same room object; the next updateRoom goes to the public hub.
+  const api = roomSdk();
+  if (api && api.game && typeof api.game.leftRoom === 'function') {
+    try { api.game.leftRoom(); } catch { /* optional */ }
+  }
+  // The hub is a different room: forget the party cache so the hub state is sent.
+  lastRoomUpdate = '';
+  lastInviteRoom = '';
+  const ok = await joinRoom('', { callsign });   // an empty name means the hub room
+  // Tell the portal about the hub room right away; the party room is gone.
+  syncRoomData();
+  return ok;
+}
+
+// A hub pilot shared a link; the portal gets this room id while queueing, so a
+// friend who joins from the portal lands in the same public room.
+export function setInviteRoom(name) {
+  const clean = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18);
+  arena.inviteRoom = clean;
+  if (!arena.party && clean) announceRoom(clean);
+  syncRoomData();
+}
+
+// The pilots still in this room (the whole party in a party room), so the
+// results screen can say who stays for the next round.
+export function partyMembers() {
+  const now = performance.now();
+  const rows = [];
+  for (const [id, pilot] of pilots) {
+    if (now - pilot.seenAt >= READY_TIMEOUT_MS) continue;
+    if (id === ownId()) continue;
+    rows.push({ id, callsign: pilot.callsign || callsignOf(id) });
+  }
+  return rows;
 }
 
 function onNetStatus() {
@@ -1176,12 +1332,14 @@ function finishMatch({ winner = null, reason = 'time' } = {}) {
   feed(win ? 'VICTORY · ' + a + ' — ' + b : (resolved == null ? 'DRAW · ' + a + ' — ' + b : 'DEFEAT · ' + a + ' — ' + b));
   arena.match = null;
   // The cockpit HUD covers the results card; step out of the aircraft first.
+  // The results screen is a lobby again: in a party the room opens for new
+  // players, so friends can join for the next round.
   setTimeout(() => {
     const api = bridge();
     if (api && typeof api.arenaEnd === 'function') {
       try { api.arenaEnd(); } catch { /* the UI still shows the result */ }
     }
-    flushEmit();
+    if (arena.party) emit();
   }, 1200);
   flushEmit();
 }
@@ -1366,8 +1524,15 @@ export async function joinParty(room, { mode, callsign } = {}) {
   const cleanMode = mode === '2v2' ? '2v2' : '1v1';
   partyIntent = { room: code, mode: cleanMode };
   const ok = await joinRoom(room, { callsign });
-  if (!ok) { partyIntent = null; return false; }
   partyIntent = null;
+  if (!ok) {
+    // A link opened while the network is down: nothing else to try.
+    if (arena.status === 'offline' || arena.netStatus === 'error') return false;
+    // The room is still opening. When the broker answers, the queue starts on
+    // its own, so hosts and guests who opened the same room come together.
+    const started = queue(cleanMode);
+    return started !== false;
+  }
   queue(cleanMode);
   return true;
 }
@@ -1382,6 +1547,7 @@ export function debugState() {
     netStatus: net.status,
     room: arena.roomCode,
     party: arena.party,
+    inviteRoom: arena.inviteRoom,
     peers: net.peers.size,
     ready: [...readyMap.entries()].map(([id, entry]) => ({ id, mode: entry.mode, callsign: entry.callsign })),
     match: arena.match ? {

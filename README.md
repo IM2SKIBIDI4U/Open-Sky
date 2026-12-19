@@ -49,7 +49,8 @@ The game loads the CrazyGames HTML5 SDK v3 (`https://sdk.crazygames.com/crazygam
 - Multiplayer rooms for the portal:
   - **Instant Multiplayer.** When the portal opens the game with `isInstantMultiplayer`, the game skips the menu and goes straight into the 1V1 queue of a new party room. The room is joinable at once.
   - **Invite links.** The room name is in the link: `?room=<name>&mode=<1v1|2v2>` in the page address, and `inviteParams: { roomName }` on the portal. Opening such a link joins that party room and its queue. The arena screen has a COPY INVITE LINK button, which asks `inviteLink` from the SDK and copies the link.
-  - **Room data.** In a room the game calls `updateRoom` with the room id (the room name used in the link), `isJoinable` (true while the queue is open, false in the hub and during a match) and `inviteParams: { roomName }`. The room is kept across matches, and `leftRoom` is called when the player leaves it.
+  - **Room data.** In a room the game calls `updateRoom` with the room id (the room name used in the link), `isJoinable` (true while the lobby is open, false during a match) and `inviteParams: { roomName }` (plus `mode: "hub"` for the public arena). A party room is open on the home screen, in the queue and on the results screen. The room is kept across matches: PLAY AGAIN starts the next round in the same room with the same pilots. BACK or HOME leaves the party and calls `leftRoom`.
+  - **Invite link.** When the lobby opens, the game calls `inviteLink` with the room parameters and keeps the returned link. COPY INVITE LINK on the queue screen copies that link. A pilot in the public hub gets a room name for the link, so a friend who opens it joins the same public queue.
   - **Join requests.** `addJoinRoomListener` handles a join from the portal while the game is open; the game switches to that party room.
   - The portal `disableChat` setting turns the arena chat off for that player.
 

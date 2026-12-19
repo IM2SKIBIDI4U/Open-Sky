@@ -278,7 +278,12 @@ export function cgInviteParams() {
     for (const key of Object.keys(raw)) {
       const value = raw[key];
       if (value === null || value === undefined) continue;
-      out[String(key).slice(0, 40)] = String(value).slice(0, 120);
+      const k = String(key).slice(0, 40);
+      out[k] = String(value).slice(0, 120);
+      // Parameters can arrive in any letter case; keep the known ones
+      // readable as lower-case keys too.
+      const lower = k.toLowerCase();
+      if ((lower === 'roomname' || lower === 'room' || lower === 'roomcode' || lower === 'arena' || lower === 'mode') && out[lower] === undefined) out[lower] = out[k];
     }
     return Object.keys(out).length ? out : null;
   } catch { return null; }
@@ -346,8 +351,10 @@ function listenJoinRequests() {
     api.game.addJoinRoomListener((params) => {
       const p = params && typeof params === 'object' ? params : {};
       const room = String(p.roomName || p.room || p.roomCode || p.roomId || '').slice(0, 40).toLowerCase();
-      const mode = p.mode === '2v2' ? '2v2' : '1v1';
-      if (joinHandler) { try { joinHandler({ room, mode }); } catch { /* optional */ } }
+      const rawMode = String(p.mode || p.Mode || '').toLowerCase();
+      const mode = rawMode === '2v2' ? '2v2' : '1v1';
+      const hub = rawMode === 'hub';
+      if (joinHandler) { try { joinHandler({ room, mode, hub }); } catch { /* optional */ } }
     });
   } catch { /* optional */ }
 }
