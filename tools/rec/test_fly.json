@@ -1,0 +1,12 @@
+{
+  "frames": 40,
+  "timeout": 120,
+  "query": "",
+  "entry": "freeflight",
+  "maxw": 1500,
+  "maxh": 844,
+  "actions": [
+    [1, "press", "8"],
+    [3, "down", "w"]
+  ]
+}

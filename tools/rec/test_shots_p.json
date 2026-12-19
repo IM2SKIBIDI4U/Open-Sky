@@ -1,0 +1,9 @@
+{
+  "frames": 12,
+  "timeout": 120,
+  "query": "",
+  "entry": "arena",
+  "ready_timeout": 180,
+  "capture": "shots",
+  "actions": []
+}

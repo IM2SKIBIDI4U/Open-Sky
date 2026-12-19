@@ -1,0 +1,13 @@
+{
+  "frames": 40,
+  "timeout": 120,
+  "query": "",
+  "entry": "arena",
+  "ready_timeout": 180,
+  "maxw": 1080,
+  "maxh": 1620,
+  "actions": [
+    [1, "press", "8"],
+    [2, "eval", "(()=>{const c=document.getElementById('game-canvas');const r=c.getBoundingClientRect();return [r.width,r.height,c.width,c.height,document.body.className]})()"]
+  ]
+}

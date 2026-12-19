@@ -1,0 +1,1 @@
+{"query": "room=bravo7&mode=1v1&initDelay=1200", "cb": "a", "steps": [["until", "document.body.dataset.cgScreen === 'queue'", 45], ["wait", 4000], ["eval", "document.body.dataset.cgScreen"], ["eval", "JSON.stringify(window.__cgLogs.map(l => l.type + ':' + JSON.stringify(l.data)))"], ["shot", "probe"]]}
