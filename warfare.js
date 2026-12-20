@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -208,6 +209,11 @@ export function createWarfare(options) {
     fighter: './assets/models/fighter-jet.glb'
   };
   const modelLoader = new GLTFLoader();
+  // The warship and fighter files use Draco mesh compression. The decoder ships
+  // in vendor/draco/, so the models load even when a proxy blocks other hosts.
+  const dracoLoader = new DRACOLoader();
+  dracoLoader.setDecoderPath('./vendor/draco/');
+  modelLoader.setDRACOLoader(dracoLoader);
   const modelCache = new Map();
   function loadModel(key) {
     if (!modelCache.has(key)) {
