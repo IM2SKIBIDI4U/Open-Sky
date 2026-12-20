@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { cgStore } from './crazygames.js?v=8';
 
 // Local +Z is forward in city mode; highway mode uses local -Z.
 const modes = [
@@ -25,7 +26,7 @@ let selected = 0;
 const vehicleScale = new THREE.Vector3();
 const CAMERA_REFERENCE_VEHICLE_SCALE = 0.448;
 try {
-  const saved = localStorage.getItem('tr-camera-mode');
+  const saved = cgStore.getItem('tr-camera-mode');
   const index = modes.findIndex((mode) => mode.id === saved);
   if (index >= 0) selected = index;
 } catch { /* Storage is optional. */ }
@@ -46,7 +47,7 @@ export function cycleCameraMode() {
 }
 
 function persist() {
-  try { localStorage.setItem('tr-camera-mode', modes[selected].id); } catch { /* Storage is optional. */ }
+  cgStore.setItem('tr-camera-mode', modes[selected].id);
   updateButton();
 }
 

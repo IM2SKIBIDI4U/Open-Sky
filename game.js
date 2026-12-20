@@ -3,10 +3,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
-import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
-import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=25';
+import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
+import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=26';
 import { createWarfare } from './warfare.js?v=13';
-import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop } from './crazygames.js?v=7';
+import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=5';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
@@ -124,14 +124,14 @@ function qualityForDevice(value) {
 }
 let graphicsQuality = qualityForDevice('medium');
 try {
-  const savedGraphicsQuality = localStorage.getItem('tr-graphics-quality');
+  const savedGraphicsQuality = cgStore.getItem('tr-graphics-quality');
   if (savedGraphicsQuality) graphicsQuality = qualityForDevice(savedGraphicsQuality);
 } catch { /* Graphics preferences are optional. */ }
 // Adaptive resolution: lower the render scale when the frame rate drops and
 // raise it again when there is headroom. The player can turn it off.
 let adaptiveResolution = true;
 try {
-  adaptiveResolution = localStorage.getItem('tr-adaptive-resolution') !== '0';
+  adaptiveResolution = cgStore.getItem('tr-adaptive-resolution') !== '0';
 } catch { /* On by default. */ }
 const canvas = $('game-canvas');
 const scene = new THREE.Scene();
@@ -382,20 +382,20 @@ function saveSignature(key, value) {
   return a.toString(36) + '-' + b.toString(36);
 }
 function rejectSave(key) {
-  try { localStorage.removeItem(key); localStorage.removeItem(key + '#sig'); } catch { /* ignore */ }
+  try { cgStore.removeItem(key); cgStore.removeItem(key + '#sig'); } catch { /* ignore */ }
   if (!saveTamperedKeys.includes(key)) saveTamperedKeys.push(key);
 }
 function load(key, fallback) {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = cgStore.getItem(key);
     if (raw === null) return fallback;
-    const signature = localStorage.getItem(key + '#sig');
+    const signature = cgStore.getItem(key + '#sig');
     if (signature !== null) {
       if (signature !== saveSignature(key, raw)) { rejectSave(key); return fallback; }
       return raw;
     }
     // The guard is on but this value was written around the game's save path.
-    if (key !== 'tr-save-guard' && localStorage.getItem('tr-save-guard') === SAVE_GUARD_VERSION) {
+    if (key !== 'tr-save-guard' && cgStore.getItem('tr-save-guard') === SAVE_GUARD_VERSION) {
       rejectSave(key);
       return fallback;
     }
@@ -405,23 +405,23 @@ function load(key, fallback) {
 function save(key, value) {
   try {
     const text = String(value);
-    localStorage.setItem(key, text);
-    localStorage.setItem(key + '#sig', saveSignature(key, text));
-    if (key !== 'tr-save-guard') localStorage.setItem('tr-save-guard', SAVE_GUARD_VERSION);
+    cgStore.setItem(key, text);
+    cgStore.setItem(key + '#sig', saveSignature(key, text));
+    if (key !== 'tr-save-guard') cgStore.setItem('tr-save-guard', SAVE_GUARD_VERSION);
   } catch { /* Storage may be disabled. */ }
 }
 // Older builds saved without a signature. Sign each existing value once, so any
 // later hand edit is the only thing that can fail the check.
 (function signExistingSaves() {
   try {
-    if (localStorage.getItem('tr-save-guard') === SAVE_GUARD_VERSION) return;
-    for (const key of Object.keys(localStorage)) {
+    if (cgStore.getItem('tr-save-guard') === SAVE_GUARD_VERSION) return;
+    for (const key of cgStore.keys()) {
       if (!key.startsWith('tr-') || key.endsWith('#sig')) continue;
-      const raw = localStorage.getItem(key);
+      const raw = cgStore.getItem(key);
       if (raw === null) continue;
-      localStorage.setItem(key + '#sig', saveSignature(key, raw));
+      cgStore.setItem(key + '#sig', saveSignature(key, raw));
     }
-    localStorage.setItem('tr-save-guard', SAVE_GUARD_VERSION);
+    cgStore.setItem('tr-save-guard', SAVE_GUARD_VERSION);
   } catch { /* Storage may be disabled. */ }
 })()
 function showSaveGuardNotice() {
@@ -3692,6 +3692,12 @@ function finishGame() {
     console.error('Error updating end screen stats:', e);
   }
 
+  if (/COMPLETE/i.test(String(resultTitle && resultTitle.textContent || ''))) {
+    try { cgHappytime(); } catch { /* optional */ }
+  }
+  // A midgame ad at the natural break after a sortie. The sortie is already
+  // saved and the game is stopped, so the ad cannot interrupt gameplay.
+  try { cgMidgameAd(); } catch { /* optional */ }
   // Use the same overlay visibility rules as every other screen. Avoid
   // inline display styles, which can override .overlay.hidden on Main Menu.
   showPage('game-over');
@@ -11929,7 +11935,7 @@ function showTraining() {
   const status = $('training-status');
   if (status) {
     let done = false;
-    try { done = localStorage.getItem('tr-tutorial-done') === '1'; } catch (e) { done = false; }
+    try { done = cgStore.getItem('tr-tutorial-done') === '1'; } catch (e) { done = false; }
     status.textContent = done
       ? 'Training complete. Fly it again any time.'
       : 'Not started. Step one starts on the runway.';
@@ -12283,7 +12289,7 @@ const multiplayerRigs = new Map();
 let multiplayerHud = null;
 let multiplayerHudTimer = 0;
 let multiplayerName = '';
-try { multiplayerName = String(load('tr-multiplayer-name', '') || '').toUpperCase().slice(0, 14); } catch { /* optional */ }
+try { multiplayerName = String(load('tr-multiplayer-name', '') || '').toUpperCase().slice(0, 20); } catch { /* optional */ }
 if (!multiplayerName) multiplayerName = 'PILOT-' + Math.random().toString(36).slice(2, 6).toUpperCase();
 let multiplayerRoom = { kind: 'public', code: 'alpha', hash: '' };
 try {
@@ -12488,6 +12494,20 @@ function updateMultiplayerHud() {
   hud.replaceChildren(title, detail);
 }
 
+// Keep the cockpit name and the saved callsign in step with a CrazyGames login.
+function applyPortalName(user) {
+  const value = String(user && user.username || '').toUpperCase().replace(/[^A-Z0-9 _.-]/g, '').slice(0, 20);
+  if (!value) return;
+  multiplayerName = value;
+  save('tr-multiplayer-name', multiplayerName);
+  const field = $('multiplayer-name');
+  if (field) { field.value = multiplayerName; field.disabled = true; }
+  try { window.__arenaSetCallsign?.(multiplayerName); } catch { /* the room still opens */ }
+  syncMultiplayerSettings();
+}
+cgOnUserChange((user) => { if (user) applyPortalName(user); });
+if (cgUser()) setTimeout(() => applyPortalName(cgUser()), 0);
+
 function syncMultiplayerSettings() {
   const note = $('multiplayer-note');
   if (note) {
@@ -12497,7 +12517,19 @@ function syncMultiplayerSettings() {
       : 'Not connected · ' + (net.error || 'START A ROOM') + '.';
   }
   const nameInput = $('multiplayer-name');
-  if (nameInput && document.activeElement !== nameInput) nameInput.value = multiplayerName;
+  const portal = cgUser();
+  if (nameInput) {
+    if (portal && portal.username) {
+      // A logged in CrazyGames player keeps their CrazyGames name.
+      nameInput.value = String(portal.username).toUpperCase();
+      nameInput.disabled = true;
+      nameInput.title = 'Your CrazyGames username is used while you are signed in.';
+    } else {
+      nameInput.disabled = false;
+      nameInput.removeAttribute('title');
+      if (document.activeElement !== nameInput) nameInput.value = multiplayerName;
+    }
+  }
   const roomNote = $('multiplayer-room-note');
   if (roomNote) roomNote.textContent = 'Room ' + multiplayerRoomLabel() + ' · ' + net.status.toUpperCase();
   updateServersStatus();
@@ -13245,7 +13277,7 @@ window.__openSky = {
   },
   // The arena account callsign becomes the name on the aircraft and in the room.
   setPilotName(name) {
-    const value = String(name || '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').slice(0, 14);
+    const value = String(name || '').toUpperCase().replace(/[^A-Z0-9 _.-]/g, '').slice(0, 20);
     if (!value) return '';
     multiplayerName = value;
     save('tr-multiplayer-name', multiplayerName);
@@ -14669,7 +14701,8 @@ if (flightModeActive) {
 }
 });
 $('multiplayer-name')?.addEventListener('change', (event) => {
-  const value = String(event.target.value || '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').slice(0, 14);
+  if (cgUser()) { syncMultiplayerSettings(); return; }
+  const value = String(event.target.value || '').toUpperCase().replace(/[^A-Z0-9 _.-]/g, '').slice(0, 20);
   if (value) multiplayerName = value;
   save('tr-multiplayer-name', multiplayerName);
   event.target.value = multiplayerName;
@@ -14713,11 +14746,13 @@ function armResetButton(button) {
     return;
   }
   try {
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('tr-') || key.startsWith('opensky.')) localStorage.removeItem(key);
+    for (const key of cgStore.keys()) {
+      if (key.startsWith('tr-') || key.startsWith('opensky.')) cgStore.removeItem(key);
     }
   } catch { /* Storage may be disabled. */ }
-  location.reload();
+  button.textContent = 'RESETTING\u2026';
+  // The Data module saves in the background; give it a moment before reload.
+  window.setTimeout(() => location.reload(), 1300);
 }
 $('reset-progress')?.addEventListener('click', () => armResetButton($('reset-progress')));
 $('road-mode-toggle').disabled = true;

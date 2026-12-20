@@ -386,7 +386,7 @@ function handleMessage(client, topic, payload) {
   const isNew = !net.peers.has(id);
   if (isNew && net.peers.size + 1 >= net.capacity) return;
   const peer = net.peers.get(id) || { id };
-  peer.name = String(data.n || 'PILOT').toUpperCase().slice(0, 14);
+  peer.name = String(data.n || 'PILOT').toUpperCase().slice(0, 20);
   peer.planeId = String(data.p || 'skyhawk').slice(0, 16);
   // Everything that ends up as a transform is clamped: a remote client can
   // send any number, and an infinite or absurd value must not move the world.
@@ -425,7 +425,7 @@ function handleTikronPilots(pilots, now) {
     const isNew = !net.peers.has(id);
     if (isNew && net.peers.size + 1 >= net.capacity) continue;
     const peer = net.peers.get(id) || { id };
-    peer.name = String(pilot.n || 'PILOT').toUpperCase().slice(0, 14);
+    peer.name = String(pilot.n || 'PILOT').toUpperCase().slice(0, 20);
     peer.planeId = String(pilot.p || 'skyhawk').slice(0, 16);
     peer.x = Number.isFinite(pilot.x) ? pilot.x : 0;
     peer.y = Number.isFinite(pilot.y) ? pilot.y : 0;
@@ -623,7 +623,7 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
   net.hash = net.kind === 'private' ? String(hash || '').slice(0, 16) : '';
   net.topic = roomTopic(net.kind, net.code, net.hash);
   net.capacity = Math.max(2, Math.min(ROOM_CAPACITY, capacity));
-  net.name = String(name || 'PILOT').toUpperCase().slice(0, 14);
+  net.name = String(name || 'PILOT').toUpperCase().slice(0, 20);
   net.planeId = planeId || 'skyhawk';
   net.id = randomId();
   net.handlers = {

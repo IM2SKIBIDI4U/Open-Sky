@@ -38,13 +38,17 @@ Every pilot joins the room `arena-hub`; one deterministic host forms each match,
 
 ### CrazyGames
 
-The game loads the CrazyGames HTML5 SDK v3 (`https://sdk.crazygames.com/crazygames-sdk-v3.js` in `index.html`). On CrazyGames and on localhost the SDK reports a live environment, and `crazygames.js` then does these things:
+The game loads the CrazyGames HTML5 SDK v3 (`https://sdk.crazygames.com/crazygames-sdk-v3.js` in `index.html`). On CrazyGames and on localhost the SDK reports a live environment. `cg-start.js` waits for the SDK init (4 second cap) before loading the game modules, so the Data module already holds the player's cloud save when progress is read. `crazygames.js` then does these things:
 
 - Sends loading start/stop and gameplay start/stop events, so CrazyGames can measure load time and pause its own work in menus. Gameplay starts with the flight or arena screen and stops on pause, crash results and menus.
 - Follows the portal `muteAudio` setting. This overrides the in-game sound toggle while it is on.
+- Saves progress with the CrazyGames Data module (`cgStore` in `crazygames.js`), which syncs a logged in player across devices and stores guest data locally. All `tr-*` and `opensky.*` saves go through it; old `localStorage` saves are copied in once, and cloud values win. If the data module is off or the SDK is absent, `localStorage` is used instead.
+- Uses the CrazyGames profile: a logged in player's username becomes the pilot callsign (locked while signed in) and their profile picture shows in the arena header. A guest sees a small LOG IN button in the arena header that calls `showAuthPrompt`; the auth listener also catches a login while the game is open. Guests can play everything.
 - Shows one optional rewarded-ad offer in the hangar: watch a short video ad and get 250 credits. The offer is never shown during gameplay. It shows a video icon, says the reward is optional, and points to the free alternative: contracts, missions and arena matches give credits. The reward is added only after the `adFinished` callback. An `adError` (no ad, cooldown, ad blocker, ads off) gives no reward and shows a message.
-- The reward has a 3-minute cooldown and a visible countdown, kept in `localStorage`.
+- Requests a midgame ad at natural breaks: after a sortie ends and after an arena match ends. The UI is locked while the ad is requested, the game audio is muted from `adStarted` until the ad ends, and an `adError` (including `adCooldown` and `adsDisabled`) just continues the game.
+- The reward has a 3-minute cooldown and a visible countdown, saved with the other progress.
 - If the player has an ad blocker, the game still plays normally. Only the reward offer is disabled, with a short notice.
+- Calls `happytime` on an arena win or a completed shift, and `reportGameCompletedPercentage` as the pilot levels up (10% per level).
 - On any other website the SDK is disabled, the offer stays hidden, and the game runs as before.
 - Multiplayer rooms for the portal:
   - **Instant Multiplayer.** When the portal opens the game with `isInstantMultiplayer`, the game skips the menu and goes straight into the 1V1 queue of a new party room. The room is joinable at once.

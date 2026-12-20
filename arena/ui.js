@@ -11,18 +11,20 @@ import {
   currentAccount, ensureLocalPilot, accountCode,
   setCallsign, listFriends, addFriend, acceptFriend, declineFriend, removeFriend,
   playerStats, onChange as onAccountChange
-} from './accounts.js?v=2';
+} from './accounts.js?v=3';
 import {
   arena, onArenaUpdate, connect, queue, leaveQueue, leaveMatch,
   sendFriendRequest, acceptFriendRequest, inviteFriend, dismissResults,
   joinParty, leaveParty, newPartyRoom, partyRoomCode, setChatAllowed, currentRoom, partyMembers,
   syncRoomData as syncArenaRoom, setInviteRoom, portalInviteLink, setSdkGate, sdkGateOpen, openSdkGate, sdkGateShut,
   openSdkGateQuiet, queueJoin, runJoins, dropJoins
-} from './arena.js?v=21';
+} from './arena.js?v=22';
 import {
   cgIsInstant, cgInviteParams, cgOnJoinRoom, cgOnRoomState,
-  cgOnRoomChange, cgChatDisabled, cgWhenReady, cgIsReady
-} from '../crazygames.js?v=7';
+  cgOnRoomChange, cgChatDisabled, cgWhenReady, cgIsReady,
+  cgStore, cgUser, cgUserAvailable, cgOnUserChange, cgShowAuthPrompt,
+  cgHappytime, cgReportProgress, cgMidgameAd
+} from '../crazygames.js?v=8';
 
 const TEAM_NAMES = ['ALPHA', 'BRAVO'];
 const MODE_LABEL = { '1v1': '1V1 DUEL', '2v2': '2V2 SQUAD' };
@@ -149,6 +151,7 @@ function mount() {
   onAccountChange(() => {
     renderHome();
     if (state.active === 'friends') renderFriends();
+    try { reportProgress(); } catch { /* optional */ }
   });
   onArenaUpdate(() => {
     syncStatus();
@@ -277,7 +280,19 @@ function buildHomeBar() {
 function accountChip(account) {
   const stats = accountStats();
   const chip = el('div', 'arena-chip');
-  chip.append(el('span', 'arena-avatar', initials(account?.callsign || account?.handle)));
+  const avatar = el('span', 'arena-avatar');
+  if (account?.avatar) {
+    // A logged in CrazyGames player shows their CrazyGames avatar.
+    const image = el('img', 'arena-avatar-img');
+    image.src = String(account.avatar);
+    image.alt = '';
+    image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', () => { image.remove(); avatar.textContent = initials(account?.callsign || account?.handle); });
+    avatar.append(image);
+  } else {
+    avatar.textContent = initials(account?.callsign || account?.handle);
+  }
+  chip.append(avatar);
   const text = el('div', 'arena-chip-text');
   text.append(el('b', 'arena-chip-name', String(account?.callsign || account?.handle || 'PILOT').toUpperCase()));
   text.append(el('small', 'arena-chip-meta', rankOf(stats) + ' · LV ' + levelOf(stats)));
@@ -336,9 +351,52 @@ function renderHome() {
   if (!mounted) return;
   const account = call(currentAccount) || call(ensureLocalPilot, { callsign: pilotCallsign() });
   clear(refs.chipSlot);
+  refs.chipSlot.append(buildPortalLogin());
   if (account) refs.chipSlot.append(accountChip(account));
   renderStats();
   updateHomeLive();
+  try { reportProgress(); } catch { /* optional */ }
+}
+
+// A guest can log in with a CrazyGames account from the arena header. It is a
+// small button, never a blocker: the game is fully playable as a guest.
+function buildPortalLogin() {
+  const button = el('button', 'arena-chip-out arena-login', 'LOG IN');
+  button.type = 'button';
+  button.title = 'Log in with CrazyGames to save progress on all your devices.';
+  const show = cgUserAvailable() && !cgUser();
+  button.hidden = !show;
+  button.style.display = show ? '' : 'none';
+  on(button, 'click', async () => {
+    button.disabled = true;
+    const user = await call(cgShowAuthPrompt);
+    button.disabled = false;
+    if (user && user.username) {
+      applyPortalName(user.username);
+      renderHome();
+      try { reportRoom(); } catch { /* optional */ }
+      try { reportProgress(); } catch { /* optional */ }
+    }
+  });
+  return button;
+}
+
+// Keep the pilot name in step with a CrazyGames login (username is the callsign).
+function applyPortalName(name) {
+  const clean = String(name || '').toUpperCase().replace(/[^A-Z0-9 _.-]/g, '').slice(0, 20);
+  if (!clean) return;
+  try { window.__arenaSetCallsign?.(clean); } catch { /* optional */ }
+  try { window.__openSky?.setPilotName?.(clean); } catch { /* optional */ }
+}
+
+// Report career progress to the portal (0 to 100). Every level adds 10%.
+let reportedProgress = -1;
+function reportProgress() {
+  const level = levelOf(accountStats());
+  const percent = Math.min(100, Math.max(0, (level - 1) * 10));
+  if (percent === reportedProgress) return;
+  reportedProgress = percent;
+  call(cgReportProgress, percent);
 }
 
 function renderStats() {
@@ -395,12 +453,14 @@ function updateHomeLive() {
 // The game has no sign-in. The name saved by the cockpit, or the name the
 // engine made for this visit, becomes the local pilot callsign.
 function pilotCallsign() {
+  const portal = cgUser();
+  if (portal && portal.username) return String(portal.username).toUpperCase().slice(0, 20);
   try {
-    const saved = String(localStorage.getItem('tr-multiplayer-name') || '').trim();
-    if (saved) return saved.toUpperCase().slice(0, 14);
+    const saved = String(cgStore.getItem('tr-multiplayer-name') || '').trim();
+    if (saved) return saved.toUpperCase().slice(0, 20);
   } catch { /* storage can be blocked */ }
   const fromEngine = call(window.__openSky?.pilotName);
-  if (fromEngine) return String(fromEngine).toUpperCase().slice(0, 14);
+  if (fromEngine) return String(fromEngine).toUpperCase().slice(0, 20);
   return 'PILOT';
 }
 
@@ -1120,6 +1180,10 @@ function syncStatus() {
     if (previous !== 'results') {
       hideScreens();
       showScreen('results');
+      // The match is over: a natural break for a midgame ad, and a win is a
+      // happy moment for the portal confetti.
+      try { cgMidgameAd(); } catch { /* optional */ }
+      try { if (arena?.results && arena.results.win === true) cgHappytime(); } catch { /* optional */ }
     }
     try { markJoinable(); } catch { /* optional */ }
     return;
@@ -1208,6 +1272,14 @@ function wirePortalRooms() {
     holdRoom();
     setChatAllowed(!cgChatDisabled());
     cgOnRoomChange(() => { try { setChatAllowed(!cgChatDisabled()); } catch { /* optional */ } });
+    // A CrazyGames login while the game is open (or a login button click):
+    // take the CrazyGames username and avatar into the pilot profile.
+    cgOnUserChange((user) => {
+      if (!user || !user.username) return;
+      applyPortalName(user.username);
+      renderHome();
+      try { reportProgress(); } catch { /* optional */ }
+    });
     // A join request from the CrazyGames UI while the game is open.
     cgOnJoinRoom(({ room, mode, hub } = {}) => {
       if (!room) return;

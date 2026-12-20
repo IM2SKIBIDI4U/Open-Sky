@@ -30,11 +30,11 @@
 //   a-invite {mode, to}                 invite a friend to the queue
 //   a-friend {kind, a, c, code, target} friend request / acceptance
 //   a-chat   {text}                     short lobby chat
-import { net, netConnect, netDisconnect, netRaw, sanitizeCode } from '../multiplayer.js?v=25';
+import { net, netConnect, netDisconnect, netRaw, sanitizeCode } from '../multiplayer.js?v=26';
 import {
   currentAccount, ensureLocalPilot, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
   receiveFriendRequest, confirmFriend
-} from './accounts.js?v=2';
+} from './accounts.js?v=3';
 
 export const ROOM_CODE = 'arena-hub';
 export const ROOM_CAPACITY = 10;
@@ -305,7 +305,7 @@ function ownId() {
 }
 
 function displayCallsign() {
-  return text(callsignWanted, 14).toUpperCase() || 'PILOT';
+  return text(callsignWanted, 20).toUpperCase() || 'PILOT';
 }
 
 // netRaw is the only way out. A broker that is closing must not break a match,
@@ -370,7 +370,7 @@ function loadAccount() {
   try { ownPilotCode = text(accountCode(), 16); } catch { ownPilotCode = ''; }
   arena.me.handle = text(account && account.handle, 16) || 'pilot';
   if (account && account.callsign) {
-    callsignWanted = text(account.callsign, 14).toUpperCase();
+    callsignWanted = text(account.callsign, 20).toUpperCase();
     // The cockpit and the room both read the engine pilot name, so the
     // account callsign becomes the name on the aircraft.
     const api = bridge();
@@ -390,7 +390,7 @@ function callsignOf(id) {
   const pilot = pilots.get(id);
   if (pilot && pilot.callsign) return pilot.callsign;
   const peer = net.peers.get(id);
-  return peer ? text(peer.name, 14) : 'PILOT';
+  return peer ? text(peer.name, 20) : 'PILOT';
 }
 
 function noteFriendPresence(now) {
@@ -417,7 +417,7 @@ function noteFriendPresence(now) {
 
 // --- connection --------------------------------------------------------------
 export async function connect({ callsign, planeId, room } = {}) {
-  if (callsign) callsignWanted = text(callsign, 14).toUpperCase();
+  if (callsign) callsignWanted = text(callsign, 20).toUpperCase();
   if (room) roomWanted = roomCodeFromName(room) || ROOM_CODE;
   // The plane that will fly the match is the one in the hangar now, so the
   // other pilots see the right aircraft instead of always a trainer.
@@ -648,7 +648,7 @@ function hello(force = false) {
 function onPeer(peer) {
   if (!peer || !peer.id) return;
   const known = pilots.get(peer.id) || { accountId: '', handle: '', callsign: '', code: '', seenAt: 0 };
-  known.callsign = text(peer.name, 14) || known.callsign;
+  known.callsign = text(peer.name, 20) || known.callsign;
   known.seenAt = performance.now();
   pilots.set(peer.id, known);
   noteFriendPresence(performance.now());
@@ -794,7 +794,7 @@ function notePilot(id, data, now) {
   const known = pilots.get(id) || { accountId: '', handle: '', callsign: '', code: '', seenAt: 0 };
   known.accountId = text(data.a, 24) || known.accountId;
   known.handle = text(data.h, 16) || known.handle;
-  known.callsign = text(data.c, 14) || known.callsign;
+  known.callsign = text(data.c, 20) || known.callsign;
   known.code = text(data.code, 16) || known.code;
   known.seenAt = now;
   pilots.set(id, known);
@@ -820,7 +820,7 @@ function onReadyMessage(id, data, now) {
   const mode = data.mode === '2v2' ? '2v2' : '1v1';
   readyMap.set(id, {
     handle: text(data.h, 16) || (pilots.get(id)?.handle || ''),
-    callsign: text(data.c, 14) || callsignOf(id),
+    callsign: text(data.c, 20) || callsignOf(id),
     accountId: text(data.a, 24) || accountIdOf(id),
     mode,
     seenAt: now
@@ -1471,7 +1471,7 @@ function onFriendMessage(from, data) {
       const result = receiveFriendRequest({
         id: otherId,
         code,
-        callsign: text(data.c, 14)
+        callsign: text(data.c, 20)
       });
       recorded = !!(result && result.ok);
     } catch {
@@ -1491,7 +1491,7 @@ function onFriendMessage(from, data) {
       confirmFriend({
         id: otherId,
         handle: senderPilot?.handle || text(data.handle, 16),
-        callsign: text(data.c, 14) || callsignOf(from),
+        callsign: text(data.c, 20) || callsignOf(from),
         code
       });
     } catch { /* local list is optional */ }

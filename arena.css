@@ -117,7 +117,8 @@
   border-bottom: 1px solid var(--arena-line);
   flex: 0 0 auto;
 }
-.arena-chip-slot { display: flex; justify-content: flex-end; min-width: 0; }
+.arena-chip-slot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; }
+.arena-login { align-self: center; }
 .arena-chip {
   display: flex;
   align-items: center;
@@ -141,6 +142,7 @@
   letter-spacing: .06em;
   clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
 }
+.arena-avatar-img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .arena-avatar.is-small { width: 30px; height: 30px; font-size: 11px; }
 .arena-chip-text { display: flex; flex-direction: column; min-width: 0; }
 .arena-chip-name { font: 700 14px/1.15 'DM Sans', sans-serif; letter-spacing: .06em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 22ch; }

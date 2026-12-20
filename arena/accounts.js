@@ -13,6 +13,8 @@
 // as 'pending' and the network layer (arena/arena.js) sends them when it sees
 // the pilot online. That is why addFriend() never waits for an answer.
 
+import { cgStore, cgUser, cgOnUserChange } from '../crazygames.js?v=8';
+
 const DB_KEY = 'opensky.account.v2';
 const INDEX_KEY = 'opensky.accounts.v2';
 
@@ -35,16 +37,17 @@ let db = null;
 // --- storage ---------------------------------------------------------------
 // A private-mode browser can refuse localStorage, and Node has none. Both
 // cases fall back to a Map, so the game still runs for this visit.
-const storage = (() => {
-  try {
-    const probe = '__opensky_probe__';
-    globalThis.localStorage.setItem(probe, '1');
-    globalThis.localStorage.removeItem(probe);
-    return globalThis.localStorage;
-  } catch {
-    return null;
+// Progress goes through the CrazyGames Data module when it is available (it
+// syncs a logged in player across devices), so guest and logged in saves live
+// in the same store. Off the portal, cgStore falls back to localStorage.
+const storage = {
+  getItem(key) {
+    try { return cgStore.getItem(key); } catch { return null; }
+  },
+  setItem(key, value) {
+    try { cgStore.setItem(key, value); return true; } catch { return false; }
   }
-})();
+};
 const memory = new Map();
 
 db = loadDb();
@@ -163,8 +166,24 @@ function normalizeHandle(value) {
 }
 
 function normalizeCallsign(value) {
-  return String(value || '').trim().toUpperCase().slice(0, 14);
+  return String(value || '').trim().toUpperCase().slice(0, 20);
 }
+
+// The CrazyGames profile of a logged in player. The username becomes the pilot
+// callsign (it cannot be edited while signed in) and the avatar is shown in the
+// arena header. Guests keep their own callsign.
+let portalUser = null;
+function syncPortalUser(user = cgUser()) {
+  const username = user && user.username ? normalizeCallsign(user.username) : '';
+  portalUser = username ? { username, avatar: String(user.avatar || '') } : null;
+  const account = liveAccount();
+  if (portalUser && account && account.callsign !== portalUser.username) {
+    account.callsign = portalUser.username;
+    saveDb();
+    notify();
+  }
+}
+cgOnUserChange((user) => syncPortalUser(user));
 
 function makePilotCode() {
   const hex = randomHex(8);
@@ -192,8 +211,8 @@ function normalizeFriend(raw) {
     id: typeof raw.id === 'string' ? raw.id.slice(0, 32) : '',
     handle: normalizeHandle(raw.handle).slice(0, 16),
     callsign: normalizeCallsign(raw.callsign) ||
-      normalizeHandle(raw.handle).slice(0, 14).toUpperCase() ||
-      (typeof raw.code === 'string' ? raw.code.toUpperCase().slice(0, 14) : ''),
+      normalizeHandle(raw.handle).slice(0, 20).toUpperCase() ||
+      (typeof raw.code === 'string' ? raw.code.toUpperCase().slice(0, 20) : ''),
     code: typeof raw.code === 'string' ? raw.code.trim().slice(0, 32) : '',
     status,
     since: Number.isFinite(Number(raw.since)) ? Number(raw.since) : Date.now(),
@@ -219,7 +238,7 @@ function normalizeAccount(raw) {
   return {
     id: typeof raw.id === 'string' && raw.id.length >= 6 ? raw.id.slice(0, 32) : randomHex(12),
     handle,
-    callsign: normalizeCallsign(raw.callsign) || handle.slice(0, 14).toUpperCase(),
+    callsign: normalizeCallsign(raw.callsign) || handle.slice(0, 20).toUpperCase(),
     code: typeof raw.code === 'string' && raw.code.startsWith('OSKY-') ? raw.code : makePilotCode(),
     salt: typeof raw.salt === 'string' ? raw.salt : randomHex(16),
     hash: typeof raw.hash === 'string' ? raw.hash : '',
@@ -332,18 +351,21 @@ export function signOut() {
 // callsign, pilot code, friends list and stats work as soon as the game opens.
 // An account that is already saved on this device is reused.
 export function ensureLocalPilot({ callsign } = {}) {
+  syncPortalUser(cgUser());
+  const portalName = portalUser ? portalUser.username : '';
   let account = liveAccount();
   if (!account) {
     const handles = Object.keys(db.accounts);
     account = handles.length ? db.accounts[handles[0]] : null;
   }
   const wanted = normalizeCallsign(callsign);
-  const validWanted = wanted.length >= 2 && validateCallsign(wanted) === '' ? wanted : '';
+  // A CrazyGames username wins over the local callsign while signed in.
+  const validWanted = !portalName && wanted.length >= 2 && validateCallsign(wanted) === '' ? wanted : '';
   if (!account) {
     account = {
       id: randomHex(12),
       handle: 'pilot',
-      callsign: validWanted || 'PILOT',
+      callsign: portalName || validWanted || 'PILOT',
       code: makePilotCode(),
       salt: randomHex(16),
       hash: '',
@@ -352,6 +374,8 @@ export function ensureLocalPilot({ callsign } = {}) {
       friends: []
     };
     db.accounts[account.handle] = account;
+  } else if (portalName && account.callsign !== portalName) {
+    account.callsign = portalName;
   } else if (validWanted && account.callsign !== validWanted) {
     account.callsign = validWanted;
   }
@@ -368,6 +392,7 @@ export function accountCode() {
 export function setCallsign(text) {
   const account = liveAccount();
   if (!account) return { ok: false, error: 'Sign in first.' };
+  if (portalUser) return { ok: false, error: 'Your CrazyGames name is used while you are signed in.' };
   const callsign = normalizeCallsign(text);
   const error = validateCallsign(callsign);
   if (error) return { ok: false, error };
@@ -603,6 +628,8 @@ export function exportAccount() {
     handle: account.handle,
     callsign: account.callsign,
     code: account.code,
+    avatar: portalUser ? portalUser.avatar : '',
+    portalName: portalUser ? portalUser.username : '',
     createdAt: account.createdAt,
     stats: { ...account.stats },
     friends: account.friends.map((friend) => ({ ...friend }))
