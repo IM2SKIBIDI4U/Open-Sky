@@ -914,6 +914,7 @@ function exitHome() {
 // Back to the public hub after a party: the room is left for good.
 async function leavePartyToHub() {
   state.partyRoom = '';
+  clearInstantRoom();
   const callsign = call(currentAccount)?.callsign || pilotCallsign();
   await call(leaveParty, { callsign });
 }
@@ -1233,9 +1234,20 @@ function wirePortalRooms() {
 
 // CrazyGames opens the game with isInstantMultiplayer=true when a player starts
 // it from the portal's multiplayer pages: the pilot goes straight into a fresh
-// room that friends can join, with no menu in between.
+// room that friends can join, with no menu in between. The room is kept for the
+// tab, so a reload returns to the same joinable room. Leaving the party clears
+// it, so the next instant launch makes a new room.
+const INSTANT_ROOM_KEY = 'opensky-cg-instant-room';
+function clearInstantRoom() {
+  try { sessionStorage.removeItem(INSTANT_ROOM_KEY); } catch { /* storage blocked */ }
+}
 async function startInstantParty() {
-  const room = newPartyRoom();
+  let room = '';
+  try {
+    room = String(sessionStorage.getItem(INSTANT_ROOM_KEY) || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 18);
+  } catch { room = ''; }
+  if (room.length < 4) room = newPartyRoom();
+  try { sessionStorage.setItem(INSTANT_ROOM_KEY, room); } catch { /* storage blocked */ }
   partyBooted = true;
   state.partyRoom = partyRoomCode(room);
   await enterParty(room, '1v1');
@@ -1278,6 +1290,7 @@ export function showHome() {
   // leftRoom and the pilot is in the public hub again.
   if (arena?.party === true) {
     state.partyRoom = '';
+    clearInstantRoom();
     call(leaveParty, { callsign: pilotCallsign() }).then(() => { try { reportRoom(); } catch { /* optional */ } });
   }
   renderHome();
