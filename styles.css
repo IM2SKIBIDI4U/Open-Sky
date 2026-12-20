@@ -572,5 +572,35 @@ body.touch-device .phone-note{display:block}
 .flight-touch-pad.is-active .flight-stick-knob{transition:none;border-color:#e6fdff;box-shadow:0 4px 12px #0008,0 0 26px #8ff0ff99}
 body.touch-device .flight-touch-pad{width:116px;height:116px;grid-template-columns:none;grid-template-rows:none;gap:0}
 body.touch-device .flight-stick-knob{width:50px;height:50px;margin:-25px 0 0 -25px}
+
+/* --- simple phone controls -------------------------------------------------
+   A phone shows only what a flight needs: the stick (bank and pitch), THR + /
+   THR −, the three fire buttons, RESET and PAUSE. Flaps, gear, reversers, boost
+   and the wheel brake stay on the keyboard. Every button is larger and
+   brighter so it is easy to see and easy to hit with a thumb. */
+body.touch-device #flight-touch{align-items:flex-end;gap:10px;padding:0 10px}
+body.touch-device .flight-touch-pad{width:140px;height:140px;border:2px solid rgba(150,235,255,.82);background:radial-gradient(circle,rgba(6,22,36,.76) 0 40%,rgba(6,22,36,.38) 40% 100%);box-shadow:0 0 30px #2bb6ff55}
+body.touch-device .flight-stick-knob{width:60px;height:60px;margin:-30px 0 0 -30px}
+body.touch-device .flight-touch-config{display:grid;grid-template-columns:1fr;gap:8px;width:auto;margin:0 0 0 6px;left:auto;right:auto;transform:none}
+body.touch-device .flight-touch-config #ft-flaps,
+body.touch-device .flight-touch-config #ft-gear,
+body.touch-device .flight-touch-config [data-control="reverse"],
+body.touch-device .flight-touch-config .flight-touch-pair{display:none}
+body.touch-device .flight-touch-config .ft-button{width:84px;height:46px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff}
+body.touch-device #ft-reset{border-color:#ffb86aaa;color:#ffe3c2}
+body.touch-device .flight-touch-throttle{display:grid;grid-template-columns:1fr;gap:8px}
+body.touch-device .flight-touch-throttle [data-control="nitro"],
+body.touch-device .flight-touch-throttle [data-control="drift"]{display:none}
+body.touch-device .flight-touch-throttle .ft-button{width:98px;height:58px;border-radius:14px;border:2px solid #75e4efaa;background:#07202ee8;font:800 15px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eaffff;box-shadow:0 6px 20px #0008}
+body.touch-device .flight-touch-throttle [data-control="accelerate"]{border-color:#6ef0a0;color:#c8ffd9}
+body.touch-device .flight-touch-throttle [data-control="brake"]{border-color:#ffc06a;color:#ffe2b8}
+body.touch-device.flight-mode #war-hud .war-touch{gap:8px;right:10px;bottom:158px;top:auto;flex-direction:row}
+body.touch-device.flight-mode #war-hud .war-touch button{width:62px;height:54px;border:2px solid #9bd9ff88;border-radius:14px;background:#07141df2;font:800 12px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eafcff;box-shadow:0 6px 18px #0008}
+body.touch-device.flight-mode #war-hud .war-touch #war-touch-gun{border-color:#ff7d6acc;color:#ffd9d2}
+body.touch-device.flight-mode #war-hud .war-touch #war-touch-msl{border-color:#ffd166cc;color:#ffeab5}
+body.touch-device.flight-mode #war-hud .war-touch #war-touch-flr{border-color:#75e4efcc;color:#d8fbff}
+@media(max-height:560px){
+  body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:8px;bottom:auto}
+}
 .phone-toggle.danger{color:#ff9a86;border-color:#ff9a8655}
 .phone-toggle.danger[data-armed="1"]{background:#ff9a8622;border-color:#ff9a86}

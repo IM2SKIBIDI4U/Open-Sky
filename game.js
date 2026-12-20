@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=23';
-import { createWarfare } from './warfare.js?v=10';
+import { createWarfare } from './warfare.js?v=11';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop } from './crazygames.js?v=7';
 import { createPhotographicPipeline } from './photographic.js?v=5';
 
@@ -7990,11 +7990,7 @@ if (key === 'r') {
 }
 if (key === 'f' && running && cityWorldReady && !event.repeat) {
   if (flightModeActive) {
-    resetAircraftToRunway();
-    // A reset puts the flaps, throttle and gear back to their runway values, so
-    // the training steps have to start again from the first one.
-    if (tutorialActive) setTutorialStep(0);
-    else showCityHint('AIRCRAFT RESET TO THE RUNWAY', 2600);
+    resetFlightAircraft();
   } else if (cityOnFoot) {
     if (!tryBoardCitySpecialVehicle()) {
       if (cityParkedCar && cityAvatar && cityAvatar.position.distanceTo(cityParkedCar.position) < 7) enterCityVehicle(cityParkedCar);
@@ -8052,22 +8048,22 @@ button.addEventListener(type, release);
 });
 // Flight joystick: one round stick on the left of the touch controls. Push it
 // up or down to pitch, left or right to bank. Let go and it re-centres.
-const flightStickState = { x: 0, y: 0, active: false, controls: { left: false, right: false, pitchUp: false, pitchDown: false } };
+const flightStickState = { x: 0, y: 0, nx: 0, ny: 0, active: false, controls: { left: false, right: false, pitchUp: false, pitchDown: false } };
 (() => {
   const stick = document.getElementById('flight-stick');
   const knob = document.getElementById('flight-stick-knob');
   if (!stick) return;
   let pointerId = null;
   const active = flightStickState.controls;
-  const setStickControl = (name, value) => {
-    if (active[name] === value) return;
-    active[name] = value;
-    setControl(name, value);
-  };
+  // The flight model reads the smooth amounts (nx, ny) directly, so the stick
+  // no longer presses the on/off steering keys. The flags stay for checks.
+  const setStickControl = (name, value) => { active[name] = value; };
   const releaseStick = () => {
     pointerId = null;
     flightStickState.x = 0;
     flightStickState.y = 0;
+    flightStickState.nx = 0;
+    flightStickState.ny = 0;
     flightStickState.active = false;
     if (knob) knob.style.transform = 'translate(0px, 0px)';
     stick.classList.remove('is-active');
@@ -8086,12 +8082,22 @@ const flightStickState = { x: 0, y: 0, active: false, controls: { left: false, r
     const y = dy * scale;
     flightStickState.x = x;
     flightStickState.y = y;
+    // Normalise to -1..1 with a centre dead zone, then ease to full travel so
+    // the edges are not twitchy.
+    const ease = (value) => {
+      const size = Math.abs(value);
+      if (size <= 0.12) return 0;
+      return Math.sign(value) * Math.min(1, (size - 0.12) / 0.78);
+    };
+    const nx = ease(x / limit);
+    const ny = ease(y / limit);
+    flightStickState.nx = nx;
+    flightStickState.ny = ny;
     if (knob) knob.style.transform = 'translate(' + x.toFixed(1) + 'px, ' + y.toFixed(1) + 'px)';
-    const dead = limit * 0.34;
-    setStickControl('left', x < -dead);
-    setStickControl('right', x > dead);
-    setStickControl('pitchDown', y < -dead);
-    setStickControl('pitchUp', y > dead);
+    setStickControl('left', nx < -0.05);
+    setStickControl('right', nx > 0.05);
+    setStickControl('pitchDown', ny < -0.05);
+    setStickControl('pitchUp', ny > 0.05);
   };
   stick.addEventListener('pointerdown', (event) => {
     event.preventDefault();
@@ -8116,7 +8122,7 @@ const flightStickState = { x: 0, y: 0, active: false, controls: { left: false, r
   window.addEventListener('blur', () => { if (pointerId !== null) releaseStick(); });
 })();
 // Read-only joystick state for automated checks.
-window.__flightStickDebug = () => ({ x: flightStickState.x, y: flightStickState.y, active: flightStickState.active, controls: { ...flightStickState.controls } });
+window.__flightStickDebug = () => ({ x: flightStickState.x, y: flightStickState.y, nx: flightStickState.nx, ny: flightStickState.ny, active: flightStickState.active, controls: { ...flightStickState.controls } });
 // The pilot on foot is a jointed figure: shoulders, elbows, hips and knees are
 // separate pivots, so the walk swings the arms, bends the knees and lifts the
 // shoulders instead of sliding a capsule down the pavement. About twenty small
@@ -12935,6 +12941,135 @@ let arenaModeActive = false;
 let arenaWeaponHook = null;
 const ARENA_RING_RADIUS = 900;
 const ARENA_CEILING = 420;
+// The duel airspace: a visible round wall around the airport and a glowing roof
+// at the height the flight model already stops at. A pilot that reaches the
+// wall is pushed back inside and the nose is eased toward the city, so a 1v1
+// can never leave the arena behind.
+const ARENA_BARRIER_RADIUS = 1350;
+const ARENA_BARRIER_TOP = 620;
+const ARENA_BARRIER_WARN = 160;
+let arenaBarrier = null;
+let arenaBarrierWarnAt = -10000;
+
+function ensureArenaBarrier() {
+  if (arenaBarrier) return arenaBarrier;
+  if (typeof THREE === 'undefined') return null;
+  const R = ARENA_BARRIER_RADIUS;
+  const top = (cityGroundCeilingY || 0) + ARENA_BARRIER_TOP;
+  const bottom = CITY_SEA_LEVEL - 0.5;
+  const height = Math.max(40, top - bottom);
+  const uniforms = { uTime: { value: 0 } };
+  const wall = new THREE.Mesh(
+    new THREE.CylinderGeometry(R, R, height, 96, 1, true),
+    new THREE.ShaderMaterial({
+      uniforms,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: [
+        'uniform float uTime; varying vec2 vUv;',
+        'void main(){',
+        '  float vline = smoothstep(0.45, 0.5, abs(fract(vUv.x * 96.0) - 0.5));',
+        '  float hband = smoothstep(0.38, 0.5, abs(fract(vUv.y * 22.0 + uTime * 0.12) - 0.5));',
+        '  float fade = smoothstep(0.0, 0.1, vUv.y) * (1.0 - smoothstep(0.9, 1.0, vUv.y));',
+        '  float pulse = 0.72 + 0.28 * sin(uTime * 2.4);',
+        '  float a = (0.07 + vline * 0.30 + hband * 0.34) * fade * pulse;',
+        '  vec3 col = mix(vec3(1.0, 0.48, 0.18), vec3(1.0, 0.82, 0.35), hband);',
+        '  gl_FragColor = vec4(col * (0.75 + hband * 0.7), a);',
+        '}'
+      ].join('\n')
+    })
+  );
+  wall.position.y = bottom + height / 2;
+  wall.renderOrder = 3;
+  const cap = new THREE.Mesh(
+    new THREE.CircleGeometry(R, 96),
+    new THREE.ShaderMaterial({
+      uniforms,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      vertexShader: 'varying vec2 vP; void main(){ vP = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: [
+        'uniform float uTime; varying vec2 vP;',
+        'void main(){',
+        '  float r = length(vP);',
+        '  if (r > 1.0) discard;',
+        '  float rings = smoothstep(0.42, 0.5, abs(fract(r * 9.0 - uTime * 0.18) - 0.5));',
+        '  float ang = atan(vP.y, vP.x) / 6.2831853 * 36.0;',
+        '  float spokes = smoothstep(0.45, 0.5, abs(fract(ang) - 0.5)) * smoothstep(0.25, 0.9, r);',
+        '  float fade = (1.0 - smoothstep(0.86, 1.0, r)) * smoothstep(0.0, 0.08, r);',
+        '  float edge = smoothstep(0.93, 0.985, r) * (1.0 - smoothstep(0.985, 1.0, r));',
+        '  float a = (0.035 + rings * 0.16 + spokes * 0.12 + edge * 0.45) * fade * (0.75 + 0.25 * sin(uTime * 2.0));',
+        '  gl_FragColor = vec4(vec3(1.0, 0.6, 0.26) * (0.8 + edge * 0.8), a);',
+        '}'
+      ].join('\n')
+    })
+  );
+  cap.rotation.x = -Math.PI / 2;
+  cap.position.y = top;
+  cap.renderOrder = 3;
+  arenaBarrier = new THREE.Group();
+  arenaBarrier.name = 'arena_barrier';
+  arenaBarrier.add(wall, cap);
+  arenaBarrier.userData.uniforms = uniforms;
+  arenaBarrier.visible = false;
+  scene.add(arenaBarrier);
+  return arenaBarrier;
+}
+
+function placeArenaBarrier() {
+  const barrier = ensureArenaBarrier();
+  if (!barrier) return;
+  const base = cityAirport?.spawn || { x: 0, z: 0 };
+  barrier.position.set(base.x, 0, base.z);
+  barrier.visible = true;
+}
+
+// A pilot near the airspace limit gets a warning and the nose eases inward.
+// At the wall the aircraft stops at the ring and turns along it.
+function enforceArenaBarrier(rig, dt) {
+  const barrier = arenaBarrier;
+  if (barrier) barrier.userData.uniforms.uTime.value += dt;
+  const base = cityAirport?.spawn;
+  if (!base) return;
+  const dx = rig.position.x - base.x;
+  const dz = rig.position.z - base.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 1) return;
+  const nx = dx / dist, nz = dz / dist;
+  if (dist > ARENA_BARRIER_RADIUS - ARENA_BARRIER_WARN) {
+    const now = performance.now();
+    if (now - arenaBarrierWarnAt > 3200) {
+      arenaBarrierWarnAt = now;
+      showCityHint('AIRSPACE LIMIT · TURN BACK TO THE CITY', 2200);
+    }
+    const assistFrom = ARENA_BARRIER_RADIUS - 70;
+    if (dist > assistFrom && !planeGrounded) {
+      const inward = Math.atan2(-nx, -nz);
+      const diff = wrapAngle(inward - planeHeading);
+      if (Math.abs(diff) < Math.PI * 0.8) {
+        const pull = Math.min(1, (dist - assistFrom) / 70);
+        const step = Math.min(Math.abs(diff), 1.4 * pull * dt);
+        if (step > 0) planeHeading = wrapAngle(planeHeading + Math.sign(diff) * step);
+      }
+    }
+  }
+  if (dist > ARENA_BARRIER_RADIUS) {
+    rig.position.x = base.x + nx * ARENA_BARRIER_RADIUS;
+    rig.position.z = base.z + nz * ARENA_BARRIER_RADIUS;
+    // Drop the speed that points out of the arena; the wing keeps the rest.
+    const outward = planeVelX * nx + planeVelZ * nz;
+    if (outward > 0) {
+      planeVelX -= outward * nx;
+      planeVelZ -= outward * nz;
+      if (!planeGrounded) {
+        const fx = Math.sin(planeHeading), fz = Math.cos(planeHeading);
+        const outF = fx * nx + fz * nz;
+        const tx = fx - outF * nx, tz = fz - outF * nz;
+        if (Math.hypot(tx, tz) > 0.12) planeHeading = wrapAngle(Math.atan2(tx, tz));
+        else planeHeading = wrapAngle(Math.atan2(-nx, -nz) + 0.6);
+      }
+    }
+  }
+}
 
 // Pilots start on a ring around the airport, all facing the middle, so the two
 // flights meet head on within a few seconds instead of hunting an empty sky.
@@ -13036,6 +13171,7 @@ function startArenaFlight({ mode, spawnIndex } = {}) {
   const count = mode === '2v2' ? 4 : 2;
   placeArenaAircraft(arenaSpawn(spawnIndex || 0, count));
   refillArenaAircraft();
+  placeArenaBarrier();
   showCityHint(mode === '2v2'
     ? '2 V 2 SQUAD · FIRST TO 5 KILLS · COVER YOUR WINGMAN'
     : '1 V 1 DUEL · FIRST TO 5 KILLS · J GUNS · K MISSILE', 5200);
@@ -13047,11 +13183,28 @@ function respawnArenaFlight() {
   ensureWarfare()?.setPvp(true);
   placeArenaAircraft(arenaSpawn(Math.floor(Math.random() * 4), 4));
   refillArenaAircraft();
+  placeArenaBarrier();
   return true;
+}
+
+// One reset for the F key and the phone RESET button. In a duel the reset puts
+// the aircraft back in the air inside the arena; on a normal flight it goes
+// back to the runway.
+function resetFlightAircraft() {
+  if (arenaModeActive && respawnArenaFlight()) {
+    showCityHint('AIRCRAFT RESET IN THE AIR', 2000);
+    return;
+  }
+  resetAircraftToRunway();
+  // A reset puts the flaps, throttle and gear back to their runway values, so
+  // the training steps have to start again from the first one.
+  if (tutorialActive) setTutorialStep(0);
+  else showCityHint('AIRCRAFT RESET TO THE RUNWAY', 2600);
 }
 
 function stopArenaFlight() {
   arenaModeActive = false;
+  if (arenaBarrier) arenaBarrier.visible = false;
   ensureWarfare()?.setPvp(false);
   running = false;
   paused = false;
@@ -13101,6 +13254,7 @@ window.__openSky = {
     home: () => showMenu(),
     freeFlight: () => {
       arenaModeActive = false;
+      if (arenaBarrier) arenaBarrier.visible = false;
       ensureWarfare()?.setPvp(false);
       startGame();
     },
@@ -13948,8 +14102,11 @@ function updateCityAircraft(dt, stats) {
   // the flight controls answers until the body comes to rest.
   if (flightCrashRagdoll) { updateFlightCrashRagdoll(dt); return; }
   if (hitCooldown > 0) hitCooldown -= dt;
-  const steer = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-  const pitchInput = (keys.pitchUp ? 1 : 0) - (keys.pitchDown ? 1 : 0);
+  // Keyboard keys are full deflection; the phone stick is analog, so a small
+  // push gives a small input and the aircraft does not snap left and right.
+  const stick = flightStickState;
+  const steer = THREE.MathUtils.clamp((keys.right ? 1 : 0) - (keys.left ? 1 : 0) + (stick.active ? stick.nx : 0), -1, 1);
+  const pitchInput = THREE.MathUtils.clamp((keys.pitchUp ? 1 : 0) - (keys.pitchDown ? 1 : 0) + (stick.active ? stick.ny : 0), -1, 1);
   const rudder = (keys.rudderRight ? 1 : 0) - (keys.rudderLeft ? 1 : 0);
   if (keys.accelerate) setFlightThrottle(flightThrottle + 0.55 * dt);
   if (keys.brake) setFlightThrottle(flightThrottle - 0.8 * dt);
@@ -14291,7 +14448,8 @@ function updateCityAircraft(dt, stats) {
     rig.position.x += planeVelX * dt;
     rig.position.z += planeVelZ * dt;
     planeAltitude += (planeVerticalSpeed + wind.y) * dt;
-    const altitudeCeiling = cityGroundCeilingY + 620;
+    if (arenaModeActive) enforceArenaBarrier(rig, dt);
+    const altitudeCeiling = cityGroundCeilingY + ARENA_BARRIER_TOP;
     if (planeAltitude > altitudeCeiling) {
       planeAltitude = altitudeCeiling;
       planeGamma = Math.min(0, planeGamma);
@@ -14487,6 +14645,7 @@ $('menu-settings').addEventListener('click', showSettings);
 $('pause-button').addEventListener('click', togglePause);
 // A phone has no Esc key, so the touch cluster carries its own pause button.
 $('ft-pause')?.addEventListener('click', (event) => { event.preventDefault(); togglePause(); });
+$('ft-reset')?.addEventListener('click', (event) => { event.preventDefault(); if (running && flightModeActive) resetFlightAircraft(); });
 $('resume-button').addEventListener('click', togglePause);
 document.querySelectorAll('.back-menu').forEach((button) => button.addEventListener('click', showMenu));
 $('auto-toggle').addEventListener('click', () => {

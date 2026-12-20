@@ -1528,13 +1528,17 @@ export function createWarfare(options) {
   const onKeyUp = (event) => {
     if (event.key.toLowerCase() === 'j') state.gunHeld = false;
   };
+  // Only a real mouse fires from the canvas. A finger on the screen must not
+  // shoot guns: on a phone every tap used to start a burst of fire.
   const onMouseDown = (event) => {
     if (!isActive() || isPaused()) return;
+    if (event.pointerType !== 'mouse') return;
     if (event.target !== document.getElementById('game-canvas')) return;
     if (event.button === 0) state.gunHeld = true;
     if (event.button === 2) fireMissile();
   };
   const onMouseUp = (event) => {
+    if (event.pointerType !== 'mouse') return;
     if (event.button === 0) state.gunHeld = false;
   };
   const onContext = (event) => {
@@ -1542,8 +1546,8 @@ export function createWarfare(options) {
   };
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
-  document.addEventListener('mousedown', onMouseDown);
-  document.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('pointerdown', onMouseDown);
+  document.addEventListener('pointerup', onMouseUp);
   document.addEventListener('contextmenu', onContext);
 
   // --- lifecycle --------------------------------------------------------------

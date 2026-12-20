@@ -5,3 +5,6 @@
 
 # Sync and deploy helpers
 /.rsync-filter
+
+# Local cover and preview deliverables (not shipped)
+/cover/
