@@ -604,10 +604,10 @@ export function createWarfare(options) {
     const anchor = player && player.rig ? player.rig.position : new THREE.Vector3(-20, 0, -213);
     const spots = findSeaSpots(anchor);
     const plan = [
-      { builder: buildCarrier, name: 'CARRIER', hp: 620, speed: 4.2, size: 1.5 },
-      { builder: buildDestroyer, name: 'DESTROYER', hp: 280, speed: 6.4, size: 1 },
-      { builder: buildDestroyer, name: 'DESTROYER', hp: 280, speed: 6.0, size: 1 },
-      { builder: buildDestroyer, name: 'DESTROYER', hp: 280, speed: 6.6, size: 1 }
+      { builder: buildCarrier, name: 'CARRIER', hp: 520, speed: 4.2, size: 1.5 },
+      { builder: buildDestroyer, name: 'DESTROYER', hp: 230, speed: 6.4, size: 1 },
+      { builder: buildDestroyer, name: 'DESTROYER', hp: 230, speed: 6.0, size: 1 },
+      { builder: buildDestroyer, name: 'DESTROYER', hp: 230, speed: 6.6, size: 1 }
     ];
     spots.forEach((spot, index) => {
       const spec = plan[index];
@@ -684,14 +684,14 @@ export function createWarfare(options) {
       root.add(group);
       enemies.push({
         group,
-        hp: 64,
-        maxHp: 64,
+        hp: 52,
+        maxHp: 52,
         heading,
         speed: 150,
         pitch: 0,
         roll: 0,
         fireTimer: 1 + Math.random() * 1.5,
-        missileTimer: 9 + Math.random() * 8,
+        missileTimer: 16 + Math.random() * 10,
         waypoint: new THREE.Vector3(x, spec.altitude, z),
         alive: true,
         falling: false,
@@ -1130,9 +1130,11 @@ export function createWarfare(options) {
     const lead = player.rig.position.clone().addScaledVector(flightForward(player), player.speed * leadTime);
     const direction = lead.sub(origin).normalize();
     tracer(origin, direction, 900, true);
+    // Single-player is a little easier: enemy fighters hit less often and for
+    // less damage, so a new pilot can learn the fight without being swarmed.
     const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.35, 0.94);
-    if (Math.random() < (1 - missChance) * 0.42) {
-      hitPlayer(1.1 + Math.random() * 1.8);
+    if (Math.random() < (1 - missChance) * 0.28) {
+      hitPlayer(0.7 + Math.random() * 1.1);
       if (playTone) playTone(300 + Math.random() * 120, 0.05, 'square', 0.02);
       if (onHint && Math.random() < 0.16) onHint('HIT · EVADE · HULL ' + Math.round(state.hull) + '%', 1800);
     } else {
@@ -1201,15 +1203,15 @@ export function createWarfare(options) {
     // Fire only when the nose is roughly on the target and the range is sane.
     enemy.fireTimer -= dt;
     const aimAngle = Math.abs(((Math.atan2(toPlayer.x, toPlayer.z) - enemy.heading + Math.PI * 3) % TAU) - Math.PI);
-    if (range < 950 && aimAngle < 0.2 && enemy.fireTimer <= 0 && !player.grounded) {
-      enemy.fireTimer = 0.45 + Math.random() * 0.5;
+    if (range < 950 && aimAngle < 0.18 && enemy.fireTimer <= 0 && !player.grounded) {
+      enemy.fireTimer = 0.62 + Math.random() * 0.58;
       enemyFire(enemy);
     }
     // A rare missile keeps the fight tense but does not swamp the pilot. It is
     // a real guided projectile now, so a flare or a hard break can defeat it.
     enemy.missileTimer -= dt;
-    if (range < 1500 && enemy.missileTimer <= 0 && !player.grounded && enemyMissiles.length < 2) {
-      enemy.missileTimer = 16 + Math.random() * 14;
+    if (range < 1500 && enemy.missileTimer <= 0 && !player.grounded && enemyMissiles.length < 1) {
+      enemy.missileTimer = 24 + Math.random() * 16;
       launchEnemyMissile(enemy, player);
     }
   }
@@ -1281,7 +1283,7 @@ export function createWarfare(options) {
         }
         const distance = pos.distanceTo(player.rig.position);
         if (!missile.decoyed && distance < 11) {
-          hitPlayer(16 + Math.random() * 8);
+          hitPlayer(10 + Math.random() * 6);
           explosion(pos, 2.2);
           if (onHint) onHint('MISSILE HIT · HULL ' + Math.round(state.hull) + '%', 2200);
           remove = true;
@@ -1361,7 +1363,7 @@ export function createWarfare(options) {
     ));
     explosion(burst, 0.5);
     if (playTone) playTone(120, 0.08, 'square', 0.012);
-    if (Math.random() < 0.12) hitPlayer(1.2);
+    if (Math.random() < 0.07) hitPlayer(0.8);
   }
 
   function updateShipSmoke(ship, dt) {

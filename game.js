@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=26';
-import { createWarfare } from './warfare.js?v=13';
+import { createWarfare } from './warfare.js?v=14';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=5';
 
@@ -101,9 +101,9 @@ function applyDeviceProfile(profile = readDeviceProfile()) {
   body.classList.toggle('device-mobile', profile.mobile);
   body.classList.toggle('device-computer', !profile.mobile);
   window.__cityDevice = profile;
-  // Phones cannot pick a preset heavier than LOW.
+  // Every device may pick any preset now, from LOW to MAX, plus AUTO.
   document.querySelectorAll('#graphics-quality option, #phone-quality option').forEach((option) => {
-    if (profile.mobile) option.disabled = option.value !== 'low';
+    option.disabled = false;
   });
   return profile;
 }
@@ -114,18 +114,74 @@ if (pointerQuery.addEventListener) pointerQuery.addEventListener('change', refre
 else if (pointerQuery.addListener) pointerQuery.addListener(refreshDeviceProfile);
 window.addEventListener('orientationchange', refreshDeviceProfile);
 window.addEventListener('resize', refreshDeviceProfile);
-
-// Phones and tablets always run the light preset: the photographic pass,
-// shadows, the 2K sky panorama and the 2K texture set run mobile browsers out
-// of memory.
-function qualityForDevice(value) {
-  if (deviceProfile.mobile) return 'low';
-  return Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS, value) ? value : 'medium';
+// Phones: a held button must not open a context menu or select its text, and a
+// quick second tap on the game view must not zoom the page. The CSS removes the
+// tap highlight and sets touch-action; these guards cover the browser defaults
+// that CSS cannot reach on every phone.
+if (deviceProfile.mobile) {
+  document.addEventListener('contextmenu', (event) => {
+    const target = event.target;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    event.preventDefault();
+  }, { passive: false });
+  document.addEventListener('gesturestart', (event) => event.preventDefault(), { passive: false });
+  let lastTapAt = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+  document.addEventListener('touchend', (event) => {
+    if (event.touches && event.touches.length) return;
+    const touch = event.changedTouches && event.changedTouches[0];
+    if (!touch) return;
+    const now = performance.now();
+    if (now - lastTapAt < 380 && Math.hypot(touch.clientX - lastTapX, touch.clientY - lastTapY) < 56) {
+      const target = event.target instanceof Element
+        ? event.target.closest('button, a, input, select, textarea, label, [role="button"]') : null;
+      // Buttons already disable zoom through touch-action; swallow the tap on
+      // the game view so the browser does not zoom in when firing fast.
+      if (!target) event.preventDefault();
+      lastTapAt = 0;
+      return;
+    }
+    lastTapAt = now;
+    lastTapX = touch.clientX;
+    lastTapY = touch.clientY;
+  }, { passive: false });
 }
-let graphicsQuality = qualityForDevice('medium');
+
+// Graphics setting. The player picks LOW, MEDIUM, HIGH, MAX or AUTO. AUTO is
+// the default: the game reads the device hints and picks a preset that fits,
+// and adaptive resolution still lowers the render scale if frames get slow.
+// Phones are no longer locked to LOW: a strong phone can run HIGH or MAX too.
+const GRAPHICS_SETTINGS = ['auto', 'low', 'medium', 'high', 'max'];
+function graphicsSettingFor(value) {
+  return GRAPHICS_SETTINGS.includes(value) ? value : 'auto';
+}
+function resolveAutoQuality() {
+  let cores = 0;
+  let memory = 0;
+  try {
+    cores = Number(navigator.hardwareConcurrency) || 0;
+    memory = Number(navigator.deviceMemory) || 0;
+  } catch { /* device hints are optional */ }
+  const weak = (memory > 0 && memory <= 2) || (cores > 0 && cores <= 4);
+  const strong = (memory === 0 || memory >= 6) && (cores === 0 || cores >= 8);
+  if (deviceProfile.mobile) {
+    if (weak) return 'low';
+    return strong ? 'high' : 'medium';
+  }
+  if (weak) return 'medium';
+  return strong ? 'max' : 'high';
+}
+let graphicsSetting = 'auto';
+let graphicsQuality = 'medium';
+function applyGraphicsSettingValue(value) {
+  graphicsSetting = graphicsSettingFor(value);
+  graphicsQuality = graphicsSetting === 'auto' ? resolveAutoQuality() : graphicsSetting;
+}
+applyGraphicsSettingValue('auto');
 try {
   const savedGraphicsQuality = cgStore.getItem('tr-graphics-quality');
-  if (savedGraphicsQuality) graphicsQuality = qualityForDevice(savedGraphicsQuality);
+  if (savedGraphicsQuality) applyGraphicsSettingValue(savedGraphicsQuality);
 } catch { /* Graphics preferences are optional. */ }
 // Adaptive resolution: lower the render scale when the frame rate drops and
 // raise it again when there is headroom. The player can turn it off.
@@ -167,7 +223,7 @@ renderer.toneMappingExposure = 1.06;
 // chromatic fringing, vignette, bloom). See photographic.js.
 // Phones draw straight to the screen: no half-float scene buffer, no MSAA
 // target and no full-screen lens pass.
-const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure * 0.78, enabled: !deviceProfile.mobile });
+const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure * 0.78, enabled: graphicsQuality !== 'low' });
 window.__photo = photo;
 
 let renderSampleFrames = 0;
@@ -233,6 +289,12 @@ const skyFill = new THREE.DirectionalLight(0x9dbcd8, 0.55);
 skyFill.position.set(34, 16, -24);
 skyFill.castShadow = false;
 scene.add(skyFill);
+// Ground bounce: light reflected up from the land and the sea. It moves with
+// the dynamic sun and keeps the underside of wings and hulls from going black.
+const groundBounce = new THREE.DirectionalLight(0x6f8794, 0.2);
+groundBounce.position.set(12, -30, 10);
+groundBounce.castShadow = false;
+scene.add(groundBounce);
 
 // --- sky ---------------------------------------------------------------------
 // A flat background colour reads as a wall from the air, so the sky is a real
@@ -466,8 +528,14 @@ let burstCooldown = 9;
 let cameraShake = 0;
 let audioContext;
 let engineOscillator;
+let engineSubOscillator;
+let engineNoiseSource;
+let engineNoiseFilter;
+let engineNoiseGain;
 let engineGain;
 let engineFilter;
+let masterGain;
+let audioNoiseBuffer;
 let nearMissChain = 0;
 let hitCooldown = 0;
 let playerHealth = 100;
@@ -561,9 +629,9 @@ const FLIGHT = {
   clMax: 1.42,            // clean CLmax
   cd0: 0.030,             // parasitic drag, clean
   inducedK: 0.048,        // induced drag factor
-  gearCd: 0.022,          // extra drag with the gear down
-  flapCd: 0.055,          // extra drag at full flap
-  flapCl: 0.42,           // extra CL (and CLmax) at full flap
+  gearCd: 0,              // flaps and gear are removed: no drag and no lift change
+  flapCd: 0,              // kept at zero so the old flap code is neutral
+  flapCl: 0,              // kept at zero so the old flap code is neutral
   power: 110000,          // W at the prop shaft (~150 hp)
   propEfficiency: 0.80,
   staticThrust: 3800,     // N at zero airspeed
@@ -1183,7 +1251,7 @@ function installSkyHdri() {
     console.info('Sky supplied by the HDR panorama:', SKY_HDRI_URL);
   }, undefined, (error) => console.warn('HDR sky unavailable; keeping the painted dome.', error));
 }
-installSkyHdri();
+// installSkyHdri() is called after the loading screen closes so the menu opens sooner.
 const roadMat = new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.94 });
 const whiteLine = material(0xe4e1d3, 0.82);
 const yellowLine = material(0xf0c94a, 0.8);
@@ -2046,7 +2114,9 @@ function finishLoadingScreen() {
   // the online hub. The old menu stays as a fallback if the new module did not load.
   if (window.__arenaUI?.boot) window.__arenaUI.boot();
   else $('main-menu').classList.remove('hidden');
-  scheduleVehicleModelLoads();
+  // The sky panorama is not needed for the menu: fetch it after the menu has
+  // painted so its 5 MB download never delays the city map.
+  setTimeout(() => { try { installSkyHdri(); } catch { /* the painted sky stays */ } }, 1200);
   probeProxyNetwork();
 }
 // glTF models are cached once (18 MB city + vehicles), so a repeat visit parses
@@ -2100,21 +2170,13 @@ let vehicleModelLoadsScheduled = false;
 function scheduleVehicleModelLoads() {
   if (vehicleModelLoadsScheduled) return;
   vehicleModelLoadsScheduled = true;
-  // Phones keep the light procedural cars. The 16 MB traffic fleet decodes to
-  // about 160 MB of textures, and the detailed player car adds more on top of
-  // the city and aircraft, which is more than a mobile browser can hold.
-  if (deviceProfile.mobile) {
-    trafficLoadFinished = true;
-    roadsideLoadFinished = true;
-    return;
-  }
-  // Let the menu paint and the first flight start before these downloads begin.
-  window.setTimeout(() => {
-    vehicleAssetsAllowed = true;
-    if (player) applyPlayerCar(selectedCar);
-    loadTrafficModels();
-    loadRoadsideModels();
-  }, 1200);
+  // The car models are removed from the game, so there is nothing to fetch:
+  // no Lexus player car, no traffic fleet and no roadside car props. The
+  // city, the airport and the aircraft are the whole model set.
+  vehicleAssetsAllowed = false;
+  starterLoadFinished = true;
+  trafficLoadFinished = true;
+  roadsideLoadFinished = true;
 }
 
 function loadStarterModel() {
@@ -3409,7 +3471,7 @@ set('road-mode-toggle', 'ONE WAY', true);
 
 const soundLive = gameAudioAllowed();
 set('sound-toggle', soundLive ? 'ON' : 'OFF', soundLive);
-$('graphics-quality').value=graphicsQuality;
+$('graphics-quality').value=graphicsSetting;
 $('road-mode-note').textContent = roadMode === 'one-way'
 ? 'All four lanes travel in your direction.'
 : 'Two lanes each way with a double-yellow divider.';
@@ -3459,11 +3521,11 @@ window.__cityQuality = (value) => {
     triangles: renderer.info.render.triangles
   };
 };
-function applyGraphicsQuality(value=graphicsQuality) {
-  if (deviceProfile.mobile) value = 'low';
-  if(!Object.prototype.hasOwnProperty.call(GRAPHICS_QUALITY_PRESETS,value))return;
-  graphicsQuality=value;
-  save('tr-graphics-quality',graphicsQuality);
+function applyGraphicsQuality(value=graphicsSetting) {
+  const wanted=graphicsSettingFor(value);
+  const changed=wanted!==graphicsSetting;
+  applyGraphicsSettingValue(wanted);
+  save('tr-graphics-quality',graphicsSetting);
   const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
   renderPixelRatio=initialRenderPixelRatio(preset);
   renderer.setPixelRatio(renderPixelRatio);
@@ -3492,13 +3554,16 @@ function applyGraphicsQuality(value=graphicsQuality) {
     if(object.isMesh&&object.userData.graphicsShadowReceiver) object.receiveShadow=shadowsEnabled;
   });
   renderer.toneMappingExposure=preset.exposure;
+  photo.setEnabled(graphicsQuality !== 'low');
   photo.setQuality(graphicsQuality);
   photo.setExposure(preset.exposure * 0.78);
   photo.resize();
   cityVegetationCullTimer=0;
   applySurfaceAnisotropy(true);
+  if(dynamicLighting) applyDynamicLighting();
   syncSettings();
   resize();
+  if(changed) window.dispatchEvent(new CustomEvent('opensky:graphics',{detail:{setting:graphicsSetting,quality:graphicsQuality}}));
 }
 function updateShadowAnchor() {
   // In the cockpit the shadow box follows the aircraft, not the parked car, so
@@ -3609,7 +3674,6 @@ for (const particle of particles) scene.remove(particle.mesh);
 particles.length = 0;
 $('score').textContent = '0';
 $('speed').textContent = '0';
-$('nitro-fill').style.width = '100%';
 $('speed-lines').style.opacity = '0';
 running = true;
 paused = false;
@@ -3720,49 +3784,147 @@ if (!gameAudioAllowed() || audioContext) return;
 const AudioClass = window.AudioContext || window.webkitAudioContext;
 if (!AudioClass) return;
 audioContext = new AudioClass();
+// A master bus with gentle compression keeps layered sounds from clipping.
+masterGain = audioContext.createGain();
+masterGain.gain.value = 0.9;
+const compressor = audioContext.createDynamicsCompressor();
+compressor.threshold.value = -14;
+compressor.knee.value = 18;
+compressor.ratio.value = 5;
+compressor.attack.value = 0.004;
+compressor.release.value = 0.16;
+masterGain.connect(compressor).connect(audioContext.destination);
+// One shared noise buffer feeds the engine wash, gunfire and explosions.
+const length = Math.floor(audioContext.sampleRate * 1.2);
+audioNoiseBuffer = audioContext.createBuffer(1, length, audioContext.sampleRate);
+const data = audioNoiseBuffer.getChannelData(0);
+let brown = 0;
+for (let i = 0; i < length; i++) {
+  const white = Math.random() * 2 - 1;
+  brown = brown * 0.55 + white * 0.45;
+  data[i] = white * 0.65 + brown * 0.35;
+}
+// Engine: a sawtooth core and a soft sub oscillator through one low-pass
+// filter, plus a band-passed noise layer for prop wash or jet hiss.
 engineOscillator = audioContext.createOscillator();
 engineOscillator.type = 'sawtooth';
+engineSubOscillator = audioContext.createOscillator();
+engineSubOscillator.type = 'triangle';
 engineFilter = audioContext.createBiquadFilter();
 engineFilter.type = 'lowpass';
 engineFilter.frequency.value = 190;
+engineFilter.Q.value = 0.9;
 engineGain = audioContext.createGain();
 engineGain.gain.value = 0;
-engineOscillator.connect(engineFilter).connect(engineGain).connect(audioContext.destination);
+engineOscillator.connect(engineFilter);
+engineSubOscillator.connect(engineFilter);
+engineFilter.connect(engineGain).connect(masterGain);
 engineOscillator.start();
+engineSubOscillator.start();
+engineNoiseSource = audioContext.createBufferSource();
+engineNoiseSource.buffer = audioNoiseBuffer;
+engineNoiseSource.loop = true;
+engineNoiseFilter = audioContext.createBiquadFilter();
+engineNoiseFilter.type = 'bandpass';
+engineNoiseFilter.frequency.value = 420;
+engineNoiseFilter.Q.value = 0.7;
+engineNoiseGain = audioContext.createGain();
+engineNoiseGain.gain.value = 0;
+engineNoiseSource.connect(engineNoiseFilter).connect(engineNoiseGain).connect(masterGain);
+engineNoiseSource.start();
 }
+// Every cue goes through one layered synth: a filtered main tone, a quiet
+// octave harmonic for body, an attack/decay envelope and, on low or long
+// hits, a short filtered noise burst for punch.
 function playTone(frequency, duration, type = 'sine', volume = 0.06) {
 if (!gameAudioAllowed()) return;
 initAudio();
-if (!audioContext) return;
-const oscillator = audioContext.createOscillator();
-const gain = audioContext.createGain();
-oscillator.type = type;
-oscillator.frequency.value = frequency;
-gain.gain.setValueAtTime(volume, audioContext.currentTime);
-gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
-oscillator.connect(gain).connect(audioContext.destination);
-oscillator.start();
-oscillator.stop(audioContext.currentTime + duration);
+if (!audioContext || !masterGain) return;
+const now = audioContext.currentTime;
+const freq = Math.max(20, Number(frequency) || 440);
+const length = Math.max(0.02, Number(duration) || 0.1);
+const level = Math.max(0.0005, Number(volume) || 0.05);
+const filter = audioContext.createBiquadFilter();
+filter.type = 'lowpass';
+filter.frequency.setValueAtTime(Math.min(12000, Math.max(500, freq * 7)), now);
+filter.frequency.exponentialRampToValueAtTime(Math.min(6000, Math.max(220, freq * 2.2)), now + length);
+filter.Q.value = 0.8;
+const envelope = audioContext.createGain();
+envelope.gain.setValueAtTime(0.0001, now);
+envelope.gain.linearRampToValueAtTime(level, now + Math.min(0.012, length * 0.25));
+envelope.gain.exponentialRampToValueAtTime(0.0008, now + length);
+filter.connect(envelope).connect(masterGain);
+const main = audioContext.createOscillator();
+main.type = type;
+main.frequency.setValueAtTime(freq, now);
+// Short tones pitch down slightly at the end, which reads as a strike or a beep.
+if (type === 'sawtooth' || type === 'square') main.frequency.exponentialRampToValueAtTime(Math.max(24, freq * 0.86), now + length);
+main.connect(filter);
+main.start(now);
+main.stop(now + length + 0.02);
+// A quiet octave above adds a metallic shimmer without changing the note.
+const upper = audioContext.createOscillator();
+upper.type = 'sine';
+upper.frequency.setValueAtTime(Math.min(9000, freq * 2), now);
+const upperGain = audioContext.createGain();
+upperGain.gain.setValueAtTime(level * 0.24, now);
+upperGain.gain.exponentialRampToValueAtTime(0.0005, now + length * 0.8);
+upper.connect(upperGain).connect(masterGain);
+upper.start(now);
+upper.stop(now + length + 0.02);
+// Low or long hits get filtered noise: explosions, crashes, heavy impacts.
+if (audioNoiseBuffer && (freq <= 240 || type === 'sawtooth')) {
+  const burstLength = Math.min(length, 0.55);
+  const burst = audioContext.createBufferSource();
+  burst.buffer = audioNoiseBuffer;
+  const burstFilter = audioContext.createBiquadFilter();
+  burstFilter.type = 'bandpass';
+  burstFilter.frequency.setValueAtTime(Math.min(2600, Math.max(180, freq * 5)), now);
+  burstFilter.Q.value = 0.6;
+  const burstGain = audioContext.createGain();
+  burstGain.gain.setValueAtTime(level * (freq <= 200 ? 1.5 : 0.7), now);
+  burstGain.gain.exponentialRampToValueAtTime(0.0005, now + burstLength);
+  burst.connect(burstFilter).connect(burstGain).connect(masterGain);
+  burst.start(now, Math.random() * 0.4, burstLength + 0.02);
+}
 }
 function updateAudio() {
 if (!audioContext || !engineOscillator) return;
 if (!gameAudioAllowed()) {
   engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+  engineNoiseGain?.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
   return;
 }
 if (audioContext.state === 'suspended') audioContext.resume();
+const now = audioContext.currentTime;
 if (flightModeActive) {
+  const spec = selectedPlaneSpec();
+  const jet = !!spec.jet;
   // Prop RPM follows the throttle, not the airspeed: the note rises as the
-  // engine spools up and only lightly with forward speed.
+  // engine spools up and only lightly with forward speed. Jets get a wider,
+  // brighter whine and a louder hiss layer.
   const rpm = 0.2 + flightThrottle * 0.8;
-  engineOscillator.frequency.setTargetAtTime(50 + rpm * 46 + planeTas * 0.12, audioContext.currentTime, 0.12);
-  engineFilter.frequency.setTargetAtTime(150 + rpm * 240, audioContext.currentTime, 0.14);
-  engineGain.gain.setTargetAtTime(running ? 0.012 + flightThrottle * 0.018 : 0, audioContext.currentTime, 0.14);
+  const base = (jet ? 58 : 44) + rpm * (jet ? 96 : 52) + Math.abs(planeTas) * 0.1;
+  engineOscillator.frequency.setTargetAtTime(base, now, 0.12);
+  engineSubOscillator?.frequency.setTargetAtTime(base * 0.5, now, 0.14);
+  engineFilter.frequency.setTargetAtTime((jet ? 220 : 140) + rpm * (jet ? 720 : 260) + Math.abs(planeTas) * 1.8, now, 0.14);
+  engineFilter.Q.setTargetAtTime(jet ? 1.6 : 0.8, now, 0.2);
+  engineGain.gain.setTargetAtTime(running ? (jet ? 0.010 : 0.014) + flightThrottle * 0.02 : 0, now, 0.14);
+  if (engineNoiseGain && engineNoiseFilter) {
+    engineNoiseFilter.frequency.setTargetAtTime(jet ? 1900 + rpm * 2600 : 360 + rpm * 420, now, 0.15);
+    engineNoiseFilter.Q.setTargetAtTime(jet ? 0.5 : 0.9, now, 0.2);
+    engineNoiseGain.gain.setTargetAtTime(running ? (jet ? 0.012 + flightThrottle * 0.02 : 0.005 + rpm * 0.006) : 0, now, 0.15);
+  }
   return;
 }
-engineOscillator.frequency.setTargetAtTime(48 + actualSpeed + (nitroActive ? 25 : 0), audioContext.currentTime, 0.1);
-engineFilter.frequency.setTargetAtTime(140 + actualSpeed * 1.2, audioContext.currentTime, 0.12);
-engineGain.gain.setTargetAtTime(running ? (nitroActive ? 0.04 : 0.02) : 0, audioContext.currentTime, 0.12);
+engineOscillator.frequency.setTargetAtTime(46 + actualSpeed, now, 0.1);
+engineSubOscillator?.frequency.setTargetAtTime(23 + actualSpeed * 0.5, now, 0.12);
+engineFilter.frequency.setTargetAtTime(140 + actualSpeed * 1.4, now, 0.12);
+engineGain.gain.setTargetAtTime(running ? 0.02 : 0, now, 0.12);
+if (engineNoiseGain && engineNoiseFilter) {
+  engineNoiseFilter.frequency.setTargetAtTime(340 + actualSpeed * 2.2, now, 0.12);
+  engineNoiseGain.gain.setTargetAtTime(running ? 0.006 : 0, now, 0.12);
+}
 }
 // --- dynamic lighting -------------------------------------------------------
 // The sun crosses the sky while the game runs. Its height sets the strength
@@ -3788,6 +3950,12 @@ const dynamicHemiNightGround = new THREE.Color(0x10161f);
 const dynamicCloudDay = new THREE.Color(0xffffff);
 const dynamicCloudDusk = new THREE.Color(0xffb27a);
 const dynamicCloudNight = new THREE.Color(0x3a4660);
+const dynamicSkyFillDay = new THREE.Color(0x9dbcd8);
+const dynamicSkyFillDusk = new THREE.Color(0xffb07a);
+const dynamicSkyFillNight = new THREE.Color(0x3a5180);
+const dynamicBounceDay = new THREE.Color(0x6f8794);
+const dynamicBounceDusk = new THREE.Color(0x8a5a48);
+const dynamicBounceNight = new THREE.Color(0x18243c);
 function blendDynamicColor(target, day, dusk, night, dayK, duskK, nightK) {
   const total = Math.max(0.0001, dayK + duskK + nightK);
   target.setRGB(
@@ -3843,8 +4011,19 @@ function applyDynamicLighting() {
   blendDynamicColor(hemi.groundColor, dynamicHemiDayGround, dynamicHemiDuskGround, dynamicHemiNightGround, dayK, duskK, nightK);
   hemi.intensity = (1.0 * dayK + 0.82 * duskK + 0.44 * nightK) / totalK;
   skyFill.intensity = (0.55 * dayK + 0.4 * duskK + 0.14 * nightK) / totalK;
+  // The fill light follows the sun across the sky and turns from blue daylight
+  // to warm dusk to a faint moonlit blue at night.
+  skyFill.position.set(sunDir.x * 60, Math.max(10, sunDir.y * 55), sunDir.z * 60 - 20);
+  blendDynamicColor(skyFill.color, dynamicSkyFillDay, dynamicSkyFillDusk, dynamicSkyFillNight, dayK, duskK, nightK);
+  if (groundBounce) {
+    groundBounce.position.set(-sunDir.x * 40, -30, -sunDir.z * 40);
+    blendDynamicColor(groundBounce.color, dynamicBounceDay, dynamicBounceDusk, dynamicBounceNight, dayK, duskK, nightK);
+    groundBounce.intensity = (0.26 * dayK + 0.32 * duskK + 0.16 * nightK) / totalK;
+  }
   scene.environmentIntensity = (skyHdri ? 0.85 : 0.62) * (0.3 + 0.7 * daylight);
   photo.setExposure(preset.exposure * 0.78 * THREE.MathUtils.lerp(0.94, 1.0, daylight));
+  // Without the photographic pass (LOW) the renderer tone mapping sets the look.
+  renderer.toneMappingExposure = preset.exposure * THREE.MathUtils.lerp(0.92, 1.0, daylight);
   if (cityCloudBanks.length) {
     const cloud = cityCloudBanks[0].material;
     if (cloud?.color) {
@@ -3883,6 +4062,10 @@ hemi.intensity = skyHdri ? 0.66 : 1.45;
 sun.intensity = skyHdri ? 2.35 : 2.6;
 sun.color.set(0xffd8ae);
 skyFill.intensity = 0.55;
+skyFill.position.set(34, 16, -24);
+skyFill.color.set(0x9dbcd8);
+if (groundBounce) groundBounce.intensity = 0;
+renderer.toneMappingExposure = GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure;
 skyUniforms.uNight.value = 0;
 skyUniforms.uSunPower.value = 1;
 skyUniforms.uSunDir.value.set(-18, 30, 14).normalize();
@@ -6002,7 +6185,7 @@ function createOpenCityWorld() {
     try {
       performance.mark('city-map-parsed');
       const map = gltf.scene;
-      if (deviceProfile.mobile) shrinkModelTextures(map, MOBILE_CITY_TEXTURE_LIMIT);
+      if (deviceProfile.mobile && graphicsQuality === 'low') shrinkModelTextures(map, MOBILE_CITY_TEXTURE_LIMIT);
       map.name = 'Drive_For_Speed_City';
       map.updateMatrixWorld(true);
       const sourceBounds = new THREE.Box3().setFromObject(map);
@@ -7800,8 +7983,6 @@ function updateOpenCity(dt,stats) {
   updateProgression();
   $('score').textContent=Math.floor(score).toLocaleString();
   $('speed').textContent=Math.round(actualSpeed).toString();
-  $('nitro-fill').style.width=nitro+'%';
-  $('nitro-label').textContent=nitroActive?'BOOST':nitro>99?'READY':'CHARGING';
   $('speed-lines').style.opacity=String(fast*0.35);
   updateAudio();
 }
@@ -7873,8 +8054,6 @@ updateHealthHudVisibility();
 updateProgression();
 $('score').textContent = Math.floor(score).toLocaleString();
 $('speed').textContent = Math.round(actualSpeed).toString();
-$('nitro-fill').style.width = nitro + '%';
-$('nitro-label').textContent = nitroActive ? 'BOOST' : nitro > 99 ? 'READY' : 'CHARGING';
 const fast = THREE.MathUtils.clamp(actualSpeed / Math.max(1, spec.maxSpeed), 0, 1);
 updateCamera(dt, fast);
 $('speed-lines').style.opacity = String(fast * 0.55);
@@ -7987,7 +8166,6 @@ if (key === 's' || key === 'arrowdown') {
   if (stickFlying) setControl('pitchUp', true); else setControl('brake', true);
 }
 if (key === ' ') setControl('drift', true);
-if (key === 'shift') setControl('nitro', true);
 // R is the thrust-reverser mode: hold it on the ground to slow after landing
 // or to push back from the strip. It does nothing once airborne.
 if (key === 'r') {
@@ -8005,9 +8183,6 @@ if (key === 'f' && running && cityWorldReady && !event.repeat) {
   } else exitCityVehicle();
 }
 if (flightModeActive && running && !event.repeat) {
-  if (key === 'z') { stepFlightFlaps(1); return; }
-  if (key === 'x') { stepFlightFlaps(-1); return; }
-  if (key === 'g') { toggleFlightGear(); return; }
   if (key === ',') { stepFlightTrim(1); return; }
   if (key === '.') { stepFlightTrim(-1); return; }
 }
@@ -8031,7 +8206,6 @@ if (key === 'e') setControl('rudderRight', false);
 if (key === 'w' || key === 'arrowup') { setControl('accelerate', false); setControl('pitchDown', false); }
 if (key === 's' || key === 'arrowdown') { setControl('brake', false); setControl('pitchUp', false); }
 if (key === ' ') setControl('drift', false);
-if (key === 'shift') setControl('nitro', false);
 if (key === 'r') setControl('reverse', false);
 });
 window.addEventListener('blur', () => Object.keys(keys).forEach((key) => { keys[key] = false; }));
@@ -11678,7 +11852,7 @@ function ensureFlightHud() {
       '</div>' +
       '<div class="fh-clockwrap">' +
         '<div class="fh-clockrow"><span class="fh-chev fh-chev-l"></span><b id="fh-clock">0:00</b><span class="fh-chev fh-chev-r"></span></div>' +
-        '<div class="fh-gauge"><i id="fh-thr-fill"></i><i id="fh-boost-fill"></i></div>' +
+        '<div class="fh-gauge"><i id="fh-thr-fill"></i></div>' +
         '<div class="fh-statrow"><b id="fh-status">PARKED</b><span id="fh-stall">STALL</span><span id="fh-assist" class="fh-assist-badge">ASSIST</span></div>' +
       '</div>' +
       '<div class="fh-counters"><span>&lozenge; <b id="fh-credits">0</b></span><span>&#9733; <b id="fh-xp">0</b></span></div>' +
@@ -11692,17 +11866,12 @@ function ensureFlightHud() {
       '<div class="fh-dial-ring"><div><b id="fh-thr">0</b><small>% THR</small></div><i class="fh-needle" id="fh-needle-thr"></i></div>' +
       '<div class="fh-dial-sub"><span>HDG <b id="fh-hdg">000</b></span><span>G <b id="fh-g">1.0</b></span><span>AOA <b id="fh-aoa">0</b></span></div>' +
     '</div>' +
-    '<div class="fh-abilities">' +
-      '<div class="fh-ability"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13h20M4 17h16M9 9l3-6 3 6"/></svg><b id="fh-abi-flaps">0&deg;</b><small>FLAPS</small></div>' +
-      '<div class="fh-ability"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg><b id="fh-abi-gear">DN</b><small>GEAR</small></div>' +
-      '<div class="fh-ability" id="fh-abi-boost-tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L5 14h6l-1 8 8-12h-6l1-8z"/></svg><b id="fh-abi-boost">100</b><small>BOOST</small></div>' +
-    '</div>' +
     '<div class="fh-contract hidden" id="fh-contract">' +
       '<div class="fh-contract-top"><small id="fh-contract-label">CONTRACT</small><span class="fh-contract-reward" id="fh-contract-reward">◆ 0</span></div>' +
       '<div class="fh-contract-route" id="fh-contract-route">→ DESTINATION</div>' +
       '<div class="fh-contract-next"><span id="fh-contract-next-label">DIRECT TO DESTINATION</span><b id="fh-contract-range">--</b><i id="fh-contract-dir"></i></div>' +
     '</div>' +
-    '<div class="fh-config" id="fh-config">FLAPS 0&deg; &middot; GEAR DOWN &middot; TRIM 0</div>' +
+    '<div class="fh-config" id="fh-config">TRIM 0</div>' +
     '<div class="fh-nav" id="fh-nav">' +
       '<span>NEAREST STRIP</span>' +
       '<b id="fh-nav-name">CITY AIRPORT</b>' +
@@ -11734,10 +11903,6 @@ function ensureFlightHud() {
     clock: document.getElementById('fh-clock'),
     needleIas: document.getElementById('fh-needle-ias'),
     needleThr: document.getElementById('fh-needle-thr'),
-    abiFlaps: document.getElementById('fh-abi-flaps'),
-    abiGear: document.getElementById('fh-abi-gear'),
-    abiBoost: document.getElementById('fh-abi-boost'),
-    abiBoostTile: document.getElementById('fh-abi-boost-tile'),
     config: document.getElementById('fh-config'),
     status: document.getElementById('fh-status'),
     stall: document.getElementById('fh-stall'),
@@ -11754,9 +11919,7 @@ function ensureFlightHud() {
     contractNextLabel: document.getElementById('fh-contract-next-label'),
     contractRange: document.getElementById('fh-contract-range'),
     contractDir: document.getElementById('fh-contract-dir'),
-    assist: document.getElementById('fh-assist'),
-    boostFill: document.getElementById('fh-boost-fill'),
-    boostNote: document.getElementById('fh-boost-note')
+    assist: document.getElementById('fh-assist')
   };
 }
 function setFlightHudVisible(visible) {
@@ -11782,13 +11945,6 @@ function tutorialTurnedDegrees() {
   return Math.abs(wrapAngle(planeHeading - tutorialHeadingRef)) * 180 / Math.PI;
 }
 const TUTORIAL_STEPS = [
-  {
-    title: 'FLAPS 10\u00B0',
-    text: 'Press Z, or the FLAPS button on a phone. Flaps add lift at low speed.',
-    value: () => planeFlaps * 30,
-    target: 10,
-    live: () => 'FLAPS ' + Math.round(planeFlaps * 30) + '\u00B0 / 10\u00B0'
-  },
   {
     title: 'FULL POWER',
     text: 'Press 8 for 80% throttle. Space is the wheel brake.',
@@ -11820,18 +11976,17 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'APPROACH',
-    text: 'Press 4 for 40% power, Z for flaps 20\u00B0, then descend below 900 ft.',
-    value: () => planeFlaps * 30,
-    target: 20,
-    done: () => planeFlaps * 30 >= 20 && flightThrottle <= 0.5 && tutorialAltitudeFt() <= 900,
-    // Three things have to be true together, so the bar is the average of the
-    // flaps, the power lever and the descent instead of the flaps alone.
+    text: 'Press 4 for 40% power, then descend below 900 ft.',
+    value: () => tutorialAltitudeFt(),
+    target: 900,
+    done: () => flightThrottle <= 0.5 && tutorialAltitudeFt() <= 900,
+    // Two things have to be true together, so the bar is the average of the
+    // power lever and the descent.
     progress: () => (
-      Math.min(1, planeFlaps * 30 / 20) +
       Math.min(1, Math.max(0, (0.5 - flightThrottle) / 0.5)) +
       Math.min(1, Math.max(0, (1500 - tutorialAltitudeFt()) / 600))
-    ) / 3,
-    live: () => 'FLAPS ' + Math.round(planeFlaps * 30) + '\u00B0 \u00B7 THR ' + Math.round(flightThrottle * 100) + '% \u00B7 ALT ' + Math.round(tutorialAltitudeFt()).toLocaleString() + ' FT'
+    ) / 2,
+    live: () => 'THR ' + Math.round(flightThrottle * 100) + '% \u00B7 ALT ' + Math.round(tutorialAltitudeFt()).toLocaleString() + ' FT'
   },
   {
     title: 'TOUCHDOWN',
@@ -11965,9 +12120,8 @@ function updateFlightHud() {
   setFlightHudText(flightHudFields.vs, (verticalFpm >= 0 ? '+' : '') + Math.round(verticalFpm));
   setFlightHudText(flightHudFields.hdg, String(heading).padStart(3, '0'));
   setFlightHudText(flightHudFields.thr, Math.round(flightThrottle * 100));
-  // The split bar under the clock is the throttle (green, growing from the
-  // left) and the boost reserve (amber, growing from the right).
-  flightHudFields.thrFill.style.width = (flightThrottle * 50).toFixed(1) + '%';
+  // The bar under the clock is the throttle, growing from the left.
+  flightHudFields.thrFill.style.width = (flightThrottle * 100).toFixed(1) + '%';
   setFlightHudText(flightHudFields.pilotName, multiplayerName || 'PILOT');
   setFlightHudText(flightHudFields.pilotCredits, credits.toLocaleString());
   setFlightHudText(flightHudFields.creditsNode, credits.toLocaleString());
@@ -11985,17 +12139,11 @@ function updateFlightHud() {
   setFlightHudText(flightHudFields.aoa, Math.round(planeAlpha * 180 / Math.PI));
   setFlightHudText(flightHudFields.g, planeGrounded ? '1.0' : planeLoadG.toFixed(1));
   flightHudFields.g.classList.toggle('hot', !planeGrounded && planeLoadG > FLIGHT.gLimit * 0.82);
-  const flapDegrees = Math.round(planeFlaps * 30);
   setFlightHudText(flightHudFields.config,
-    'FLAPS ' + flapDegrees + '\u00B0  \u00B7  GEAR ' + (planeGearDown ? 'DOWN' : 'UP') +
-    '  \u00B7  TRIM ' + (planeTrim > 0 ? '+' : '') + Math.round(planeTrim * 100) +
+    'TRIM ' + (planeTrim > 0 ? '+' : '') + Math.round(planeTrim * 100) +
     (keys.reverse ? '  \u00B7  REV' : '') +
     (Math.abs(planeBeta) > 0.05 ? '  \u00B7  SLIP ' + Math.round(Math.abs(planeBeta) * 57.3) + '\u00B0' : '') +
     (planeOverspeed ? '  \u00B7  OVERSPEED' : ''));
-  const touchFlaps = document.getElementById('ft-flaps');
-  if (touchFlaps) setFlightHudText(touchFlaps, 'FLAPS ' + flapDegrees);
-  const touchGear = document.getElementById('ft-gear');
-  if (touchGear) setFlightHudText(touchGear, 'GEAR ' + (planeGearDown ? 'DN' : 'UP'));
   const stalling = !planeGrounded &&
     (planeStalled || planeAlpha > FLIGHT.alphaStall * 0.86 || flightIas() < flightStallSpeed() * 1.02);
   flightHudFields.stall.classList.toggle('show', stalling);
@@ -12010,15 +12158,6 @@ function updateFlightHud() {
     setFlightHudText(flightHudFields.assist, pilotAssist ? 'ASSIST' : 'MANUAL');
     flightHudFields.assist.classList.toggle('off', !pilotAssist);
   }
-  if (flightHudFields.boostFill) {
-    flightHudFields.boostFill.style.width = (Math.max(0, Math.min(100, pilotBoost)) * 0.5).toFixed(1) + '%';
-  }
-  // The three tiles under the reticle: flaps, gear and boost, each with its
-  // live value in the place the shot puts the weapon counts.
-  setFlightHudText(flightHudFields.abiFlaps, flapDegrees + '\u00B0');
-  setFlightHudText(flightHudFields.abiGear, planeGearDown ? 'DN' : 'UP');
-  setFlightHudText(flightHudFields.abiBoost, String(Math.round(pilotBoost)));
-  if (flightHudFields.abiBoostTile) flightHudFields.abiBoostTile.classList.toggle('hot', pilotBoostActive);
   updateFlightNav();
   updatePilotHud();
 }
@@ -12727,6 +12866,17 @@ function updateMultiplayer(dt) {
     }, now);
   }
   netTick(now);
+  // Arena rooms hand netConnect the arena's own callbacks, so the peer() hint
+  // never fires there. Reconcile the drawn aircraft with the live peer list
+  // every frame: every pilot in the room gets an aircraft model, and every
+  // pilot who left loses it. Rivals are visible in arena matches again.
+  for (const [id, peer] of net.peers) {
+    if (peer.walking) continue;
+    if (!multiplayerRigs.has(id)) createMultiplayerRig(peer);
+  }
+  for (const id of [...multiplayerRigs.keys()]) {
+    if (!net.peers.has(id)) removeMultiplayerRig(id);
+  }
   // Remote aircraft are drawn a frame behind: the newest state is blended in
   // rather than snapped, so a 12 Hz feed still reads as smooth flight.
   const blend = 1 - Math.exp(-7 * dt);
@@ -12977,15 +13127,15 @@ function ensureWarfare() {
 // respawn, read the pose, and hear every shot. Nothing else is exposed.
 let arenaModeActive = false;
 let arenaWeaponHook = null;
-const ARENA_RING_RADIUS = 900;
+const ARENA_RING_RADIUS = 520;
 const ARENA_CEILING = 420;
-// The duel airspace: a visible round wall around the airport and a glowing roof
+// The duel airspace: a smaller round wall around the airport and a glowing roof
 // at the height the flight model already stops at. A pilot that reaches the
 // wall is pushed back inside and the nose is eased toward the city, so a 1v1
-// can never leave the arena behind.
-const ARENA_BARRIER_RADIUS = 1350;
-const ARENA_BARRIER_TOP = 620;
-const ARENA_BARRIER_WARN = 160;
+// can never leave the arena behind and the duel stays close.
+const ARENA_BARRIER_RADIUS = 780;
+const ARENA_BARRIER_TOP = 460;
+const ARENA_BARRIER_WARN = 130;
 let arenaBarrier = null;
 let arenaBarrierWarnAt = -10000;
 
@@ -13111,6 +13261,58 @@ function enforceArenaBarrier(rig, dt) {
 
 // Pilots start on a ring around the airport, all facing the middle, so the two
 // flights meet head on within a few seconds instead of hunting an empty sky.
+// Nearest rival aircraft relative to the camera, for the arena HUD marker.
+// nx, ny are screen coordinates (-1..1, y up) when the rival is in view; ax, ay
+// are a unit direction (x right, y up) toward the rival when it is off screen.
+function arenaRivalInfo(opponentIds) {
+  if (!cityPlaneRig) return null;
+  // When the arena passes the opposing roster ids, only those pilots count as
+  // rivals; other pilots waiting in the same room are ignored.
+  const allowed = Array.isArray(opponentIds) && opponentIds.length ? new Set(opponentIds.map(String)) : null;
+  let best = null;
+  for (const [id, rig] of multiplayerRigs) {
+    const peer = net.peers.get(id);
+    if (!peer || peer.walking) continue;
+    if (allowed && !allowed.has(String(id))) continue;
+    const dx = rig.position.x - cityPlaneRig.position.x;
+    const dy = rig.position.y - cityPlaneRig.position.y;
+    const dz = rig.position.z - cityPlaneRig.position.z;
+    const distance = Math.hypot(dx, dy, dz);
+    if (!best || distance < best.distance) best = { peer, rig, distance };
+  }
+  if (!best) return null;
+  const name = String(best.peer.name || 'RIVAL').toUpperCase().slice(0, 20);
+  camera.updateMatrixWorld();
+  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+  const local = best.rig.position.clone().applyMatrix4(camera.matrixWorldInverse);
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  const tanH = tanV * camera.aspect;
+  const forward = -local.z;
+  let nx = 0, ny = 0;
+  let onScreen = false;
+  if (forward > 0.5) {
+    nx = local.x / (forward * tanH);
+    ny = local.y / (forward * tanV);
+    onScreen = Math.abs(nx) <= 0.86 && Math.abs(ny) <= 0.8;
+  }
+  let ax = nx, ay = ny;
+  if (!onScreen) {
+    if (forward > 0.5) {
+      const len = Math.hypot(nx, ny) || 1;
+      ax = nx / len; ay = ny / len;
+    } else {
+      // Behind the camera: point to the side the rival is on, along the lower edge.
+      const side = local.x >= 0 ? 1 : -1;
+      const closeness = Math.abs(local.x) / (Math.abs(local.x) + Math.abs(local.z) + 0.001);
+      ax = side * (0.35 + closeness * 0.55);
+      ay = -Math.max(0.35, 0.9 - closeness * 0.4);
+      const len = Math.hypot(ax, ay) || 1;
+      ax /= len; ay /= len;
+    }
+  }
+  return { name, distance: best.distance, onScreen, nx, ny, ax, ay };
+}
+
 function arenaSpawn(index, count) {
   const base = cityAirport?.spawn || { x: 0, y: 4, z: 0 };
   const slots = Math.max(2, count || 2);
@@ -13147,7 +13349,7 @@ function placeArenaAircraft(spawn) {
   planeBeta = 0;
   flightElevator = 0;
   planeFlaps = 0;
-  planeGearDown = false;
+  planeGearDown = true;
   planeTrim = 0;
   planeLoadG = 1;
   planeStalled = false;
@@ -13263,6 +13465,7 @@ window.__openSky = {
   },
   arenaRespawn() { return respawnArenaFlight(); },
   arenaEnd() { stopArenaFlight(); },
+  arenaRival(ids) { return arenaRivalInfo(ids); },
   pose() { return arenaPose(); },
   stats() { return warfare ? warfare.getStats() : { hull: 100, gunAmmo: 640, missileAmmo: 6 }; },
   planeId() { try { return selectedPlaneSpec().id; } catch { return ''; } },
@@ -13335,14 +13538,14 @@ function enterFlightSim() {
   scene.fog.far = 1500;
   ensurePilotContract();
   pilotContractCooldown = 0;
-  pilotBoost = 100;
+  pilotBoost = 0;
   updateFlightHud();
   ensureWarfare()?.setActive(true);
   updateHealthHudVisibility();
   const job = pilotContract
     ? 'CONTRACT · ' + pilotLoadText(pilotContract) + ' → ' + pilotContract.destination + ' · ' + pilotDistanceLabel(pilotContractDistance(pilotContract)) + ' · LAND TO GET PAID'
     : 'CLEARED FOR TAKEOFF';
-  showCityHint(job + ' · HOLD \u2191 · ROTATE 58 KT · SHIFT BOOST', 6000);
+  showCityHint(job + ' · HOLD \u2191 · ROTATE 58 KT', 6000);
   if (tutorialRequested) beginTutorial();
   return true;
 }
@@ -13851,8 +14054,6 @@ function updateCityDrivingHud(dt,speedKmh,stats) {
   const fast=THREE.MathUtils.clamp(speedKmh/Math.max(1,stats.maxSpeed),0,1);
   $('score').textContent=Math.floor(score).toLocaleString();
   $('speed').textContent=Math.round(speedKmh).toString();
-  $('nitro-fill').style.width=nitro+'%';
-  $('nitro-label').textContent=nitroActive?'BOOST':nitro>99?'READY':'CHARGING';
   $('speed-lines').style.opacity=String(fast*0.5);
   updateCityVehicleHint(dt);
   updateCityMinimap(dt);
@@ -14063,13 +14264,12 @@ function flightThrust(tas, rho) {
   if (flightThrottle <= 0) return 0;
   // A piston prop makes roughly constant shaft power: static thrust is capped,
   // then T = eta*P/V once the aircraft is moving. The hangar's engine levels,
-  // the selected airframe and the arcade boost all scale that same curve.
+  // the selected airframe all scale that same curve.
   const available = FLIGHT.propEfficiency * FLIGHT.power / Math.max(tas, 4.5);
   const engineLevel = 1 + planeUpgradeLevels.engine * 0.07;
   const aircraft = selectedPlaneSpec();
-  const boost = pilotBoostActive ? 1.6 : 1;
   return flightThrottle * Math.min(FLIGHT.staticThrust, available) *
-    (rho / FLIGHT_RHO0) * engineLevel * aircraft.thrust * boost;
+    (rho / FLIGHT_RHO0) * engineLevel * aircraft.thrust;
 }
 function flightIas() {
   return planeTas * Math.sqrt(flightAirDensity(planeAltitude) / FLIGHT_RHO0);
@@ -14149,10 +14349,9 @@ function updateCityAircraft(dt, stats) {
   if (keys.accelerate) setFlightThrottle(flightThrottle + 0.55 * dt);
   if (keys.brake) setFlightThrottle(flightThrottle - 0.8 * dt);
   flightTime += dt;
-  // Arcade boost: a short burst of extra thrust that recharges in flight. It
-  // only works in the air, so it cannot be used to skip the takeoff roll.
-  pilotBoostActive = !!(keys.nitro && pilotBoost > 0 && !planeGrounded);
-  pilotBoost = THREE.MathUtils.clamp(pilotBoost + (pilotBoostActive ? -34 : 9) * dt, 0, 100);
+  // Boost is removed: there is no boost thrust, no reserve and no boost key.
+  pilotBoostActive = false;
+  pilotBoost = 0;
   const rho = flightAirDensity(planeAltitude);
   const weight = FLIGHT.mass * 9.81;
 
@@ -14379,15 +14578,6 @@ function updateCityAircraft(dt, stats) {
     const waterYHere = cityWaterHeightAt(rig.position.x, rig.position.z);
     const overWaterHere = waterYHere !== null && (groundYHere === null || waterYHere > groundYHere + 0.4);
     const surfaceY = overWaterHere ? waterYHere : (groundYHere ?? citySafeGroundY(rig.position.x, rig.position.z));
-    // Assist drops the gear automatically on a low approach, so a new player
-    // does not lose a contract to a gear-up landing.
-    if (pilotAssist && !planeGearDown && !planeGrounded && planeAltitude - surfaceY < 95 &&
-        flightIas() < 72 && flightTime - pilotGearHintAt > 10) {
-      planeGearDown = true;
-      pilotGearHintAt = flightTime;
-      playTone(165, 0.3, 'sawtooth', 0.035);
-      showCityHint('PILOT ASSIST · GEAR AUTO-DOWN', 1800);
-    }
     const groundEffect = THREE.MathUtils.clamp(1 - Math.max(0, planeAltitude - surfaceY) / FLIGHT.wingSpan, 0, 1);
 
     const q = 0.5 * rho * planeTas * planeTas;
@@ -14413,9 +14603,7 @@ function updateCityAircraft(dt, stats) {
       Math.abs(planeBeta) * 0.12 +
       (planeStalled ? 0.055 + separation * 0.7 : 0);
     const lift = q * FLIGHT.wingArea * cl * (1 + 0.04 * groundEffect);
-    // Boost also cleans up the drag a little, so the arcade burst is felt as a
-    // surge rather than a small trim change at cruise speed.
-    const drag = q * FLIGHT.wingArea * cd * selectedPlaneSpec().drag * (pilotBoostActive ? 0.84 : 1);
+    const drag = q * FLIGHT.wingArea * cd * selectedPlaneSpec().drag;
     const thrust = flightThrust(planeTas, rho);
     planeLoadG = lift / weight;
     planeOverspeed = flightIas() > FLIGHT.vne;
@@ -14533,7 +14721,6 @@ function updateCityAircraft(dt, stats) {
       // Level flight into an island cliff leaves the aircraft below the plateau
       // it just found; snapping up was a free landing on rock.
       if (planeAltitude < landingY - 0.8) { crashCityAircraft('TERRAIN IMPACT'); return; }
-      if (!planeGearDown) { crashCityAircraft('GEAR-UP LANDING'); return; }
       // A real touchdown is judged in feet per minute: a light single greases
       // under about 180 fpm, a firm arrival is 600 fpm and past 1000 fpm the
       // gear gives up. Sideload is judged too, because rolling sideways onto
@@ -14653,7 +14840,7 @@ function updateCityAircraft(dt, stats) {
   updatePilotRoute(dt);
   updatePilotMissions(dt);
   const airspeedFactor = THREE.MathUtils.clamp((flightIas() - 42) / 48, 0, 1);
-  $('speed-lines').style.opacity = String(airspeedFactor * 0.22 + (pilotBoostActive ? 0.26 : 0));
+  $('speed-lines').style.opacity = String(airspeedFactor * 0.22);
   updateFlightHud();
   if (warfare) warfare.update(dt);
   updateTutorial();
@@ -14667,8 +14854,6 @@ if (modePicker) modePicker.style.display = 'none';
 gameMode = 'escape';
 save('tr-game-mode', 'escape');
 setPlayerPoliceLights(false);
-$('ft-flaps')?.addEventListener('click', () => { if (flightModeActive) cycleFlightFlaps(); });
-$('ft-gear')?.addEventListener('click', () => { if (flightModeActive) toggleFlightGear(); });
 $('ft-trim-up')?.addEventListener('click', () => { if (flightModeActive) stepFlightTrim(1); });
 $('ft-trim-down')?.addEventListener('click', () => { if (flightModeActive) stepFlightTrim(-1); });
 $('menu-play').addEventListener('click', startGame);
@@ -14823,7 +15008,7 @@ function updatePhone(){
   soundButton.classList.toggle('active',soundLive);
   autoButton.textContent=autoAccel?'ON':'OFF';
   autoButton.classList.toggle('active',autoAccel);
-  $('phone-quality').value=graphicsQuality;
+  $('phone-quality').value=graphicsSetting;
   const adaptiveButton=$('phone-adaptive');
   if(adaptiveButton){
     adaptiveButton.textContent=adaptiveResolution?'ON':'OFF';
@@ -15167,7 +15352,7 @@ setTimeout(applyPavedWear, 4000);
 cityCarRig=player;
 setLocation(locationIndex);
 resetAtmosphere();
-applyGraphicsQuality(graphicsQuality);
+applyGraphicsQuality(graphicsSetting);
 showSaveGuardNotice();
 refreshWallet();
 resize();

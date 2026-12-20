@@ -575,16 +575,13 @@ body.touch-device .flight-stick-knob{width:50px;height:50px;margin:-25px 0 0 -25
 
 /* --- simple phone controls -------------------------------------------------
    A phone shows only what a flight needs: the stick (bank and pitch), THR + /
-   THR −, the three fire buttons, RESET and PAUSE. Flaps, gear, reversers, boost
-   and the wheel brake stay on the keyboard. Every button is larger and
-   brighter so it is easy to see and easy to hit with a thumb. */
+   THR −, the three fire buttons, REV, RESET and PAUSE. Flaps, gear, boost and
+   the wheel brake were removed. Every button is larger and brighter so it is
+   easy to see and easy to hit with a thumb. */
 body.touch-device #flight-touch{align-items:flex-end;gap:10px;padding:0 10px}
 body.touch-device .flight-touch-pad{width:140px;height:140px;border:2px solid rgba(150,235,255,.82);background:radial-gradient(circle,rgba(6,22,36,.76) 0 40%,rgba(6,22,36,.38) 40% 100%);box-shadow:0 0 30px #2bb6ff55}
 body.touch-device .flight-stick-knob{width:60px;height:60px;margin:-30px 0 0 -30px}
 body.touch-device .flight-touch-config{display:grid;grid-template-columns:1fr;gap:8px;width:auto;margin:0 0 0 6px;left:auto;right:auto;transform:none}
-body.touch-device .flight-touch-config #ft-flaps,
-body.touch-device .flight-touch-config #ft-gear,
-body.touch-device .flight-touch-config [data-control="reverse"],
 body.touch-device .flight-touch-config .flight-touch-pair{display:none}
 body.touch-device .flight-touch-config .ft-button{width:84px;height:46px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff}
 body.touch-device #ft-reset{border-color:#ffb86aaa;color:#ffe3c2}
@@ -623,3 +620,19 @@ body.touch-device.flight-mode #flight-touch *,
 body.touch-device.flight-mode #war-hud .war-touch *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .phone-toggle.danger{color:#ff9a86;border-color:#ff9a8655}
 .phone-toggle.danger[data-armed="1"]{background:#ff9a8622;border-color:#ff9a86}
+
+/* --- no zoom, no tap highlight, no long-press menu --------------------------
+   Buttons answer at once and never show the browser's grey/blue tap highlight
+   when held. Double-tap zoom and pinch zoom are switched off: the viewport
+   meta caps the scale, touch-action removes the double-tap gesture on controls,
+   and a pressed button lights only through its own .active / .pressed style. */
+html,body{touch-action:manipulation}
+button,a,select,label,.arena-btn,.touch-button,.ft-button,[data-control],[role="button"]{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+body.touch-device .ft-button,body.touch-device .war-touch button,body.touch-device .touch-button{touch-action:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none}
+@media (hover:none),(pointer:coarse){
+  html,body,#game-shell,#game-shell *{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+  #game-shell input,#game-shell textarea{-webkit-user-select:text;user-select:text}
+  /* Sticky :hover colours stay lit after a tap on phones; drop them there. */
+  .primary-button:hover,.secondary-button:hover,.arena-btn:hover,.arena-mode-card:hover{filter:none;transform:none}
+}
+input,textarea,select{-webkit-user-select:text;user-select:text}

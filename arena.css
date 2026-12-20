@@ -763,6 +763,91 @@ body.arena-match #flight-hud .fh-contract { display: none !important; }
 #flight-hud .fh-contract-top b,
 #flight-hud .fh-contract-route { color: var(--arena-ink); }
 
+/* --- rival marker ---------------------------------------------------------- */
+/* Drawn inside the live HUD. The outer node is placed by left/top percentages;
+   the inner arrow is the only part that rotates. It never takes pointer input. */
+.arena-rival-marker {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: left .12s linear, top .12s linear, opacity .15s ease;
+  will-change: left, top;
+}
+.arena-rival-marker.is-on { display: flex; opacity: 1; }
+.arena-rival-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46px;
+  height: 46px;
+  margin: -23px 0 0 -23px;
+  border: 2px solid var(--arena-accent);
+  border-radius: 50%;
+  box-shadow: 0 0 16px rgba(255, 122, 47, .55), inset 0 0 10px rgba(255, 122, 47, .25);
+  animation: arena-rival-pulse 1.4s ease-in-out infinite;
+}
+.arena-rival-arrow {
+  position: relative;
+  display: block;
+  width: 0;
+  height: 0;
+  margin: 0 4px 0 0;
+  border-top: 9px solid transparent;
+  border-bottom: 9px solid transparent;
+  border-left: 15px solid var(--arena-accent);
+  filter: drop-shadow(0 0 6px rgba(255, 122, 47, .8));
+  transform-origin: 50% 50%;
+  flex: none;
+}
+.arena-rival-marker.is-screen .arena-rival-arrow {
+  /* On screen the ring marks the aircraft; the arrow becomes a small tick. */
+  border-top-width: 7px;
+  border-bottom-width: 0;
+  border-left-width: 7px;
+  border-right-width: 7px;
+  border-left-color: transparent;
+  border-right-color: transparent;
+  border-top-color: var(--arena-accent);
+  margin: 34px 0 0 -7px;
+}
+.arena-rival-label {
+  position: relative;
+  padding: 4px 7px;
+  background: rgba(5, 7, 12, .88);
+  border: 1px solid var(--arena-line-strong);
+  border-left: 2px solid var(--arena-accent);
+  color: var(--arena-ink);
+  font: 800 10px/1 'Barlow Condensed', 'DM Sans', sans-serif;
+  letter-spacing: .12em;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
+}
+@keyframes arena-rival-pulse {
+  0%, 100% { transform: scale(1); opacity: .95; }
+  50% { transform: scale(1.18); opacity: .55; }
+}
+@media (max-width: 720px) {
+  .arena-rival-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
+  .arena-rival-arrow {
+    border-top-width: 7px;
+    border-bottom-width: 7px;
+    border-left-width: 12px;
+  }
+  .arena-rival-marker.is-screen .arena-rival-arrow {
+    border-top-width: 6px;
+    border-left-width: 6px;
+    border-right-width: 6px;
+    margin: 27px 0 0 -6px;
+  }
+  .arena-rival-label { font-size: 9px; padding: 3px 6px; letter-spacing: .08em; }
+}
+
 /* ============================================================================
    RESPONSIVE
    ========================================================================== */
@@ -822,7 +907,8 @@ body.arena-match #flight-hud .fh-contract { display: none !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   .arena-search-bars i,
-  .arena-feed-line { animation: none; }
+  .arena-feed-line,
+  .arena-rival-ring { animation: none; }
   .arena-mode-card,
   .arena-btn,
   .arena-input,

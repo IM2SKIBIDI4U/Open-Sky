@@ -54,6 +54,7 @@ let hud = null;
 let mounted = false;
 let queueTicker = 0;
 let hudTicker = 0;
+let rivalTicker = 0;
 
 // --- small helpers -----------------------------------------------------------
 const el = (tag, className, text) => {
@@ -1090,6 +1091,75 @@ function buildHud(node) {
   refs.hudFeed = el('div', 'arena-killfeed');
   bottom.append(refs.hudFeed);
   node.append(bottom);
+
+  // Rival marker: shows where the nearest opponent is. The engine projects the
+  // rival into the camera and reports either a screen position or a direction
+  // to the screen edge. Only the inner arrow rotates; the outer node moves.
+  const rival = el('div', 'arena-rival-marker');
+  rival.setAttribute('aria-hidden', 'true');
+  refs.hudRivalArrow = el('i', 'arena-rival-arrow');
+  refs.hudRivalLabel = el('span', 'arena-rival-label', 'RIVAL');
+  rival.append(el('i', 'arena-rival-ring'), refs.hudRivalArrow, refs.hudRivalLabel);
+  refs.hudRival = rival;
+  node.append(rival);
+}
+
+const clampPct = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+function rivalLabel(name, meters) {
+  const clean = String(name || 'RIVAL').slice(0, 20).toUpperCase() || 'RIVAL';
+  const d = Math.max(0, num(meters, 0));
+  const range = d >= 1000 ? (d / 1000).toFixed(1) + ' KM' : Math.round(d) + ' M';
+  return clean + ' · ' + range;
+}
+function updateRivalMarker() {
+  const marker = refs.hudRival;
+  if (!marker) return;
+  let rival = null;
+  // Only pilots on the other team are rivals; other pilots waiting in the same
+  // room must not steal the marker. Without a live roster every peer counts.
+  let opponentIds = null;
+  try {
+    const roster = Array.isArray(arena?.roster) ? arena.roster : [];
+    const ids = (arena?.match?.rosterIds || [])
+      .map((id) => roster.find((row) => row.id === id))
+      .filter((row) => row && !row.isMe && row.team !== num(arena?.me?.team, 0))
+      .map((row) => row.id);
+    if (ids.length) opponentIds = ids;
+  } catch { opponentIds = null; }
+  try { rival = window.__openSky?.arenaRival?.(opponentIds) || null; } catch { rival = null; }
+  const live = state.hudLive && String(arena?.status) === 'live';
+  if (!rival || !live) {
+    marker.classList.remove('is-on', 'is-screen', 'is-edge');
+    return;
+  }
+  if (refs.hudRivalLabel) refs.hudRivalLabel.textContent = rivalLabel(rival.name, rival.distance);
+  let left;
+  let top;
+  let angle;
+  if (rival.onScreen) {
+    // Over the aircraft itself: the directional arrow turns to a small point.
+    left = 50 + clampPct(num(rival.nx, 0), -1, 1) * 46;
+    top = 50 - clampPct(num(rival.ny, 0), -1, 1) * 42;
+    angle = 0; // the tick glyph points down at the aircraft
+    marker.classList.add('is-on', 'is-screen');
+    marker.classList.remove('is-edge');
+  } else {
+    // Off screen: sit near the edge, in the direction of the rival. Screen y
+    // points down while CSS rotation is clockwise, so use (-ay, ax).
+    const ax = num(rival.ax, 0);
+    const ay = num(rival.ay, -1);
+    const len = Math.hypot(ax, ay) || 1;
+    const ux = ax / len;
+    const uy = ay / len;
+    left = clampPct(50 + ux * 40, 8, 92);
+    top = clampPct(50 - uy * 34, 18, 82);
+    angle = Math.atan2(-uy, ux) * 180 / Math.PI;
+    marker.classList.add('is-on', 'is-edge');
+    marker.classList.remove('is-screen');
+  }
+  marker.style.left = clampPct(left, 6, 94).toFixed(1) + '%';
+  marker.style.top = clampPct(top, 18, 84).toFixed(1) + '%';
+  if (refs.hudRivalArrow) refs.hudRivalArrow.style.transform = 'rotate(' + angle.toFixed(1) + 'deg)';
 }
 
 function renderHud() {
@@ -1132,7 +1202,10 @@ function showHud() {
   hud.classList.add('is-live');
   document.body.classList.add('arena-match');
   renderHud();
+  updateRivalMarker();
   if (!hudTicker) hudTicker = setInterval(() => { if (state.hudLive) renderHud(); }, 250);
+  // The rival marker tracks the aircraft at 10 Hz so it does not lag the camera.
+  if (!rivalTicker) rivalTicker = setInterval(() => { if (state.hudLive) updateRivalMarker(); }, 100);
 }
 
 function hideHud() {
@@ -1140,6 +1213,8 @@ function hideHud() {
   if (hud) hud.classList.remove('is-live');
   document.body.classList.remove('arena-match');
   if (hudTicker) { clearInterval(hudTicker); hudTicker = 0; }
+  if (rivalTicker) { clearInterval(rivalTicker); rivalTicker = 0; }
+  refs.hudRival?.classList.remove('is-on', 'is-screen', 'is-edge');
 }
 
 // --- screen and status control ----------------------------------------------

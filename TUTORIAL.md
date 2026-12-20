@@ -14,11 +14,8 @@ You can also read the steps here and fly them on your own from **Start flight**.
 | W or ↑ / S or ↓ | Nose down / nose up |
 | A or ← / D or → | Bank left / right |
 | Q / E | Rudder left / right |
-| Z / X | Flaps up / down (0°, 10°, 20°, 30°) |
-| G | Landing gear |
 | , / . | Trim nose up / nose down |
 | Space | Wheel brake (ground only) |
-| Shift | Boost |
 | R | Reverse thrust (ground only) |
 | E | Get out of the aircraft, board your own again, or ride with another pilot |
 | F | Reset the aircraft to the runway |
@@ -26,20 +23,19 @@ You can also read the steps here and fly them on your own from **Start flight**.
 | M | Navigation chart |
 | Esc | Pause |
 
-On a phone, the same actions are on the touch buttons.
+On a phone, the same actions are on the touch buttons, plus a REV button for
+reverse thrust. Flaps, landing gear and boost were removed.
 
-## The seven training steps
+## The six training steps
 
-1. **Flaps 10°** — press Z. Flaps add lift at low speed.
-2. **Full power** — press 8 for 80% throttle.
-3. **Rotate at 52 kt** — hold S to raise the nose. The wheels leave the runway
+1. **Full power** — press 8 for 80% throttle.
+2. **Rotate at 52 kt** — hold S to raise the nose. The wheels leave the runway
    near 55 kt.
-4. **Climb to 1,500 ft** — hold the climb with S, then tap W to hold the
+3. **Climb to 1,500 ft** — hold the climb with S, then tap W to hold the
    height.
-5. **Turn 60°** — bank with D, watch the heading, then level with A.
-6. **Approach** — press 4 for 40% power, flaps 20° with Z, then descend below
-   900 ft.
-7. **Touchdown** — line up with a strip and let it settle.
+4. **Turn 60°** — bank with D, watch the heading, then level with A.
+5. **Approach** — press 4 for 40% power, then descend below 900 ft.
+6. **Touchdown** — line up with a strip and let it settle.
 
 ## Landing well
 
@@ -48,7 +44,7 @@ The touchdown is graded in feet per minute of sink:
 - under 180 fpm — greased
 - under 400 fpm — smooth
 - under 630 fpm — firm
-- above that — hard, and past about 1,000 fpm the gear fails
+- above that — hard, and past about 1,000 fpm the touchdown fails
 
 One bounce is allowed. A large sideways slide on touchdown scrapes a wingtip.
 Press F to reset to the runway and try again.

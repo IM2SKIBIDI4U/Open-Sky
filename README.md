@@ -18,17 +18,17 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 | Nose down / up | W or ↑ / S or ↓ |
 | Bank | A or ← / D or → |
 | Rudder | Q / E |
-| Flaps / gear | Z / G |
+| Reverse (on the ground) | R |
 | Cannon | J or left click |
 | Missile | K or right click |
 | Flares | V |
-| Boost | Shift |
 | Pause | Esc |
 
-A phone or tablet gets touch controls instead: drag the round joystick on the
-left to bank and pitch, and use the buttons for throttle, flaps, gear, boost,
-pause and weapons. The in-game phone (Settings app) and the Settings page both
-have a Reset progress button on mobile.
+Flaps, landing gear and boost were removed. A phone or tablet gets touch
+controls instead: drag the round joystick on the left to bank and pitch, and
+use the buttons for throttle, reverse (REV), reset, pause and weapons. The
+in-game phone (Settings app) and the Settings page both have a Reset progress
+button on mobile.
 
 ### Online play
 
@@ -61,13 +61,17 @@ The game loads the CrazyGames HTML5 SDK v3 (`https://sdk.crazygames.com/crazygam
 
 To test locally, run the game on `localhost` and add `?useLocalSdk=true` to the URL. CrazyGames then shows demo ads and console logs for the events. To publish, zip the game folder (with `index.html` at the top) and upload it at https://developer.crazygames.com/ , then use their preview and QA tool. The portal first runs a Basic Launch (ads off), and after a good review moves the game to a Full Launch with ads on.
 
-### Phones and tablets
+### Graphics, phones and loading
 
-Phones and tablets use a lighter mode so the browser does not run out of memory and close the tab:
+- **Graphics setting.** Settings has AUTO, LOW, MEDIUM, HIGH and MAX. AUTO is the default: it reads the device memory and CPU count and picks a preset that fits; adaptive resolution still lowers the render scale when frames drop. Every phone and tablet can now pick MEDIUM, HIGH or MAX as well.
+- **Shadows and the film-lens pass** turn on from MEDIUM up (on phones too), and LOW stays the light mode with no shadows, no post effect and smaller city textures (1024 px).
+- **Dynamic lighting.** The sun moves across the sky through a full day and night. The sun, moon, sky fill light, ground bounce light and exposure all change with the day phase, and the shadow box follows the aircraft. A ground bounce light now lifts the underside of wings and hulls.
+- **Car models removed.** The Lexus player car and the traffic vehicle GLB files are deleted and never fetched, which removes about 10 MB of downloads and about 160 MB of decoded textures. The city map, airport and aircraft models stay.
+- **Faster loading.** The loading screen still waits only for the city map, but the city GLB is preloaded from the first HTML line, the game module is preloaded while the SDK starts, and the 5 MB HDR sky panorama is fetched only after the menu has painted.
+- **Arena.** The duel border is smaller (780 m radius, 460 m ceiling), and the opposing pilots are drawn as aircraft with their callsign above them. A rival marker in the match HUD shows the opponent's callsign and distance, with an arrow at the screen edge when the opponent is off screen.
+- **Touch.** Phones show a REV button; a held button no longer shows the tap highlight or a context menu, and fast repeated taps no longer zoom the page.
 
-- Flight and driving use the touch controls, and graphics are locked to LOW. Medium, high and max are disabled in the settings on mobile. LOW turns off shadows, multisampling, the film-lens post effect (no half-float render target) and the 2K HDR sky panorama.
-- Large model textures are redrawn smaller before upload: city textures are capped at 1024 px and aircraft, airport and other model textures at 512 px, instead of 2048 px (about 22 MB each in GPU memory).
-- Heavy extras are skipped on mobile and the light built-in versions are used instead: the 16 MB traffic fleet (about 160 MB of decoded textures), the detailed player car, the island land models and the offshore islet models. The paved island strips, airports and every flyable aircraft are still there.
+Large model textures are still redrawn smaller on phones at LOW, and the light island land models are used there instead of the heavy GLB island files. The paved strips, airports and every flyable aircraft are still there.
 
 ### Files
 
