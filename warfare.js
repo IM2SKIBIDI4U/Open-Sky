@@ -121,6 +121,9 @@ export function createWarfare(options) {
     onWeaponFire
   } = options;
 
+  // Phones have no keyboard or mouse: the combat text names the touch buttons.
+  const usesTouch = () => typeof document !== 'undefined' && document.body.classList.contains('touch-device');
+
   const root = new THREE.Group();
   root.name = 'war_zone';
   scene.add(root);
@@ -720,9 +723,9 @@ export function createWarfare(options) {
         '<div class="war-objective">SINK SHIPS <b id="war-ships">0/4</b> · DOWN FIGHTERS <b id="war-fighters">0/4</b></div>' +
       '</div>' +
       '<div class="war-lock hidden" id="war-lock"><i></i><span id="war-lock-range"></span></div>' +
-      '<div class="war-alert" id="war-alert">MISSILE INCOMING · PRESS V FOR FLARES</div>' +
+      '<div class="war-alert" id="war-alert">' + (usesTouch() ? 'MISSILE INCOMING · TAP FLR FOR FLARES' : 'MISSILE INCOMING · PRESS V FOR FLARES') + '</div>' +
       '<div class="war-flash" id="war-flash"></div>' +
-      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>GUNS: LEFT CLICK OR J · MISSILES: RIGHT CLICK OR K · FLARES: V · SINK THE FLEET · DOWN THE FIGHTERS</small></div>' +
+      '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>' + (usesTouch() ? 'TAP GUN · MSL · FLR · SINK THE FLEET · DOWN THE FIGHTERS' : 'GUNS: LEFT CLICK OR J · MISSILES: RIGHT CLICK OR K · FLARES: V · SINK THE FLEET · DOWN THE FIGHTERS') + '</small></div>' +
       '<div class="war-touch"><button type="button" id="war-touch-gun">GUN</button><button type="button" id="war-touch-msl">MSL</button><button type="button" id="war-touch-flr">FLR</button></div>';
     // The HUD sits over the canvas, so only the buttons take mouse clicks.
     hud.style.pointerEvents = 'none';
@@ -1238,7 +1241,7 @@ export function createWarfare(options) {
       decoy: null
     });
     state.alert = 4.2;
-    if (onHint) onHint('ENEMY MISSILE INCOMING · PRESS V FOR FLARES OR BREAK HARD', 3000);
+    if (onHint) onHint(usesTouch() ? 'ENEMY MISSILE INCOMING · TAP FLR OR BREAK HARD' : 'ENEMY MISSILE INCOMING · PRESS V FOR FLARES OR BREAK HARD', 3000);
     if (playTone) playTone(880, 0.25, 'square', 0.03);
   }
 
@@ -1577,8 +1580,8 @@ export function createWarfare(options) {
       state.banner = 8;
       refreshLock();
       if (onHint) onHint(state.pvp
-        ? 'ARENA · J OR LEFT CLICK GUNS · K OR RIGHT CLICK MISSILE · FIRST TO 5 KILLS'
-        : 'COMBAT PATROL · LEFT CLICK GUNS · RIGHT CLICK MISSILE · SINK SHIPS · DOWN FIGHTERS', 7000);
+        ? (usesTouch() ? 'ARENA · TAP GUN · MSL · FLR · FIRST TO 5 KILLS' : 'ARENA · J OR LEFT CLICK GUNS · K OR RIGHT CLICK MISSILE · FIRST TO 5 KILLS')
+        : (usesTouch() ? 'COMBAT PATROL · TAP GUN · MSL · FLR · SINK SHIPS · DOWN FIGHTERS' : 'COMBAT PATROL · LEFT CLICK GUNS · RIGHT CLICK MISSILE · SINK SHIPS · DOWN FIGHTERS'), 7000);
     } else {
       // Re-entering the cockpit: keep the war, refill the aircraft.
       state.hull = 100;

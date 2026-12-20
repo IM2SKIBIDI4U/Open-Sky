@@ -520,7 +520,7 @@ body.touch-device .mp-hud{display:none}
 /* The hint is placed by an inline style in game.js, so a phone needs !important
    here. It sits at the top left and is clipped to about three lines, otherwise
    the job text covers half of a phone screen. */
-body.touch-device.flight-mode #city-vehicle-hint{left:8px!important;right:auto!important;bottom:auto!important;top:38px!important;transform:none!important;text-align:left!important;font-size:10px!important;padding:7px 10px!important;max-width:min(300px,62vw)!important;max-height:92px;overflow:hidden}
+body.touch-device.flight-mode #city-vehicle-hint{left:8px!important;right:auto!important;bottom:auto!important;top:62px!important;transform:none!important;text-align:left!important;font-size:10px!important;padding:7px 10px!important;max-width:min(300px,62vw)!important;max-height:92px;overflow:hidden}
 
 /* The keyboard list means nothing on a phone, so phones get their own line. */
 .phone-note{display:none}
@@ -535,11 +535,16 @@ body.touch-device .phone-note{display:block}
   body.touch-device #flight-hud .fh-chart-button{top:6px;right:8px;bottom:auto}
   body.touch-device #flight-hud .fh-dial-left,
   body.touch-device #flight-hud .fh-dial-right{bottom:104px;transform:scale(.85);transform-origin:bottom}
-  body.touch-device #flight-hud .fh-dial-left{left:8px;transform-origin:bottom left}
-  body.touch-device #flight-hud .fh-dial-right{right:8px;transform-origin:bottom right}
+  /* The corner pads own the bottom corners, so the dials sit beside them,
+     clear of the stick, the centre buttons and the throttle column. */
+  body.touch-device #flight-hud .fh-dial-left{left:158px;transform-origin:bottom left}
+  body.touch-device #flight-hud .fh-dial-right{right:158px;transform-origin:bottom right}
   body.touch-device.flight-mode #city-vehicle-hint{top:100px!important;left:8px!important;max-width:42vw!important;max-height:70px;font-size:9px!important;padding:6px 9px!important}
   /* Fire buttons sit under the MAP button, clear of the right dial. */
   body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:8px;bottom:auto}
+  /* The job hint already names the touch buttons at takeoff, and the full
+     banner would sit on top of it in a short screen. */
+  body.touch-device #war-hud .war-banner{display:none}
   /* The chart button already opens the map, so the round minimap goes too. */
   body.touch-device #city-minimap{display:none}
   body.touch-device .flight-touch-config{left:50%;right:auto;margin:0;transform:translateX(-50%);grid-template-columns:1fr 1fr;width:120px}
@@ -552,6 +557,9 @@ body.touch-device .phone-note{display:block}
   body.touch-device .flight-touch-throttle .ft-button.ft-small{width:52px}
   body.touch-device #touch-controls{bottom:8px;padding:0 8px}
   body.touch-device .touch-button{width:46px;height:46px}
+}
+@media(max-height:560px) and (max-width:639px){
+  body.touch-device #flight-hud .fh-dial{display:none}
 }
 
 /* Upright phone: the width rule above hides the two instrument clusters, which
@@ -585,13 +593,20 @@ body.touch-device .flight-touch-config{display:grid;grid-template-columns:1fr;ga
 body.touch-device .flight-touch-config .flight-touch-pair{display:none}
 body.touch-device .flight-touch-config .ft-button{width:84px;height:46px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff}
 body.touch-device #ft-brake{border-color:#ffb86aaa;color:#ffe3c2}
-body.touch-device .flight-touch-throttle{display:grid;grid-template-columns:1fr;gap:8px}
+body.touch-device .flight-touch-throttle{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 body.touch-device .flight-touch-throttle [data-control="nitro"],
 body.touch-device .flight-touch-throttle [data-control="drift"]{display:none}
-body.touch-device .flight-touch-throttle .ft-button{width:98px;height:58px;border-radius:14px;border:2px solid #75e4efaa;background:#07202ee8;font:800 15px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eaffff;box-shadow:0 6px 20px #0008}
+body.touch-device .flight-touch-throttle .ft-button{width:62px;height:58px;border-radius:14px;border:2px solid #75e4efaa;background:#07202ee8;font:800 15px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eaffff;box-shadow:0 6px 20px #0008}
 body.touch-device .flight-touch-throttle [data-control="accelerate"]{border-color:#6ef0a0;color:#c8ffd9}
 body.touch-device .flight-touch-throttle [data-control="brake"]{border-color:#ffc06a;color:#ffe2b8}
-body.touch-device.flight-mode #war-hud .war-touch{gap:8px;right:10px;bottom:158px;top:auto;flex-direction:row}
+#ft-reset{display:none}
+body.touch-device .flight-touch-throttle #ft-reset{display:block;grid-column:1/-1;width:auto;height:44px;border-color:#ff9a86aa;color:#ffd6cc;font-size:12px}
+@media(max-width:400px){
+  body.touch-device .flight-touch-pad{width:124px;height:124px}
+  body.touch-device .flight-stick-knob{width:54px;height:54px;margin:-27px 0 0 -27px}
+  body.touch-device .flight-touch-throttle .ft-button{width:56px}
+}
+body.touch-device.flight-mode #war-hud .war-touch{gap:8px;right:10px;bottom:166px;top:auto;flex-direction:row}
 body.touch-device.flight-mode #war-hud .war-touch button{width:62px;height:54px;border:2px solid #9bd9ff88;border-radius:14px;background:#07141df2;font:800 12px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eafcff;box-shadow:0 6px 18px #0008}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-gun{border-color:#ff7d6acc;color:#ffd9d2}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-msl{border-color:#ffd166cc;color:#ffeab5}

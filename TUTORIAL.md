@@ -23,8 +23,9 @@ You can also read the steps here and fly them on your own from **Start flight**.
 | M | Navigation chart |
 | Esc | Pause |
 
-On a phone, the same actions are on the touch buttons, plus a REV button for
-reverse thrust. Flaps, landing gear and boost were removed.
+On a phone, the same actions are on the touch buttons, with REV for reverse
+thrust, BRAKE for the wheel brake and RESET to return to the runway. Flaps,
+landing gear and boost were removed.
 
 ## The six training steps
 
@@ -47,20 +48,20 @@ The touchdown is graded in feet per minute of sink:
 - above that — hard, and past about 1,000 fpm the touchdown fails
 
 One bounce is allowed. A large sideways slide on touchdown scrapes a wingtip.
-Press F to reset to the runway at once.
+Press F (or RESET on a phone) to return to the runway at once.
 
 After a crash the aircraft stops where it hit, your pilot is thrown clear and
 the ragdoll tumbles and settles on the ground. A short pause later the aircraft
-respawns on the runway by itself. **F** still resets at once.
+respawns on the runway by itself. **F** or RESET still resets at once.
 
 ## Water
 
 There is no wall at the waterline. If you land short, run off the end of a strip
 or fly too low over the sea, you go straight into the water. A gentle arrival is
-a splashdown: the aircraft floats, the speed bleeds off fast, and Space brakes.
-A floatplane can taxi out and take off again. A fast, banked or nose-down
-arrival is a ditching, and the pilot is thrown clear. The aircraft respawns on
-the runway by itself; **F** resets at once.
+a splashdown: the aircraft floats, the speed bleeds off fast, and Space (or
+BRAKE on a phone) brakes. A floatplane can taxi out and take off again. A fast,
+banked or nose-down arrival is a ditching, and the pilot is thrown clear. The
+aircraft respawns on the runway by itself; **F** or RESET resets at once.
 
 ## Online rooms
 

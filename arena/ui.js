@@ -52,6 +52,7 @@ const refs = {};
 let ui = null;
 let hud = null;
 let mounted = false;
+let booted = false;
 let queueTicker = 0;
 let hudTicker = 0;
 let rivalTicker = 0;
@@ -1404,7 +1405,10 @@ async function startInstantParty() {
 
 // --- public API --------------------------------------------------------------
 export function boot() {
+  if (booted) return;
+  booted = true;
   mount();
+  document.getElementById('main-menu')?.classList.add('hidden');
   const callsign = pilotCallsign();
   call(ensureLocalPilot, { callsign });
   renderHome();
@@ -1424,6 +1428,7 @@ export function boot() {
 
 export function showHome() {
   mount();
+  document.getElementById('main-menu')?.classList.add('hidden');
   call(ensureLocalPilot, { callsign: pilotCallsign() });
   // Leaving the cockpit through Pause, Main menu ends a live match as a
   // forfeit instead of leaving it running in the background.
@@ -1466,3 +1471,9 @@ window.__arenaSetCallsign = (name) => {
   return result;
 };
 window.__arenaUI = { boot, showHome, showResults, enterParty, roomFromPortal, roomFromAddress, invitedRoom: () => state.partyRoom, reportRoom };
+
+// The engine can finish loading before this module does. If the loading screen
+// is already gone, open the arena home now; boot() is safe to call twice.
+if (document.getElementById('loading-screen')?.classList.contains('hidden')) {
+  setTimeout(() => { try { boot(); } catch (error) { console.warn('[arena]', error); } }, 0);
+}

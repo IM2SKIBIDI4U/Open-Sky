@@ -26,10 +26,12 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 
 Flaps, landing gear and boost were removed. A phone or tablet gets touch
 controls instead: drag the round joystick on the left to bank and pitch, and
-use the buttons for throttle, reverse (REV), wheel brake, pause and weapons. The
+use the buttons for throttle, reverse (REV), wheel brake, pause, RESET and
+weapons. The
 in-game phone (Settings app) and the Settings page both have a Reset progress
 button on mobile. If you crash, the aircraft respawns on the runway by itself
-after a short pause; F still resets at once.
+after a short pause; F on a computer or RESET on a phone puts it back on the
+runway at once.
 
 ### Online play
 
@@ -73,7 +75,7 @@ To test locally, run the game on `localhost` and add `?useLocalSdk=true` to the 
 - **Car models removed.** The Lexus player car and the traffic vehicle GLB files are deleted and never fetched, which removes about 10 MB of downloads and about 160 MB of decoded textures. The island land, airport and aircraft models stay.
 - **Faster loading.** With no city model to download, the loading screen waits only for the island and airport models. The game module is preloaded while the SDK starts, and the 5 MB HDR sky panorama is fetched only after the menu has painted.
 - **Arena.** The duel border is smaller (780 m radius, 460 m ceiling), and the opposing pilots are drawn as aircraft with their callsign above them. A rival marker in the match HUD shows the opponent's callsign and distance, with an arrow at the screen edge when the opponent is off screen.
-- **Touch.** Phones show a REV button; a held button no longer shows the tap highlight or a context menu, and fast repeated taps no longer zoom the page.
+- **Touch.** Phones show REV and RESET buttons, the flight and combat hints name the touch buttons, and in landscape the flight dials sit clear of the stick and throttle. A held button no longer shows the tap highlight or a context menu, and fast repeated taps no longer zoom the page.
 
 Large model textures are still redrawn smaller on phones at LOW. Phones skip the heavy island landform files; the code-built island base, trees, landmarks and rock domes for the islets take their place. The paved strips, airports and every flyable aircraft are still there.
 

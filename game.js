@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=26';
-import { createWarfare } from './warfare.js?v=14';
+import { createWarfare } from './warfare.js?v=15';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=5';
 
@@ -2143,6 +2143,22 @@ $('loading-message').textContent = 'Loading ' + asset + '…';
 }
 }
 
+function openArenaHome() {
+  const legacy = $('main-menu');
+  const boot = () => {
+    legacy?.classList.add('hidden');
+    window.__arenaUI.boot();
+  };
+  if (window.__arenaUI?.boot) { boot(); return true; }
+  legacy?.classList.remove('hidden');
+  let tries = 0;
+  const waitForMenu = () => {
+    if (window.__arenaUI?.boot) { boot(); return; }
+    if (++tries < 240) window.setTimeout(waitForMenu, 50);
+  };
+  window.setTimeout(waitForMenu, 50);
+  return false;
+}
 function finishLoadingScreen() {
   // Flight is the primary mode, so only the city map gates the menu now. The
   // 58 MB car model and 16 MB traffic fleet are scheduled after it appears:
@@ -2178,9 +2194,9 @@ function finishLoadingScreen() {
   $('loading-screen').classList.add('hidden');
   cgLoadingStop();
   // The arena front end owns the menu now: it opens the home screen and joins
-  // the online hub. The old menu stays as a fallback if the new module did not load.
-  if (window.__arenaUI?.boot) window.__arenaUI.boot();
-  else $('main-menu').classList.remove('hidden');
+  // the online hub. Its module can finish loading a moment after the engine, so
+  // wait for it instead of leaving the old menu up for good.
+  openArenaHome();
   // The sky panorama is not needed for the menu: fetch it after the menu has
   // painted so its 5 MB download never delays the city map. A later switch to
   // HIGH or MAX on a phone can still start it from applyGraphicsQuality.
@@ -7775,12 +7791,17 @@ function applyCityFlightLod(active) {
   for (const tile of cityRenderTiles) {
     for (const mesh of tile.meshes) applyToMesh(mesh, tile.loaded);
   }
-  // Most street dressing is not part of a named tile; it is always on screen
-  // and has to be culled from altitude as well or the draw calls stay put.
+  // The open ocean world (island bases, trees, landmarks, runway markings,
+  // edge lights, windsocks, clouds) is not old city dressing: every mesh stays
+  // visible at altitude. Only meshes already marked as flight-hidden are put
+  // back when the LOD ends.
   if (cityRoot?.traverse) {
     cityRoot.traverse((mesh) => {
       if (!mesh.isMesh || cityTileMeshes.has(mesh)) return;
-      applyToMesh(mesh, true);
+      if (mesh.userData.flightLodHidden) {
+        mesh.userData.flightLodHidden = false;
+        mesh.visible = true;
+      }
     });
   }
 }
@@ -8601,6 +8622,10 @@ function ensureTakedownHud() {
   return takedownHud;
 }
 
+// Phones have no keyboard: hints and training read the finger controls instead.
+function usingTouchControls() {
+  return document.body.classList.contains('touch-device');
+}
 function showCityHint(text,duration=2600) {
   if (!cityVehicleHintHud) {
     cityVehicleHintHud=document.createElement('div');
@@ -12502,6 +12527,7 @@ const TUTORIAL_STEPS = [
   {
     title: 'FULL POWER',
     text: 'Press 8 for 80% throttle. Space is the wheel brake.',
+    touchText: 'Hold THR + until the throttle reads 80%. BRAKE is the wheel brake.',
     value: () => flightThrottle * 100,
     target: 80,
     live: () => 'THROTTLE ' + Math.round(flightThrottle * 100) + '% / 80% \u00B7 ' + Math.round(flightIas() * 1.94384) + ' KT'
@@ -12509,6 +12535,7 @@ const TUTORIAL_STEPS = [
   {
     title: 'ROTATE AT 52 KT',
     text: 'At 52 kt hold S to raise the nose. The wheels leave the runway near 55 kt.',
+    touchText: 'At 52 kt pull back on the stick to raise the nose. The wheels leave the runway near 55 kt.',
     value: () => flightIas() * 1.94384,
     target: 52,
     done: () => !planeGrounded && flightIas() * 1.94384 >= 40,
@@ -12517,6 +12544,7 @@ const TUTORIAL_STEPS = [
   {
     title: 'CLIMB TO 1,500 FT',
     text: 'Hold the climb with S, then tap W to stay at 1,500 ft.',
+    touchText: 'Hold the stick back to climb, then ease it forward to stay at 1,500 ft.',
     value: () => tutorialAltitudeFt(),
     target: 1500,
     live: () => 'ALT ' + Math.round(tutorialAltitudeFt()).toLocaleString() + ' FT / 1,500 FT'
@@ -12524,6 +12552,7 @@ const TUTORIAL_STEPS = [
   {
     title: 'TURN 60\u00B0',
     text: 'Bank with D. Watch the heading change, then level the wings with A.',
+    touchText: 'Push the stick right to bank. Watch the heading change, then level the wings to the left.',
     value: () => tutorialTurnedDegrees(),
     target: 60,
     live: () => 'TURNED ' + Math.round(tutorialTurnedDegrees()) + '\u00B0 / 60\u00B0'
@@ -12531,6 +12560,7 @@ const TUTORIAL_STEPS = [
   {
     title: 'APPROACH',
     text: 'Press 4 for 40% power, then descend below 900 ft.',
+    touchText: 'Lower the throttle to about 40%, then descend below 900 ft.',
     value: () => tutorialAltitudeFt(),
     target: 900,
     done: () => flightThrottle <= 0.5 && tutorialAltitudeFt() <= 900,
@@ -12549,7 +12579,7 @@ const TUTORIAL_STEPS = [
     target: 1,
     done: () => tutorialAirborneSeen && planeGrounded,
     live: () => planeGrounded
-      ? 'ON THE GROUND \u00B7 PRESS SPACE TO BRAKE'
+      ? (usingTouchControls() ? 'ON THE GROUND \u00B7 TAP BRAKE TO STOP' : 'ON THE GROUND \u00B7 PRESS SPACE TO BRAKE')
       : 'ALT ' + Math.round(tutorialAltitudeFt()).toLocaleString() + ' FT \u00B7 SINK ' + Math.round(-planeVerticalSpeed * 196.85) + ' FPM'
   }
 ];
@@ -12590,7 +12620,7 @@ function setTutorialStep(index) {
   const fields = tutorialCardFields;
   if (fields.count) fields.count.textContent = 'TRAINING \u00B7 STEP ' + (index + 1) + '/' + TUTORIAL_STEPS.length;
   if (fields.title) fields.title.textContent = step.title;
-  if (fields.text) fields.text.textContent = step.text;
+  if (fields.text) fields.text.textContent = usingTouchControls() && step.touchText ? step.touchText : step.text;
   if (fields.fill) fields.fill.style.width = '0%';
   if (fields.live) fields.live.textContent = step.live();
   playTone(520, 0.08, 'sine', 0.04);
@@ -14104,7 +14134,7 @@ function enterFlightSim() {
   const job = pilotContract
     ? 'CONTRACT · ' + pilotLoadText(pilotContract) + ' → ' + pilotContract.destination + ' · ' + pilotDistanceLabel(pilotContractDistance(pilotContract)) + ' · LAND TO GET PAID'
     : 'CLEARED FOR TAKEOFF';
-  showCityHint(job + ' · HOLD \u2191 · ROTATE 58 KT', 6000);
+  showCityHint(job + (usingTouchControls() ? ' · THR + · PULL BACK AT 58 KT' : ' · HOLD \u2193 · ROTATE 58 KT'), 6000);
   if (tutorialRequested) beginTutorial();
   return true;
 }
@@ -14935,7 +14965,7 @@ function updateCityAircraft(dt, stats) {
     if (!flightRotateCalled && planeTas >= FLIGHT.rotateSpeed * 0.94) {
       flightRotateCalled = true;
       playTone(1040, 0.09, 'sine', 0.03);
-      showCityHint('ROTATE \u00B7 ' + Math.round(planeTas * 1.944) + ' KT \u00B7 EASE BACK ON S', 2200);
+      showCityHint('ROTATE \u00B7 ' + Math.round(planeTas * 1.944) + ' KT \u00B7 ' + (usingTouchControls() ? 'PULL BACK ON THE STICK' : 'EASE BACK ON S'), 2200);
     } else if (flightRotateCalled && planeTas < FLIGHT.rotateSpeed * 0.7) {
       flightRotateCalled = false;
     }
@@ -14994,7 +15024,7 @@ function updateCityAircraft(dt, stats) {
           emitTouchdownSpray(rig, 2, true);
           cameraShake = Math.max(cameraShake, 0.2);
           playTone(170, 0.28, 'sine', 0.055);
-          showCityHint('SPLASH · WATER · SPACE TO BRAKE · F TO RESET ON THE RUNWAY', 4600);
+          showCityHint(usingTouchControls() ? 'SPLASH · WATER · TAP BRAKE · TAP RESET TO RETURN' : 'SPLASH · WATER · SPACE TO BRAKE · F TO RESET ON THE RUNWAY', 4600);
         }
         planeAltitude = nextWater + 0.2;
       } else {
@@ -15240,7 +15270,7 @@ function updateCityAircraft(dt, stats) {
         planeSpeedMps = planeTas;
         cameraShake = Math.max(cameraShake, 0.25);
         playTone(160, 0.3, 'sine', 0.06);
-        showCityHint('SPLASHDOWN · WATER · ' + Math.round(planeSpeedMps * 1.944) + ' KT · SPACE TO BRAKE · F TO RESET ON THE RUNWAY', 4800);
+        showCityHint('SPLASHDOWN · WATER · ' + Math.round(planeSpeedMps * 1.944) + ' KT · ' + (usingTouchControls() ? 'TAP BRAKE · TAP RESET TO RETURN' : 'SPACE TO BRAKE · F TO RESET ON THE RUNWAY'), 4800);
         return;
       }
       // Level flight into an island cliff leaves the aircraft below the plateau
@@ -15321,7 +15351,7 @@ function updateCityAircraft(dt, stats) {
       } else if (pilotContract && !pilotContract.completed && site && site.name !== pilotContract.destination) {
         message += ' · CONTRACT → ' + pilotContract.destination;
       }
-      showCityHint(message + ' · SPACE TO BRAKE', contractResult ? 6200 : 4200);
+      showCityHint(message + (usingTouchControls() ? ' · TAP BRAKE' : ' · SPACE TO BRAKE'), contractResult ? 6200 : 4200);
     }
   }
 
@@ -15395,6 +15425,11 @@ $('menu-settings').addEventListener('click', showSettings);
 $('pause-button').addEventListener('click', togglePause);
 // A phone has no Esc key, so the touch cluster carries its own pause button.
 $('ft-pause')?.addEventListener('click', (event) => { event.preventDefault(); togglePause(); });
+// Phones have no F key either: the touch cluster carries its own reset button.
+$('ft-reset')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  if (running && cityWorldReady && flightModeActive) resetFlightAircraft();
+});
 $('resume-button').addEventListener('click', togglePause);
 document.querySelectorAll('.back-menu').forEach((button) => button.addEventListener('click', showMenu));
 $('auto-toggle').addEventListener('click', () => {
