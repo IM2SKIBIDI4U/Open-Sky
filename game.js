@@ -9985,9 +9985,9 @@ function saveCityIslandVisits() {
 }
 let citySeaGroup = null;
 let citySeaMaterial = null;
-// One ring slot per island and per islet: shallow water and the foam line are
-// painted around all of them, not only the first few.
-const SEA_ISLAND_RING_SLOTS = 32;
+// Ring slots for shallow water and the foam line: one for every island first,
+// then the largest islets. Kept small so the water shader stays cheap on phones.
+const SEA_ISLAND_RING_SLOTS = 24;
 function buildCitySea() {
   if (citySeaGroup) return;
   const bounds = cityMinimapMapBounds;
@@ -10046,7 +10046,7 @@ function buildCitySea() {
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
-      uniform vec4 uIslands[32];
+      uniform vec4 uIslands[24];
       varying vec3 vWorldPos;
       void main() {
         vec2 p = vWorldPos.xz;
@@ -10067,7 +10067,7 @@ function buildCitySea() {
         // Shallow water and a lapping foam ring around every island.
         float shore = 0.0;
         float foam = 0.0;
-        for (int i = 0; i < 32; i++) {
+        for (int i = 0; i < 24; i++) {
           vec4 isl = uIslands[i];
           if (isl.z > 1.0) {
             vec2 dv = vWorldPos.xz - isl.xy;
@@ -10150,7 +10150,8 @@ function updateSeaIslandRings() {
   for (const island of cityIslands) {
     put(island.x + Math.cos(island.heading) * island.radius * 0.62, island.z - Math.sin(island.heading) * island.radius * 0.62, island.radius * 0.84);
   }
-  for (const islet of cityIslets) put(islet.x, islet.z, islet.radius * 1.15);
+  const islets = [...cityIslets].sort((a, b) => b.radius - a.radius);
+  for (const islet of islets) put(islet.x, islet.z, islet.radius * 1.15);
 }
 function runwayNumber(heading) {
   const degrees = ((heading * 180 / Math.PI) % 360 + 360) % 360;
