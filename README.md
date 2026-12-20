@@ -26,9 +26,10 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 
 Flaps, landing gear and boost were removed. A phone or tablet gets touch
 controls instead: drag the round joystick on the left to bank and pitch, and
-use the buttons for throttle, reverse (REV), reset, pause and weapons. The
+use the buttons for throttle, reverse (REV), wheel brake, pause and weapons. The
 in-game phone (Settings app) and the Settings page both have a Reset progress
-button on mobile.
+button on mobile. If you crash, the aircraft respawns on the runway by itself
+after a short pause; F still resets at once.
 
 ### Online play
 
@@ -64,12 +65,13 @@ To test locally, run the game on `localhost` and add `?useLocalSdk=true` to the 
 ### Graphics, phones and loading
 
 - **Graphics setting.** Settings has AUTO, LOW, MEDIUM, HIGH and MAX. AUTO is the default: it reads the device memory and CPU count and picks a preset that fits (phones: LOW, MEDIUM or HIGH; computers: MEDIUM or HIGH); adaptive resolution still lowers the render scale when frames drop. Every phone and tablet can pick MEDIUM, HIGH or MAX as well, and MAX is always an explicit choice.
-- **Shadows and the film-lens pass** turn on from MEDIUM up (on phones too), and LOW stays the light mode with no shadows, no post effect and smaller city textures (1024 px). On HIGH and MAX the shadow box is wider and the 70 city building tiles cast real sun shadows, so buildings throw long shadows across the streets as the sun moves.
+- **Shadows and the film-lens pass** turn on from MEDIUM up (on phones too), and LOW stays the light mode with no shadows, no post effect and smaller model textures (1024 px). On HIGH and MAX the shadow box is wider so airport buildings and parked aircraft throw long shadows across the aprons.
+- **Open ocean world.** The big city map is removed (its 13 MB model and baked hitboxes are no longer downloaded). The world is open sea with six small island airstrips, the main Open Sky airport and three large international airports (Calgary, Barcelona and Shanghai), all built in code. The minimap and the en route chart are painted from the same data.
 - **Photographic look.** Sharper unsharp mask, stronger bloom, more colour and slightly less grain on MEDIUM to MAX.
 - **Sky and lamps.** HIGH and MAX phones now load the HDR sky panorama for real reflections. The sun has a soft glare halo that the bloom picks up, and every aircraft has red and green wingtip glow halos plus a blinking white tail strobe.
 - **Dynamic lighting.** The sun moves across the sky through a full day and night. The sun, moon, sky fill light, ground bounce light and exposure all change with the day phase, and the shadow box follows the aircraft. A ground bounce light now lifts the underside of wings and hulls.
-- **Car models removed.** The Lexus player car and the traffic vehicle GLB files are deleted and never fetched, which removes about 10 MB of downloads and about 160 MB of decoded textures. The city map, airport and aircraft models stay.
-- **Faster loading.** The loading screen still waits only for the city map, but the city GLB is preloaded from the first HTML line, the game module is preloaded while the SDK starts, and the 5 MB HDR sky panorama is fetched only after the menu has painted.
+- **Car models removed.** The Lexus player car and the traffic vehicle GLB files are deleted and never fetched, which removes about 10 MB of downloads and about 160 MB of decoded textures. The island land, airport and aircraft models stay.
+- **Faster loading.** With no city model to download, the loading screen waits only for the island and airport models. The game module is preloaded while the SDK starts, and the 5 MB HDR sky panorama is fetched only after the menu has painted.
 - **Arena.** The duel border is smaller (780 m radius, 460 m ceiling), and the opposing pilots are drawn as aircraft with their callsign above them. A rival marker in the match HUD shows the opponent's callsign and distance, with an arrow at the screen edge when the opponent is off screen.
 - **Touch.** Phones show a REV button; a held button no longer shows the tap highlight or a context menu, and fast repeated taps no longer zoom the page.
 

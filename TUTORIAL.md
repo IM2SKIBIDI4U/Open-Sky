@@ -47,12 +47,11 @@ The touchdown is graded in feet per minute of sink:
 - above that — hard, and past about 1,000 fpm the touchdown fails
 
 One bounce is allowed. A large sideways slide on touchdown scrapes a wingtip.
-Press F to reset to the runway and try again.
+Press F to reset to the runway at once.
 
-A crash never sends you back to the runway by itself. The aircraft stops where
-it hit, your pilot is thrown clear and the ragdoll tumbles and settles on the
-ground. You stay at the wreck, and only **F** puts the aircraft back on the
-runway.
+After a crash the aircraft stops where it hit, your pilot is thrown clear and
+the ragdoll tumbles and settles on the ground. A short pause later the aircraft
+respawns on the runway by itself. **F** still resets at once.
 
 ## Water
 
@@ -60,8 +59,8 @@ There is no wall at the waterline. If you land short, run off the end of a strip
 or fly too low over the sea, you go straight into the water. A gentle arrival is
 a splashdown: the aircraft floats, the speed bleeds off fast, and Space brakes.
 A floatplane can taxi out and take off again. A fast, banked or nose-down
-arrival is a ditching, and the pilot is thrown clear. Press **F** to reset on the
-runway.
+arrival is a ditching, and the pilot is thrown clear. The aircraft respawns on
+the runway by itself; **F** resets at once.
 
 ## Online rooms
 
@@ -88,8 +87,9 @@ turn the proxy off, or ask the network staff to allow WebSocket traffic on port
 
 Every island strip is a small airport: a runway, a taxiway and apron, a
 terminal hall, a control tower, hangars, a fuel farm, parked aircraft and a
-fence. The same is true of the city airport and the three international
-airports.
+fence. The same is true of the main Open Sky airport and the three large
+international airports. The islands and airports sit in open water; the old
+city map is gone.
 
 On the ground, press E to step out of your aircraft. Walk with WASD. Walk to
 another pilot's aircraft in your online room and press E to ride in it. Press E

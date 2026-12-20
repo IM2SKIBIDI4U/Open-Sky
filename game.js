@@ -771,8 +771,19 @@ const PLANES = [
   { id: 'freighter', style: 'cargo', name: 'FREIGHTER C5', cost: 42000, color: 0xb9c2c6, accent: 0xe0a02b, thrust: 1.5, handling: 0.88, drag: 0.92, seats: 8, jet: true, tagline: '8-seat cargo hauler · high wing' },
   { id: 'starfighter', style: 'delta', name: 'STARFIGHTER X', cost: 58000, color: 0x3d4650, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, tagline: '1-seat delta · very fast' },
   { id: 'trijet', style: 'trijet', name: 'TRIJET 900', cost: 70000, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.62, handling: 1, drag: 0.87, seats: 20, jet: true, tagline: '20-seat trijet · long range' },
-  { id: 'concorde', style: 'sst', name: 'CONCORDE SST', cost: 125000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 24, jet: true, tagline: '24-seat supersonic delta · 1,350 KT' }
+  { id: 'concorde', style: 'sst', name: 'CONCORDE SST', cost: 125000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 24, jet: true, tagline: '24-seat supersonic delta · 1,350 KT' },
+  // Limited-time event aircraft: free to fly while the event is live, then locked.
+  { id: 'cottoncandy', style: 'jet', livery: 'cottoncandy', name: 'COTTON CANDY', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.36, handling: 1.3, drag: 0.88, seats: 4, jet: true, limitedUntil: '2027-01-15T23:59:59Z', tagline: 'LIMITED TIME · free · 4-seat candy jet' }
 ];
+// A limited-time plane is unlocked only while its event date has not passed.
+function planeEventActive(plane) {
+  return Boolean(plane && plane.limitedUntil && Date.now() < Date.parse(plane.limitedUntil));
+}
+function isPlaneUnlocked(plane) {
+  if (!plane) return false;
+  if (plane.limitedUntil) return planeEventActive(plane);
+  return ownedPlanes.has(plane.id);
+}
 let planeUpgradeLevels;
 try {
   const storedUpgrades = JSON.parse(load('tr-plane-upgrades', '{"engine":0,"wings":0,"airframe":0}'));
@@ -789,7 +800,8 @@ try {
 } catch { ownedPlanes = new Set(); }
 ownedPlanes.add('skyhawk');
 let selectedPlane = load('tr-plane-selected', 'skyhawk');
-if (!ownedPlanes.has(selectedPlane) || !PLANES.some((plane) => plane.id === selectedPlane)) selectedPlane = 'skyhawk';
+const initialPlaneSpec = PLANES.find((plane) => plane.id === selectedPlane);
+if (!initialPlaneSpec || !isPlaneUnlocked(initialPlaneSpec)) selectedPlane = 'skyhawk';
 let pilotXp = Math.max(0, Number(load('tr-pilot-xp', '0')) || 0);
 let pilotCompleted = Math.max(0, Number(load('tr-pilot-contracts', '0')) || 0);
 let pilotAssist = load('tr-pilot-assist', 'true') !== 'false';
@@ -2138,17 +2150,17 @@ function finishLoadingScreen() {
   if (startupLoadFinished) return;
   if (!cityMapLoadFinished) {
     if (cityMapLoadFailed) {
-      $('loading-message').textContent = 'The city map could not load. Check your connection and retry.';
+      $('loading-message').textContent = 'The open ocean world could not load. Check your connection and retry.';
       if (!cityMapRetryButton) {
         cityMapRetryButton = document.createElement('button');
         cityMapRetryButton.id = 'city-map-retry';
         cityMapRetryButton.type = 'button';
         cityMapRetryButton.className = 'primary-button';
-        cityMapRetryButton.textContent = 'Retry city map';
+        cityMapRetryButton.textContent = 'Retry world';
         cityMapRetryButton.addEventListener('click', () => {
           cityMapRetryButton.style.display = 'none';
           cityMapLoadFailed = false;
-          $('loading-message').textContent = 'Loading Drive for Speed city streets…';
+          $('loading-message').textContent = 'Preparing the ocean and airports…';
           if (cityRoot?.parent) cityRoot.parent.remove(cityRoot);
           cityRoot = null;
           createOpenCityWorld();
@@ -5737,17 +5749,11 @@ function cityCameraCeilingAt(x,y,z) {
     .find((intersection)=>intersection.point.y>y+1.65);
   return hit?.point.y??null;
 }
-// Outside the map's own geometry the world is open sea: the water plane is
-// drawn there and this sampler reports the same level, so ditching, boat
-// physics and the landing check all agree on where the water is.
+// The whole world is open sea except where an island, a landing strip or an
+// airport plateau is registered as land, so the water plane and this sampler
+// agree on where the water is for ditching, walking and every landing check.
 function cityIsOpenSea(x, z) {
-  const bounds = cityMinimapMapBounds;
-  if (!bounds) return false;
-  // Same edge the sea quads are drawn from: a mismatch here leaves a strip of
-  // coast where neither ground nor water is reported and the aircraft lands
-  // under the visible sea.
-  return x < bounds.minX + CITY_SEA_EDGE || x > bounds.maxX - CITY_SEA_EDGE
-    || z < bounds.minZ + CITY_SEA_EDGE || z > bounds.maxZ - CITY_SEA_EDGE;
+  return Boolean(cityMinimapMapBounds);
 }
 // Island and islet land is exactly where a supplied model rises above the sea,
 // so the water test and the ground test cannot disagree.
@@ -6199,15 +6205,100 @@ function failCityMapLoad(error) {
   cityRenderAlwaysCount = 0;
   cityRenderStreamTimer = 0;
   cityRenderFirstFill = true;
-  console.error('Drive for Speed city GLB could not be prepared:', error);
+  console.error('The open ocean world could not be prepared:', error);
   finishLoadingScreen();
 }
 
+// --- open ocean world --------------------------------------------------------
+// The old city GLB (streets, blocks, shops) is gone. The world is open sea, the
+// six island strips, one large main airport and three international airports,
+// all built in code on reclaimed land or small islands.
+const OPEN_OCEAN_BOUNDS = { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
+const MAIN_AIRPORT_SITE = { x: 60, y: 0, z: 760, heading: 0 };
+function prepareOpenOceanWorld() {
+  cityCollisionGrid.clear();
+  cityCeilingGrid.clear();
+  cityCollisionCount = 0;
+  cityGroundGrid.clear();
+  cityRoadMeshGrid.clear();
+  cityWaterMeshGrid.clear();
+  cityWaterSurfaceMeshes = [];
+  cityRoadCandidates = [];
+  cityCollisionSources = [];
+  cityCeilingSources = [];
+  cityWallBoxes = [];
+  cityWallBoxGrid.clear();
+  cityWallCellGrid.clear();
+  cityGroundHeightCache.clear();
+  cityGroundFloorY = CITY_SEA_LEVEL - 2;
+  cityGroundCeilingY = 140;
+  cityCameraHeight = 0;
+  cityMinimapMapBounds = { ...OPEN_OCEAN_BOUNDS };
+  citySpawnPosition.set(0, CITY_SEA_LEVEL + 4, 700);
+  citySpawnHeading = 0;
+}
+// The HUD minimap and the chart read one north-up picture. With no city map to
+// bake, paint it from the island specs and the runway rectangles.
+function buildOpenOceanMinimap() {
+  const bounds = cityMinimapMapBounds;
+  if (!bounds) return;
+  const spanX = bounds.maxX - bounds.minX, spanZ = bounds.maxZ - bounds.minZ;
+  const scale = Math.min(1, 1024 / Math.max(spanX, spanZ));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(64, Math.round(spanX * scale));
+  canvas.height = Math.max(64, Math.round(spanZ * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const sx = (x) => (x - bounds.minX) * scale;
+  const sy = (z) => (bounds.maxZ - z) * scale;
+  const polygon = (site, halfLength, halfWidth, fill) => {
+    const sin = Math.sin(site.heading), cos = Math.cos(site.heading);
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    [[-halfLength, -halfWidth], [halfLength, -halfWidth], [halfLength, halfWidth], [-halfLength, halfWidth]].forEach(([along, lateral], index) => {
+      const wx = site.x + sin * along + cos * lateral;
+      const wz = site.z + cos * along - sin * lateral;
+      if (index === 0) ctx.moveTo(sx(wx), sy(wz)); else ctx.lineTo(sx(wx), sy(wz));
+    });
+    ctx.closePath();
+    ctx.fill();
+  };
+  ctx.fillStyle = '#1e587e';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (const spec of CITY_ISLAND_SPECS) {
+    ctx.fillStyle = 'rgba(225,210,165,.95)';
+    ctx.beginPath();
+    ctx.arc(sx(spec.x), sy(spec.z), Math.max(3, spec.radius * 1.12 * scale), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(84,120,84,.92)';
+    ctx.beginPath();
+    ctx.arc(sx(spec.x + Math.cos(spec.heading) * spec.radius * 0.3), sy(spec.z - Math.sin(spec.heading) * spec.radius * 0.3), Math.max(2, spec.radius * 0.6 * scale), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const airport of cityIntlAirports) {
+    polygon(airport.site, airport.halfLength, airport.halfWidth, 'rgba(196,188,160,.96)');
+    polygon(airport.site, airport.halfLength * 0.94, airport.halfWidth * 0.94, 'rgba(104,120,92,.95)');
+  }
+  if (cityAirport) {
+    const start = cityAirport.group.position;
+    const heading = cityAirport.heading;
+    // The land slab spans local x -155..35 and z -42..306 around the threshold.
+    const cx = start.x - 60 * Math.cos(heading) + 132 * Math.sin(heading);
+    const cz = start.z + 60 * Math.sin(heading) + 132 * Math.cos(heading);
+    polygon({ x: cx, z: cz, heading }, 176, 98, 'rgba(196,188,160,.96)');
+    polygon({ x: cx, z: cz, heading }, 168, 90, 'rgba(104,120,92,.95)');
+  }
+  for (const site of cityLandingSites) {
+    polygon(site, (site.length || 160) / 2, Math.max(8, (site.width || 30) / 2), 'rgba(190,198,202,.95)');
+  }
+  cityMinimapMap = canvas;
+  cityMinimapTimer = 0;
+  console.info('Prepared open ocean minimap:', { width: canvas.width, height: canvas.height });
+}
 function createOpenCityWorld() {
   if (cityWorldReady || cityWorldLoading) return;
   cityWorldLoading = true;
-  // A rebuilt world gets a fresh archipelago: the old groups died with the old
-  // root, and stale arrays would point the HUD at strips that are no longer drawn.
+  // A rebuilt world gets a fresh archipelago.
   cityIslands.length = 0;
   cityIntlAirports.length = 0;
   cityLandingSites.length = 0;
@@ -6219,190 +6310,75 @@ function createOpenCityWorld() {
   cityIslandLandformsLoaded.length = 0;
   citySuppliedPlacements.length = 0;
   citySeaGroup = null;
+  cityAirport = null;
+  cityPlaneHome = null;
   cityVegetationChunks = [];
   cityVegetationCullTimer = 0;
   for (const object of [...roads, ...scenery, ...grounds]) object.visible = false;
-  $('loading-message').textContent = 'Loading Drive for Speed city streets…';
+  $('loading-message').textContent = 'Preparing the ocean and airports…';
   cityRoot = new THREE.Group();
-  cityRoot.name = 'drive_for_speed_city_map';
+  cityRoot.name = 'open_ocean_world';
   scene.add(cityRoot);
   cityRenderTiles = [];
   cityRenderAlwaysCount = 0;
   cityRenderStreamTimer = 0;
-
-  // The city map GLB is 18 MB, well over the hosting build's upload budget, so
-  // it is served from the repository's raw host (public, CORS enabled). The URL
-  // is pinned to the commit that still carries the file, so it keeps working
-  // after the model is dropped from the deployable tree.
-  const CITY_MAP_URLS = [
-    './vendor/models/drive-for-speed-city.glb',
-    './assets/drive-for-speed-city.glb',
-    'https://raw.githubusercontent.com/IM2SKIBIDI4U/Traffic-Racer-2.o/d84ce77f04c174cb5d55ebcf909e3f7e1e751dd3/assets/drive-for-speed-city.glb'
-  ];
-  const loadCityMap = (sourceIndex) => {
-    if (sourceIndex >= CITY_MAP_URLS.length) {
-      failCityMapLoad(new Error('No city map source responded'));
-      return;
-    }
-    const citySource = CITY_MAP_URLS[sourceIndex];
-    if (!sourceUrlIfPresent(citySource)) {
-      loadCityMap(sourceIndex + 1);
-      return;
-    }
-    loadGlbCached(citySource, gltfLoader, (gltf) => {
-    try {
-      performance.mark('city-map-parsed');
-      const map = gltf.scene;
-      if (deviceProfile.mobile && graphicsQuality === 'low') shrinkModelTextures(map, MOBILE_CITY_TEXTURE_LIMIT);
-      map.name = 'Drive_For_Speed_City';
-      map.updateMatrixWorld(true);
-      const sourceBounds = new THREE.Box3().setFromObject(map);
-      const size = sourceBounds.getSize(new THREE.Vector3());
-      const center = sourceBounds.getCenter(new THREE.Vector3());
-      const horizontalSize = Math.max(size.x,size.z);
-    if (!Number.isFinite(horizontalSize) || horizontalSize < 0.01 || !Number.isFinite(size.y)) {
-        throw new Error('Drive for Speed city GLB has invalid dimensions or orientation.');
-      }
-
-      // The bake recorded the transform it rasterised the walls against, so use
-      // exactly that one and the hitboxes stay glued to the drawn map.
-      const mapScale = CITY_HITBOX_BAKE ? CITY_HITBOX_BAKE.scale : 1400 / horizontalSize;
-      map.scale.setScalar(mapScale);
-      map.position.set(
-        CITY_HITBOX_BAKE ? CITY_HITBOX_BAKE.offset[0] : -center.x*mapScale,
-        CITY_HITBOX_BAKE ? CITY_HITBOX_BAKE.offset[1] : -sourceBounds.min.y*mapScale,
-        CITY_HITBOX_BAKE ? CITY_HITBOX_BAKE.offset[2] : -center.z*mapScale
-      );
-      map.traverse((object) => {
-        if (!object.isMesh) return;
-        object.castShadow = false;
-        object.receiveShadow = GRAPHICS_QUALITY_PRESETS[graphicsQuality].shadowMapSize>0;
-        object.userData.graphicsShadowReceiver = true;
-        // Building tiles are shadow casters; applyQualityToSceneObjects turns
-        // them on for HIGH and MAX only. Blocks, streets and terrain never cast.
-        if (/_Building/i.test(object.name || '')) object.userData.graphicsShadowCaster = true;
-        object.frustumCulled = true;
-      });
-      cityRoot.add(map);
-      map.updateMatrixWorld(true);
-      // The city arrives after the startup quality pass, so apply the current
-      // shadow flags to the new building tiles now.
-      applyQualityToSceneObjects();
-
-      const surfaceStats = createDriveForSpeedRoadWaterSurfaces(map);
-      performance.mark('city-map-surfaces');
-      if (surfaceStats.roadTriangles < 100 || surfaceStats.waterTriangles < 1) {
-        throw new Error('Drive for Speed city is missing its named street or water surfaces.');
-      }
-      const collisionStats = createDriveForSpeedCollisionSources(map);
-      performance.mark('city-map-collision-sources');
-      cityRoot.updateMatrixWorld(true);
-      const bounds = new THREE.Box3();
-      map.traverse((object)=>{
-        if(!object.isMesh||!/^D4S_Vegetation_/i.test(object.name||''))return;
-        bounds.setFromObject(object);
-        cityVegetationChunks.push({mesh:object,center:bounds.getCenter(new THREE.Vector3())});
-      });
-      decimateCityVegetation(0.35 / mapScale);
-      performance.mark('city-map-vegetation');
-
-      buildCityCollisionGrid(cityRoot);
-      performance.mark('city-map-grid');
-      cityGroundHeightCache.clear();
-      buildCityMinimapMap(map);
-      performance.mark('city-map-minimap');
+  try {
+    prepareOpenOceanWorld();
+    // Sea first, then the six small island strips.
+    buildCityIslands();
+    // One large main airport on its own reclaimed land in open water.
+    const deckY = CITY_SEA_LEVEL + 2.6;
+    cityPlaneHome = { ...MAIN_AIRPORT_SITE, y: deckY };
+    buildCityAirport();
+    // Three massive reclaimed-land international airports beyond the islands.
+    buildCityInternationalAirports();
+    buildOpenOceanMinimap();
+    cityWorldReady = true;
+    cityWorldLoading = false;
+    cityMapLoadFinished = true;
+    cityMapLoadFailed = false;
+    if (cityMapRetryButton) cityMapRetryButton.style.display = 'none';
+    // Put the aircraft on the main runway now, so a Play click on the menu can
+    // never find the world ready without a plane.
+    spawnCitySpecialVehicles();
+    performance.mark('city-map-ready');
+    finishLoadingScreen();
+    window.setTimeout(() => {
       try {
-        // Baked cells are the normal path; the triangle scan remains for a build
-        // whose payload is missing or unreadable.
-        if (CITY_HITBOX_BAKE) applyBakedCityWallCells();
-        else buildCityWallBoxes();
-      } catch (hitboxError) {
-        console.warn('City wall hitboxes could not be rebuilt:', hitboxError);
-        cityWallBoxes = [];
-        cityWallBoxGrid.clear();
-        cityWallCellGrid.clear();
-      }
-      cityCameraHeight=0;
-      const spawn = findCityRoadsideSpawn(cityRoot);
-      if (!spawn || !cityRoadCandidates.length) {
-        throw new Error('Could not find a clear, supported spawn on a continuous Drive for Speed road.');
-      }
-      const spawnGroundY = cityGroundHeightAt(spawn.x,spawn.z);
-      const spawnWaterY = cityWaterHeightAt(spawn.x,spawn.z);
-      if (spawnGroundY === null || spawnWaterY !== null || Math.abs(spawnGroundY + 0.12 - spawn.y) > 0.5) {
-        throw new Error('The selected Drive for Speed spawn is not safely on dry street geometry.');
-      }
-
-      citySpawnPosition.copy(spawn);
-      buildCityRenderTiles(map);
-      queueCityFlightLod();
-      cityWorldReady = true;
-      cityWorldLoading = false;
-      cityMapLoadFinished = true;
-      cityMapLoadFailed = false;
-      if (cityMapRetryButton) cityMapRetryButton.style.display = 'none';
-      if (running && player) {
-        player.position.copy(citySpawnPosition);
-        player.rotation.set(0,citySpawnHeading,0);
-        cityHeading = citySpawnHeading;
-        citySpeedMps = 0;
-      }
-      console.info('Loaded optimized Drive for Speed city map.',{
-        sourceSize:size.toArray(),
-        scale:mapScale,
-        hitboxCells:cityCollisionCount,
-        wallTriangles:collisionStats.wallTriangles,
-        roadChunks:surfaceStats.roadChunks,
-        roadCandidates:cityRoadCandidates.length,
-        waterChunks:surfaceStats.waterChunks,
-        vegetationChunks:cityVegetationChunks.length,
-        spawn:citySpawnPosition.toArray(),
-        spawnHeading:citySpawnHeading
-      });
-      // Show the menu first, then fit the boats, plane and shop entrances.
-      // Placing them synchronously used to stall the loader on this map.
-      performance.mark('city-map-ready');
-      finishLoadingScreen();
-      window.setTimeout(() => {
-        try {
-          spawnCitySpecialVehicles();
-          // The airfield has to exist before the shops are cut into the map so
-          // its deck is a drivable surface and its buildings are wall boxes.
-          // Islands first: they are independent of the airport, so a failure in
-          // the airfield build cannot take the whole archipelago with it.
-          buildCityIslands();
-          buildCityAirport();
-          buildCityInternationalAirports();
-          createCityClouds();
-          createCityBirds();
-          createPapiUnit();
-          updateCityWindsocks();
-          createMapDoorwayBuildings();
-          // The city brings its own materials, so give them the detail setting
-          // once the world and its props exist.
-          applySurfaceAnisotropy(true);
-        } catch (extrasError) {
-          console.warn('Extra city vehicles or enterable buildings could not be placed:', extrasError);
+        spawnCitySpecialVehicles();
+        if (cityAirport && cityAirport.group) {
+          cityAirport.group.updateWorldMatrix(true, true);
+          const apron = cityAirport.group.localToWorld(new THREE.Vector3(-60, 0.3, 30));
+          citySpawnPosition.copy(apron);
+          citySpawnHeading = cityAirport.heading;
+          if (player) {
+            player.position.copy(apron);
+            player.rotation.set(0, citySpawnHeading, 0);
+          }
         }
-        // The first Play click can happen before the map finishes; in that case
-        // the cockpit is entered here instead of in startGame().
-        if (running) enterFlightSim();
-        indexCityWallBoxes();
-        cityGroundHeightCache.clear();
-      }, 50);
-    } catch (error) {
-      failCityMapLoad(error);
-    }
-    }, (event) => {
-      if (event.total) $('loading-message').textContent = 'Loading Drive for Speed city streets… ' + Math.round(event.loaded/event.total*100) + '%';
-    }, (error) => {
-      noteLocalFileMissing(citySource);
-      console.warn('City map source failed, trying the next one:', citySource, error?.message || error);
-      loadCityMap(sourceIndex + 1);
-    });
-  };
-  loadCityMap(0);
-}// One-draw-call stand-in for a distant traffic car. Vertex colours carry the
+        createCityClouds();
+        createCityBirds();
+        createPapiUnit();
+        updateCityWindsocks();
+        applySurfaceAnisotropy(true);
+        console.info('Open ocean world ready:', {
+          airports: ['OPEN SKY INTL', ...cityIntlAirports.map((airport) => airport.name)],
+          islands: cityIslands.map((island) => island.name)
+        });
+      } catch (extrasError) {
+        console.warn('Open ocean extras could not be placed:', extrasError);
+      }
+      // The first Play click can happen before the world is ready; enter the
+      // cockpit here instead of in startGame().
+      if (running) enterFlightSim();
+      indexCityWallBoxes();
+      cityGroundHeightCache.clear();
+    }, 50);
+  } catch (error) {
+    failCityMapLoad(error);
+  }
+}
+// One-draw-call stand-in for a distant traffic car. Vertex colours carry the
 // paint, glass and tyre tints so the whole proxy is a single material batch.
 const trafficProxyMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58, metalness: 0.24 });
 function createTrafficProxy(color) {
@@ -6855,7 +6831,17 @@ function updateCityMinimap(dt) {
     const sourceX = focus.x - viewRadius - bounds.minX;
     const sourceY = bounds.maxZ - focus.z - viewRadius;
     const sourceSize = viewRadius * 2;
-    ctx.drawImage(cityMinimapMap, sourceX, sourceY, sourceSize, sourceSize, 0, 0, size, size);
+    // Scale world metres to the map picture's pixels: the ocean map is painted
+    // smaller than 1 pixel per metre so it stays a small canvas.
+    const mapSpanX = bounds.maxX - bounds.minX, mapSpanZ = bounds.maxZ - bounds.minZ;
+    ctx.drawImage(
+      cityMinimapMap,
+      (sourceX / mapSpanX) * cityMinimapMap.width,
+      (sourceY / mapSpanZ) * cityMinimapMap.height,
+      (sourceSize / mapSpanX) * cityMinimapMap.width,
+      (sourceSize / mapSpanZ) * cityMinimapMap.height,
+      0, 0, size, size
+    );
     // Fade the crop's edges into the HUD frame.
     const fade = ctx.createRadialGradient(centre, centre, size * 0.32, centre, centre, size * 0.52);
     fade.addColorStop(0, 'rgba(5,12,20,0)');
@@ -8899,6 +8885,24 @@ function createAircraftModel(options = {}) {
   fuselage.castShadow = true;
   fuselage.receiveShadow = true;
   group.add(fuselage);
+  if (options.livery === 'cottoncandy') {
+    // Cotton candy livery: pastel pink paint with sky-blue and sugar-white candy
+    // bands around the fuselage and a blue stripe along each wing.
+    const candyBlue = material(0x9fe8ff, 0.3, 0.25, { clearcoat: 0.6, clearcoatRoughness: 0.16, envMapIntensity: 1.25 });
+    const sugarWhite = material(0xfff4fb, 0.3, 0.2, { clearcoat: 0.65, clearcoatRoughness: 0.14, envMapIntensity: 1.3 });
+    [[-3.6, 0.62, candyBlue], [-2.5, 0.8, sugarWhite], [0.6, 0.94, candyBlue], [1.7, 0.87, sugarWhite]].forEach(([along, radius, bandMaterial]) => {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(radius * widthScale + 0.04, 0.085, 10, 30), bandMaterial);
+      band.position.set(0, 0, along * lengthScale);
+      band.castShadow = true;
+      group.add(band);
+    });
+    for (const side of [-1, 1]) {
+      const wingStripe = new THREE.Mesh(new THREE.BoxGeometry(shape.wing.span * 0.82, 0.06, 0.6), candyBlue);
+      wingStripe.position.set(side * (shape.wing.x + shape.wing.span * 0.46), shape.wing.y + 0.13, 0.4);
+      wingStripe.rotation.z = side * shape.wing.dihedral;
+      group.add(wingStripe);
+    }
+  }
 
   // Wings, in one or two rows (the biplane stacks two).
   for (let row = 0; row < shape.wing.rows; row++) {
@@ -9272,25 +9276,14 @@ function cityDockSpawn() {
 }
 function spawnCitySpecialVehicles() {
   if (!cityWorldReady) return;
-  if (!cityBoatRig) {
-    const dock=cityDockSpawn();
-    const water=dock||cityWaterSampleNear(citySpawnPosition.x,citySpawnPosition.z,45,330)||cityWaterSampleNear(citySpawnPosition.x,citySpawnPosition.z,0,900);
-    if (water) {
-      cityBoatRig=createSpeedBoat();
-      cityBoatRig.position.set(water.x,water.y+0.06,water.z);
-      cityBoatHome={x:water.x,y:water.y+0.06,z:water.z,heading:water.heading??Math.atan2(citySpawnPosition.x-water.x,citySpawnPosition.z-water.z)};
-      cityBoatRig.rotation.y=cityBoatHome.heading;
-      scene.add(cityBoatRig);
-      // The mooring has to be walkable too, so drop the hitboxes around it.
-      const cleared=carveCityWallArea(water.x,water.z,4.6,water.y+2.6);
-      if (cleared) console.info('Cleared wall cells around the boat dock:',cleared);
-    }
-  }
+  // The open ocean world has no streets or ponds, so there is no parked boat
+  // or car to place: only the player aircraft on the main airport runway.
   if (!cityPlaneRig) {
-    const strip=cityRunwaySpawn(150);
+    // Open ocean: the plane always starts on the main airport threshold.
+    const strip=cityAirport?{...cityAirport.spawn}:cityRunwaySpawn(150);
     if (strip) {
       const aircraftSpec=selectedPlaneSpec();
-      cityPlaneRig=createAircraftModel({color:aircraftSpec.color,accent:aircraftSpec.accent,jet:aircraftSpec.jet,style:aircraftSpec.style});
+      cityPlaneRig=createAircraftModel({color:aircraftSpec.color,accent:aircraftSpec.accent,jet:aircraftSpec.jet,style:aircraftSpec.style,livery:aircraftSpec.livery});
       cityPlaneRig.position.set(strip.x,strip.y,strip.z);
       cityPlaneHome={x:strip.x,y:strip.y,z:strip.z,heading:strip.heading};
       cityPlaneRig.rotation.y=strip.heading;
@@ -9303,11 +9296,10 @@ function spawnCitySpecialVehicles() {
 }
 
 // --- islands -----------------------------------------------------------------
-// The city map is one strip of streets surrounded by nothing, so the sea and a
-// chain of island airstrips are built here. The sea is a real water level for
-// the flight model (ditching, boats, landing checks), and every island strip is
-// registered as a ground surface, so the same touchdown code that works at the
-// city airport works out there as well.
+// The world is open sea with a chain of island airstrips and reclaimed-land
+// airports built on it. The sea is a real water level for the flight model
+// (ditching, landing checks), and every runway slab is registered as a ground
+// surface, so the same touchdown code works on every strip.
 const CITY_SEA_LEVEL = 3.16;
 const CITY_SEA_EDGE = 0.5;        // metres the sea plane overlaps the map edge
 const CITY_ISLAND_TOP = 2.5;      // default island plateau above the sea
@@ -9715,6 +9707,9 @@ function buildCitySea() {
   addSea(bounds.minX - reach, bounds.maxX + reach, bounds.maxZ - pad, bounds.maxZ + reach);
   addSea(bounds.minX - reach, bounds.minX + pad, bounds.minZ + pad, bounds.maxZ - pad);
   addSea(bounds.maxX - pad, bounds.maxX + reach, bounds.minZ + pad, bounds.maxZ - pad);
+  // One more sheet fills the whole middle of the world with water. The old city
+  // GLB supplied that area before it was removed.
+  addSea(bounds.minX + pad, bounds.maxX - pad, bounds.minZ + pad, bounds.maxZ - pad);
   cityRoot.add(group);
   citySeaGroup = group;
 }
@@ -11015,7 +11010,7 @@ function buildCityInternationalAirports() {
 function registerCityAirportSite() {
   if (!cityAirport) return;
   const site = {
-    name: 'CITY AIRPORT', island: false,
+    name: 'OPEN SKY INTL', island: false,
     x: cityAirport.center.x, z: cityAirport.center.z, y: cityAirport.deckY,
     heading: cityAirport.heading, length: CITY_AIRPORT_LENGTH, width: CITY_AIRPORT_WIDTH
   };
@@ -11249,11 +11244,13 @@ function buildCityAirport() {
   group.rotation.y = heading;
   const decks = airportDeckMeshes(group);
   airportMarkings(group);
-  // An earth shoulder just under the pavement so the airfield never reads as
-  // asphalt floating over the void; it is visual only, not a drivable surface.
-  const shoulder = airportBox(186, 0.3, 340, material(0x4b5544, 0.98, 0.01));
-  shoulder.name = 'airport_shoulder';
-  shoulder.position.set(-60, -0.19, 132);
+  // Reclaimed land under the whole airfield: a thick slab that reaches below
+  // the sea, so the airport stands on its own island in the open water and the
+  // grass is solid ground for the walking and crash code too.
+  const shoulder = airportBox(190, 3.6, 348, material(0x4b5544, 0.98, 0.01));
+  shoulder.name = 'airport_land';
+  shoulder.position.set(-60, -2.4, 132);
+  shoulder.userData.cityGroundSurface = true;
   group.add(shoulder);
 
   const wallMaterial = new THREE.MeshStandardMaterial({ color: 0xccc9be, map: tiledTexture(concreteTexture, 5, 2), normalMap: tiledTexture(concreteNormalTexture, 5, 2), roughness: 0.82, metalness: 0.04 });
@@ -11302,7 +11299,7 @@ function buildCityAirport() {
   for (const geometry of terminalColumns) geometry.dispose();
   const sign = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 3),
-    new THREE.MeshBasicMaterial({ map: makeSignTexture('CITY AIRPORT', '#0c1a26', '#9fe8ff'), toneMapped: false })
+    new THREE.MeshBasicMaterial({ map: makeSignTexture('OPEN SKY INTL', '#0c1a26', '#9fe8ff'), toneMapped: false })
   );
   sign.name = 'airport_sign';
   sign.position.set(-99.65, 9.6, 14);
@@ -11365,6 +11362,7 @@ function buildCityAirport() {
   // The deck becomes a drivable ground surface for the car, the plane and the
   // ground queries, and the buildings become solid city wall boxes.
   for (const deck of decks) addCityGroundMesh(deck);
+  addCityGroundMesh(shoulder);
   for (const solid of solids) addCityColliderMesh(solid, 0.04);
   const carved = carveCityAirportDeck(decks);
   indexCityWallBoxes();
@@ -11406,7 +11404,7 @@ function buildCityAirport() {
     planePitch = 0;
     planeRoll = 0;
   }
-  console.info('Built the city airport:', {
+  console.info('Built the main airport:', {
     heading: +heading.toFixed(3),
     threshold: [+start.x.toFixed(1), +start.z.toFixed(1)],
     deckY: +deckY.toFixed(2),
@@ -11417,7 +11415,8 @@ function buildCityAirport() {
 }
 // --- pilot career ------------------------------------------------------------
 function selectedPlaneSpec() {
-  return PLANES.find((plane) => plane.id === selectedPlane) || PLANES[0];
+  // A limited-time plane falls back to the free trainer as soon as it expires.
+  return PLANES.find((plane) => plane.id === selectedPlane && isPlaneUnlocked(plane)) || PLANES[0];
 }
 function pilotRankForXp(xp) {
   return 1 + Math.floor(Math.max(0, xp) / PILOT_XP_PER_RANK);
@@ -11836,20 +11835,23 @@ function renderHangar() {
   if (list) {
     list.replaceChildren();
     for (const plane of PLANES) {
-      const isOwned = ownedPlanes.has(plane.id);
+      const isOwned = isPlaneUnlocked(plane);
       const isSelected = selectedPlane === plane.id;
+      const eventEnded = Boolean(plane.limitedUntil) && !planeEventActive(plane);
+      const tagline = eventEnded ? 'LIMITED TIME · event ended' : plane.tagline;
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = 'plane-card' + (isSelected ? ' selected' : '') + (isOwned ? '' : ' locked');
+      card.className = 'plane-card' + (isSelected ? ' selected' : '') + (isOwned ? '' : ' locked') + (plane.limitedUntil ? ' limited' : '');
       card.style.setProperty('--plane-color', '#' + plane.color.toString(16).padStart(6, '0'));
       card.style.setProperty('--plane-accent', '#' + plane.accent.toString(16).padStart(6, '0'));
       card.innerHTML =
         '<span class="plane-swatch"></span>' +
         '<span><b class="plane-name">' + plane.name + '</b>' +
-        '<small class="plane-tag">' + plane.tagline + ' · THRUST ×' + plane.thrust.toFixed(2) + ' · HANDLING +' + Math.round((plane.handling - 1) * 100) + '%</small></span>' +
-        '<span class="plane-action">' + (isSelected ? 'SELECTED' : isOwned ? 'SELECT' : '◆ ' + plane.cost.toLocaleString()) + '</span>';
+        '<small class="plane-tag">' + tagline + ' · THRUST ×' + plane.thrust.toFixed(2) + ' · HANDLING +' + Math.round((plane.handling - 1) * 100) + '%</small></span>' +
+        '<span class="plane-action">' + (isSelected ? 'SELECTED' : isOwned ? 'SELECT' : plane.limitedUntil ? 'EVENT ENDED' : '◆ ' + plane.cost.toLocaleString()) + '</span>';
       card.addEventListener('click', () => {
         if (!isOwned) {
+          if (plane.limitedUntil) return;
           if (credits < plane.cost) {
             card.querySelector('.plane-action').textContent = 'NEED ' + (plane.cost - credits).toLocaleString() + ' MORE';
             return;
@@ -11909,7 +11911,7 @@ function applySelectedAircraft() {
   const rotation = cityPlaneRig.rotation.clone();
   scene.remove(cityPlaneRig);
   const spec = selectedPlaneSpec();
-  cityPlaneRig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style });
+  cityPlaneRig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery });
   cityPlaneRig.position.copy(position);
   cityPlaneRig.rotation.copy(rotation);
   cityPlaneRig.visible = true;
@@ -11962,7 +11964,7 @@ function ensureFlightHud() {
     '<div class="fh-config" id="fh-config">TRIM 0</div>' +
     '<div class="fh-nav" id="fh-nav">' +
       '<span>NEAREST STRIP</span>' +
-      '<b id="fh-nav-name">CITY AIRPORT</b>' +
+      '<b id="fh-nav-name">OPEN SKY INTL</b>' +
       '<em id="fh-nav-dist">0 M</em>' +
       '<i id="fh-nav-dir">PARKED</i>' +
       '<small id="fh-nav-wind" class="fh-nav-wind">WIND ---/--</small>' +
@@ -12467,34 +12469,37 @@ function updateFlightCrashRagdoll(dt) {
   // The pilot stays at the crash site. Only the F key puts the aircraft back on
   // the runway, so a wreck is never undone without the player asking for it.
   if (state.settled) {
+    // A crash respawns by itself after a short pause. F still resets at once.
+    state.respawnTimer = (state.respawnTimer ?? CRASH_AUTO_RESPAWN_SECONDS) - dt;
+    if (state.respawnTimer <= 0) {
+      if (running && flightModeActive) resetFlightAircraft();
+      return;
+    }
     state.hintTimer = (state.hintTimer || 0) - dt;
     if (state.hintTimer <= 0) {
       state.hintTimer = 5;
-      showCityHint('CRASH · ' + state.reason + ' · PRESS F TO RESET ON THE RUNWAY', 3600);
+      showCityHint('CRASH · ' + state.reason + ' · RESPAWNING…', 2400);
     }
     return;
   }
   if (state.restTime > 0.85 || state.elapsed > 4.2) finishFlightCrashRagdoll();
 }
 
+const CRASH_AUTO_RESPAWN_SECONDS = 1.8;
 function finishFlightCrashRagdoll() {
   const state = flightCrashRagdoll;
   if (!state) return;
-  // Keep the body and the wreck where they are. The flight does not restart by
-  // itself: F is the only way back to the runway.
+  // Hold the wreck and the pilot on the ground for a moment, then respawn.
   state.settled = true;
   state.hintTimer = 0;
+  state.respawnTimer = CRASH_AUTO_RESPAWN_SECONDS;
   flightWrecked = true;
-  if (tutorialActive) {
-    showCityHint('CRASH · ' + state.reason + ' · PRESS F TO RESTART TRAINING', 4800);
-    return;
-  }
   if (arenaModeActive) {
     // A crash is a death in an arena match too: the arena scores it, and the
     // pilot is back in the air a few seconds later.
     try { window.__arenaCrash?.(); } catch { /* the match still ends */ }
   }
-  showCityHint('CRASH · ' + state.reason + ' · PRESS F TO RESET ON THE RUNWAY', 4800);
+  showCityHint('CRASH · ' + state.reason + ' · RESPAWNING…', 3200);
 }
 
 function crashCityAircraft(reason) {
@@ -12582,7 +12587,7 @@ function multiplayerLabel(name) {
 function createMultiplayerRig(peer) {
   if (multiplayerRigs.has(peer.id)) return multiplayerRigs.get(peer.id);
   const spec = PLANES.find((plane) => plane.id === peer.planeId) || PLANES[0];
-  const rig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style });
+  const rig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery });
   rig.name = 'multiplayer_aircraft';
   rig.rotation.order = 'YXZ';
   rig.position.set(peer.x, peer.y, peer.z);
@@ -13515,10 +13520,12 @@ function respawnArenaFlight() {
   return true;
 }
 
-// One reset for the F key and the phone RESET button. In a duel the reset puts
-// the aircraft back in the air inside the arena; on a normal flight it goes
-// back to the runway.
+// One reset for auto respawn after a crash, the F key and the arena respawn.
+// In a duel it puts the aircraft back in the air inside the arena; on a normal
+// flight it goes back to the runway.
 function resetFlightAircraft() {
+  clearFlightCrashRagdoll();
+  flightWrecked = false;
   if (arenaModeActive && respawnArenaFlight()) {
     showCityHint('AIRCRAFT RESET IN THE AIR', 2000);
     return;
@@ -13527,7 +13534,7 @@ function resetFlightAircraft() {
   // A reset puts the flaps, throttle and gear back to their runway values, so
   // the training steps have to start again from the first one.
   if (tutorialActive) setTutorialStep(0);
-  else showCityHint('AIRCRAFT RESET TO THE RUNWAY', 2600);
+  else showCityHint('AIRCRAFT RESPAWNED ON THE RUNWAY', 2600);
 }
 
 function stopArenaFlight() {
@@ -14924,7 +14931,6 @@ $('menu-settings').addEventListener('click', showSettings);
 $('pause-button').addEventListener('click', togglePause);
 // A phone has no Esc key, so the touch cluster carries its own pause button.
 $('ft-pause')?.addEventListener('click', (event) => { event.preventDefault(); togglePause(); });
-$('ft-reset')?.addEventListener('click', (event) => { event.preventDefault(); if (running && flightModeActive) resetFlightAircraft(); });
 $('resume-button').addEventListener('click', togglePause);
 document.querySelectorAll('.back-menu').forEach((button) => button.addEventListener('click', showMenu));
 $('auto-toggle').addEventListener('click', () => {
