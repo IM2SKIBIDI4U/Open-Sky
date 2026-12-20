@@ -32,7 +32,7 @@ have a Reset progress button on mobile.
 
 ### Online play
 
-Rooms can run on the Open Sky Tikron worker in `multiplayer-server/` (Cloudflare Workers + Durable Objects; set `TIKRON_HOST` in `multiplayer.js` after deploy). Until then they use public MQTT brokers over secure WebSocket, with no game server to deploy. The game joins the online hub by itself when the menu opens, with no sign-in. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers (HiveMQ, ConnectMQ, EMQX and Eclipse Mosquitto). Each room holds ten pilots.
+Rooms run on the Open Sky Tikron worker (`multiplayer-server/`, deployed at `opensky-rooms.rafay-maq.workers.dev`). If the worker cannot be reached, the game falls back to public MQTT brokers over secure WebSocket. The game joins the online hub by itself when the menu opens, with no sign-in. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers (HiveMQ, ConnectMQ, EMQX and Eclipse Mosquitto). Each room holds ten pilots.
 
 Every pilot joins the room `arena-hub`; one deterministic host forms each match, so two clients cannot start competing matches from the same queue. A match is client-authoritative: the pilot who is hit decides the damage and reports its own death. A modified client can still cheat in a match.
 

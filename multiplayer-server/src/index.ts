@@ -1,7 +1,9 @@
 import { routePartykitRequest } from "partyserver";
 import { defineRoom, platformReporter, platformLeaderboard } from "@tikron/server";
 import { ArenaRoomImpl, ROOM_CAPACITY } from "./arena-room.js";
-import { RoomDirectoryImpl } from "./directory.js";
+import { Directory } from "./directory.js";
+
+export { Directory };
 
 export interface Env {
   ArenaRoom: DurableObjectNamespace;
@@ -40,8 +42,6 @@ export const ArenaRoom = defineRoom(ArenaRoomImpl, {
     submitScore: platformLeaderboard({ apiKey: (e) => (e as Env).TIKRON_API_KEY }),
   },
 });
-
-export const Directory = defineRoom(RoomDirectoryImpl, {});
 
 // A new room is created near whoever connects first. A client may pin the
 // region of a new room with joinOrCreate(roomId, { region: "weur" }).

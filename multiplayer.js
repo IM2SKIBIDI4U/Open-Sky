@@ -49,7 +49,7 @@ const ROOT = 'opensky/v2/';
 // 'opensky-rooms.example.workers.dev', to use it. While it is empty the public
 // MQTT brokers above carry the rooms. If the worker cannot be reached the room
 // falls back to the brokers, so one service down never leaves a pilot alone.
-const TIKRON_HOST = '';
+const TIKRON_HOST = 'opensky-rooms.rafay-maq.workers.dev';
 const TIKRON_CLIENT = 'vendor/tikron/relay.js';
 export const ROOM_CAPACITY = 10;
 const SEND_INTERVAL = 1000 / 12;

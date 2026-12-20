@@ -39,3 +39,8 @@ public MQTT brokers.
 
 Optional: `npx wrangler secret put TIKRON_API_KEY` with a `tk_live_...` key from
 tikron.dev turns on usage metering and hosted leaderboards.
+
+## Live deployment
+
+Deployed at `https://opensky-rooms.rafay-maq.workers.dev` (Cloudflare account `9d57ba0f4d6c7ca712c6ba5f51bf3ee3`, workers.dev subdomain `rafay-maq`).
+`TIKRON_HOST` in `../multiplayer.js` points to it. The `TIKRON_API_KEY` worker secret is not set yet, so usage metering is off; add it with `npx wrangler secret put TIKRON_API_KEY` if needed.

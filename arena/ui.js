@@ -18,7 +18,7 @@ import {
   joinParty, leaveParty, newPartyRoom, partyRoomCode, setChatAllowed, currentRoom, partyMembers,
   syncRoomData as syncArenaRoom, setInviteRoom, portalInviteLink, setSdkGate, sdkGateOpen, openSdkGate, sdkGateShut,
   openSdkGateQuiet, queueJoin, runJoins, dropJoins
-} from './arena.js?v=20';
+} from './arena.js?v=21';
 import {
   cgIsInstant, cgInviteParams, cgOnJoinRoom, cgOnRoomState,
   cgOnRoomChange, cgChatDisabled, cgWhenReady, cgIsReady
