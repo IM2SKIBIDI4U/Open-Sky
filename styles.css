@@ -602,5 +602,24 @@ body.touch-device.flight-mode #war-hud .war-touch #war-touch-flr{border-color:#7
 @media(max-height:560px){
   body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:8px;bottom:auto}
 }
+
+/* --- finger taps on a phone ------------------------------------------------
+   No text selection, no blue tap highlight and no double-tap zoom. The game
+   buttons take touch-action:none, so a second finger on a second button is
+   never stolen by a pinch or scroll gesture, and fast repeated taps all land. */
+html,body{-webkit-tap-highlight-color:transparent}
+body.touch-device{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body.touch-device input,body.touch-device textarea{-webkit-user-select:text;user-select:text}
+body.touch-device button{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;touch-action:manipulation;outline:none}
+body.touch-device button:focus,body.touch-device button:active{outline:none}
+body.touch-device button::-moz-focus-inner{border:0}
+body.touch-device .ft-button,
+body.touch-device .war-touch button,
+body.touch-device .touch-button,
+body.touch-device .flight-touch-pad{touch-action:none}
+body.touch-device.flight-mode #flight-touch,
+body.touch-device.flight-mode #war-hud .war-touch{touch-action:none;user-select:none;-webkit-user-select:none}
+body.touch-device.flight-mode #flight-touch *,
+body.touch-device.flight-mode #war-hud .war-touch *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .phone-toggle.danger{color:#ff9a86;border-color:#ff9a8655}
 .phone-toggle.danger[data-armed="1"]{background:#ff9a8622;border-color:#ff9a86}

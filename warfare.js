@@ -740,11 +740,17 @@ export function createWarfare(options) {
     const gunButton = hud.querySelector('#war-touch-gun');
     const mslButton = hud.querySelector('#war-touch-msl');
     const flrButton = hud.querySelector('#war-touch-flr');
+    // Each button captures its own finger, so holding GUN while tapping MSL
+    // with a second finger keeps the guns going until the GUN finger lifts.
     const hold = (element, value) => {
-      element.addEventListener('pointerdown', (event) => { event.preventDefault(); state.gunHeld = value; });
+      element.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        element.setPointerCapture?.(event.pointerId);
+        state.gunHeld = value;
+      });
       element.addEventListener('pointerup', (event) => { event.preventDefault(); if (value) state.gunHeld = false; });
       element.addEventListener('pointercancel', () => { if (value) state.gunHeld = false; });
-      element.addEventListener('pointerleave', () => { if (value) state.gunHeld = false; });
+      element.addEventListener('lostpointercapture', () => { if (value) state.gunHeld = false; });
     };
     if (gunButton) hold(gunButton, true);
     if (mslButton) mslButton.addEventListener('pointerdown', (event) => { event.preventDefault(); fireMissile(); });

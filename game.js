@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=215';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=23';
-import { createWarfare } from './warfare.js?v=11';
+import { createWarfare } from './warfare.js?v=12';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop } from './crazygames.js?v=7';
 import { createPhotographicPipeline } from './photographic.js?v=5';
 
@@ -8031,17 +8031,23 @@ if (key === 'r') setControl('reverse', false);
 window.addEventListener('blur', () => Object.keys(keys).forEach((key) => { keys[key] = false; }));
 document.querySelectorAll('[data-control]').forEach((button) => {
 const key = button.dataset.control;
-const release = (event) => {
+// Each finger has its own pointer id. The button stays pressed while at least
+// one finger is on it, so two buttons held by two fingers work together and a
+// quick second tap is never cancelled by the first finger lifting.
+const pointers = new Set();
+const setActive = (on) => { setControl(key, on); button.classList.toggle('active', on); };
+const press = (event) => {
 event.preventDefault();
-setControl(key, false);
-button.classList.remove('active');
-};
-button.addEventListener('pointerdown', (event) => {
-event.preventDefault();
+pointers.add(event.pointerId);
 button.setPointerCapture?.(event.pointerId);
-setControl(key, true);
-button.classList.add('active');
-});
+setActive(true);
+};
+const release = (event) => {
+event?.preventDefault?.();
+if (event && event.pointerId !== undefined) pointers.delete(event.pointerId);
+if (pointers.size === 0) setActive(false);
+};
+button.addEventListener('pointerdown', press);
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 button.addEventListener(type, release);
 }
