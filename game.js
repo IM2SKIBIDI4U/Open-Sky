@@ -6211,8 +6211,8 @@ function failCityMapLoad(error) {
 
 // --- open ocean world --------------------------------------------------------
 // The old city GLB (streets, blocks, shops) is gone. The world is open sea, the
-// six island strips, one large main airport and three international airports,
-// all built in code on reclaimed land or small islands.
+// thirteen island strips, one large main airport and three international
+// airports, all built in code on reclaimed land or small islands.
 const OPEN_OCEAN_BOUNDS = { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
 const MAIN_AIRPORT_SITE = { x: 60, y: 0, z: 760, heading: 0 };
 function prepareOpenOceanWorld() {
@@ -6266,13 +6266,22 @@ function buildOpenOceanMinimap() {
   ctx.fillStyle = '#1e587e';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   for (const spec of CITY_ISLAND_SPECS) {
+    // The land sits inland of the strip, so the chart paints it there.
+    const landX = spec.x + Math.cos(spec.heading) * spec.radius * 0.62;
+    const landZ = spec.z - Math.sin(spec.heading) * spec.radius * 0.62;
     ctx.fillStyle = 'rgba(225,210,165,.95)';
     ctx.beginPath();
-    ctx.arc(sx(spec.x), sy(spec.z), Math.max(3, spec.radius * 1.12 * scale), 0, Math.PI * 2);
+    ctx.arc(sx(landX), sy(landZ), Math.max(3, spec.radius * 0.9 * scale), 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = 'rgba(84,120,84,.92)';
     ctx.beginPath();
-    ctx.arc(sx(spec.x + Math.cos(spec.heading) * spec.radius * 0.3), sy(spec.z - Math.sin(spec.heading) * spec.radius * 0.3), Math.max(2, spec.radius * 0.6 * scale), 0, Math.PI * 2);
+    ctx.arc(sx(landX + Math.cos(spec.heading) * spec.radius * 0.12), sy(landZ - Math.sin(spec.heading) * spec.radius * 0.12), Math.max(2, spec.radius * 0.6 * scale), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const islet of cityIsletRequests) {
+    ctx.fillStyle = 'rgba(150,150,120,.9)';
+    ctx.beginPath();
+    ctx.arc(sx(islet.x), sy(islet.z), Math.max(1.4, islet.radius * 1.15 * scale), 0, Math.PI * 2);
     ctx.fill();
   }
   for (const airport of cityIntlAirports) {
@@ -6298,6 +6307,7 @@ function buildOpenOceanMinimap() {
 function createOpenCityWorld() {
   if (cityWorldReady || cityWorldLoading) return;
   cityWorldLoading = true;
+  cityWorldGeneration++;
   // A rebuilt world gets a fresh archipelago.
   cityIslands.length = 0;
   cityIntlAirports.length = 0;
@@ -6324,7 +6334,7 @@ function createOpenCityWorld() {
   cityRenderStreamTimer = 0;
   try {
     prepareOpenOceanWorld();
-    // Sea first, then the six small island strips.
+    // Sea first, then the thirteen island strips.
     buildCityIslands();
     // One large main airport on its own reclaimed land in open water.
     const deckY = CITY_SEA_LEVEL + 2.6;
@@ -6914,7 +6924,7 @@ function updateCityMinimap(dt) {
     const landX = island.x + Math.cos(island.heading) * island.radius * 0.62;
     const landZ = island.z - Math.sin(island.heading) * island.radius * 0.62;
     const point = mapPoint(landX, landZ);
-    const radiusPx = island.radius * 0.68 * pixelsPerUnit;
+    const radiusPx = island.radius * 0.8 * pixelsPerUnit;
     if (point.x + radiusPx < 0 || point.y + radiusPx < 0 || point.x - radiusPx > size || point.y - radiusPx > size) continue;
     ctx.beginPath();
     ctx.arc(point.x, point.y, Math.max(3, radiusPx), 0, Math.PI * 2);
@@ -9321,19 +9331,34 @@ const CITY_ISLAND_SPECS = [
   { name: 'GULL ROCK',  x: -430, z: -790,  radius: 114, strip: 168, heading: Math.PI / 2, top: 8.4, palms: 0, theme: 'rocky', landmark: 'beacon', hill: 16, lobes: 1, islets: 2 },
   { name: 'SEAL POINT', x: 40,   z: -960,  radius: 146, strip: 204, heading: Math.PI, top: 3.2, palms: 4,  theme: 'pine',     landmark: 'hangar',     hill: 9, lobes: 2, islets: 1 },
   { name: 'FAR HAVEN',  x: -310, z: -1120, radius: 112, strip: 180, heading: 0.35, top: 2.3, palms: 5,  theme: 'desert',   landmark: 'tower',      lobes: 2, islets: 2 },
-  { name: 'SUNSET KEY', x: 520,  z: -1070, radius: 134, strip: 186, heading: Math.PI - 0.3, top: 5.2, palms: 6, theme: 'volcanic', landmark: 'ruins', hill: 22, lobes: 2, islets: 1 }
+  { name: 'SUNSET KEY', x: 520,  z: -1070, radius: 134, strip: 186, heading: Math.PI - 0.3, top: 5.2, palms: 6, theme: 'volcanic', landmark: 'ruins', hill: 22, lobes: 2, islets: 1 },
+  { name: 'EMERALD CAY', x: 760,  z: -560,  radius: 118, strip: 188, heading: 0.85, top: 2.4, palms: 12, theme: 'tropical', landmark: 'pier',       lobes: 2, islets: 2 },
+  { name: 'DRIFTWOOD ISLE', x: -780, z: -520, radius: 132, strip: 196, heading: 2.35, top: 3.0, palms: 14, theme: 'pine',  landmark: 'hangar',     hill: 10, lobes: 2, islets: 2 },
+  { name: 'MIRAGE KEY', x: -1180, z: -940, radius: 128, strip: 192, heading: 0.15, top: 2.1, palms: 5,  theme: 'desert',   landmark: 'tower',      lobes: 2, islets: 2 },
+  { name: 'BASALT ROCK', x: 1180, z: -800, radius: 116, strip: 180, heading: 1.9,  top: 6.4, palms: 0,  theme: 'volcanic', landmark: 'beacon', hill: 18, lobes: 1, islets: 2 },
+  { name: 'MISTY ISLE', x: 980,  z: 120,   radius: 138, strip: 200, heading: 2.9,  top: 4.0, palms: 12, theme: 'pine',     landmark: 'lighthouse', hill: 12, lobes: 2, islets: 2 },
+  { name: 'TURTLE ATOLL', x: -1050, z: 120, radius: 100, strip: 170, heading: 0.5, top: 1.8, palms: 8,  theme: 'atoll',    landmark: 'pier',       lobes: 3, islets: 3 },
+  { name: 'SKYREEF', x: -326, z: -1560, radius: 106, strip: 178, heading: 0.9, top: 2.6, palms: 9,  theme: 'tropical', landmark: 'ruins',      lobes: 2, islets: 2 }
 ];
-// Each strip now carries a real sculpted landform (vinish.dev, CC BY 4.0) on its
-// inland shoulder, in place of the low polygon hill. The file is sized to the
-// strip, sunk into the plateau and stripped of its flat sea plane, so the runway,
-// the ground heights and every collision stay exactly as they are.
+// Each strip carries a real sculpted landform (vinish.dev, CC BY 4.0) on its
+// inland shoulder. The same six files are reused for the bigger chain and each
+// file is loaded once, then cloned. The files are sized to the strip, sunk into
+// the code-built island base and stripped of their flat sea plane, so the
+// runway, the ground heights and every collision stay exactly as they are.
 const ISLAND_LANDFORMS = {
-  'PALM CAY':   { file: 'tropical-palm-island.glb', width: 111.8 },
-  'CORAL KEY':  { file: 'coral-atoll.glb', width: 242.2 },
-  'GULL ROCK':  { file: 'rocky-islet.glb', width: 73.1 },
-  'SEAL POINT': { file: 'pine-lake-island.glb', width: 86.0 },
-  'FAR HAVEN':  { file: 'desert-island-with-palm.glb', width: 32.3 },
-  'SUNSET KEY': { file: 'volcanic-island.glb', width: 361.8 }
+  'PALM CAY':   { file: 'tropical-palm-island.glb' },
+  'CORAL KEY':  { file: 'coral-atoll.glb' },
+  'GULL ROCK':  { file: 'rocky-islet.glb' },
+  'SEAL POINT': { file: 'pine-lake-island.glb' },
+  'FAR HAVEN':  { file: 'desert-island-with-palm.glb' },
+  'SUNSET KEY': { file: 'volcanic-island.glb' },
+  'EMERALD CAY': { file: 'tropical-palm-island.glb' },
+  'DRIFTWOOD ISLE': { file: 'pine-lake-island.glb' },
+  'MIRAGE KEY': { file: 'desert-island-with-palm.glb' },
+  'BASALT ROCK': { file: 'rocky-islet.glb' },
+  'MISTY ISLE': { file: 'pine-lake-island.glb' },
+  'TURTLE ATOLL': { file: 'coral-atoll.glb' },
+  'SKYREEF': { file: 'tropical-palm-island.glb' }
 };
 // Every island is a supplied land model, not a shape made in code. The model is
 // fitted to its island, sunk so its waterline hides under the sea, and scanned
@@ -9345,34 +9370,426 @@ const LAND_FIELD_CELL = 4;       // metres between height samples
 const cityLandFields = [];
 const cityIsletRequests = [];
 const cityIslandLandformsLoaded = [];
+// Each landform file is fetched and parsed once; every island that uses it
+// gets a clone. The generation counter makes late model loads from a replaced
+// world drop their result instead of adding to the new one.
+const islandLandfileCache = new Map();
+let cityWorldGeneration = 0;
 function islandStripWidth(spec) {
   return Math.min(28, Math.max(22, spec.radius * 0.26));
+}
+// --- island bases, trees and landmarks ---------------------------------------
+// The world is open sea, so every island gets a sand-and-grass base built in
+// code. On desktop a sculpted landform model rises out of it; on phones, where
+// those heavy model files are skipped, the base, the trees and the landmark are
+// the island. The base is also a registered height field, so the water test,
+// walking, landing and crash checks all agree where the land is.
+function islandNameHash(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+function islandSeededRandom(spec, salt = 0) {
+  return seededRandom((islandNameHash(spec.name) ^ Math.imul(salt + 1, 2654435761)) >>> 0);
+}
+function islandLandCentre(spec) {
+  return { x: spec.radius * 0.62, z: 0 };
+}
+// An irregular coastline: a few low sine lobes, so no two islands read as a
+// perfect circle from the air.
+function islandBaseRadius(spec, angle) {
+  const seed = (islandNameHash(spec.name) % 6283) / 1000;
+  const lobes = spec.lobes || 2;
+  const shape = 1
+    + 0.12 * Math.sin(lobes * angle + seed)
+    + 0.07 * Math.sin((lobes + 1) * angle + seed * 2.3)
+    + 0.04 * Math.sin((lobes + 3) * angle + seed * 0.7);
+  return spec.radius * 0.86 * shape;
+}
+// Local height of the code-built island base in island-group space (y = 0 is
+// the plateau top). Returns null past the shoreline; the rim slopes under the
+// sea so no island floats on the water.
+function islandBaseLocalY(spec, localX, localZ, islandTop) {
+  const centre = islandLandCentre(spec);
+  const dx = localX - centre.x, dz = localZ - centre.z;
+  const dist = Math.hypot(dx, dz);
+  const radius = islandBaseRadius(spec, Math.atan2(dz, dx));
+  const t = dist / Math.max(1, radius);
+  if (t > 1) return null;
+  if (t <= 0.66) return 0.03;
+  const k = (t - 0.66) / 0.34;
+  const smooth = k * k * (3 - 2 * k);
+  return 0.03 - (islandTop + 1.3 + 0.03) * smooth;
+}
+function buildIslandBase(spec, island, islandTop) {
+  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.tropical;
+  const centre = islandLandCentre(spec);
+  const angles = 48;
+  const rings = [0, 0.34, 0.56, 0.66, 0.76, 0.86, 0.94, 1.0];
+  const sand = new THREE.Color(theme.sand), grass = new THREE.Color(theme.grass);
+  const seaFloor = -(islandTop + 1.3);
+  const positions = [], colors = [], indices = [];
+  const pushVertex = (x, y, z, t) => {
+    positions.push(x, y, z);
+    const color = t >= 0.88 ? sand : t <= 0.5 ? grass : grass.clone().lerp(sand, (t - 0.5) / 0.38);
+    colors.push(color.r, color.g, color.b);
+  };
+  pushVertex(centre.x, 0.03, centre.z, 0);
+  for (let ring = 1; ring < rings.length; ring++) {
+    const t = rings[ring];
+    const k = THREE.MathUtils.clamp((t - 0.66) / 0.34, 0, 1);
+    const y = 0.03 + (seaFloor - 0.03) * k * k * (3 - 2 * k);
+    for (let a = 0; a < angles; a++) {
+      const angle = (a / angles) * Math.PI * 2;
+      const radius = islandBaseRadius(spec, angle) * t;
+      pushVertex(centre.x + Math.cos(angle) * radius, y, centre.z + Math.sin(angle) * radius, t);
+    }
+  }
+  for (let a = 0; a < angles; a++) indices.push(0, 1 + (a + 1) % angles, 1 + a);
+  for (let ring = 1; ring < rings.length - 1; ring++) {
+    const inner = 1 + (ring - 1) * angles, outer = inner + angles;
+    for (let a = 0; a < angles; a++) {
+      const next = (a + 1) % angles;
+      indices.push(inner + a, inner + next, outer + a, inner + next, outer + next, outer + a);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0, side: THREE.DoubleSide }));
+  mesh.name = 'island_base';
+  mesh.receiveShadow = true;
+  mesh.userData.graphicsShadowReceiver = true;
+  island.group.add(mesh);
+  island.group.updateWorldMatrix(true, true);
+  const field = buildLandHeightField(mesh, new THREE.Box3().setFromObject(mesh));
+  if (field) cityLandFields.push(field);
+  return mesh;
+}
+// One shared vertex-coloured material: every tree, boulder and landmark on an
+// island is merged into one mesh, so it costs one draw call per island.
+let islandSceneryMaterial = null;
+function getIslandSceneryMaterial() {
+  if (!islandSceneryMaterial) {
+    islandSceneryMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
+  }
+  return islandSceneryMaterial;
+}
+function colouredGeometry(geometry, color) {
+  const part = geometry.index ? geometry.toNonIndexed() : geometry.clone();
+  if (part !== geometry) geometry.dispose();
+  for (const name of Object.keys(part.attributes)) {
+    if (name !== 'position' && name !== 'normal') part.deleteAttribute(name);
+  }
+  if (!part.getAttribute('normal')) part.computeVertexNormals();
+  const count = part.getAttribute('position').count;
+  const colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) { colors[i * 3] = color.r; colors[i * 3 + 1] = color.g; colors[i * 3 + 2] = color.b; }
+  part.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return part;
+}
+const sceneryMatrix = new THREE.Matrix4();
+const sceneryPosition = new THREE.Vector3();
+const sceneryQuaternion = new THREE.Quaternion();
+const sceneryEuler = new THREE.Euler();
+const sceneryScale = new THREE.Vector3();
+function pushSceneryPart(parts, geometry, color, x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx) {
+  const part = colouredGeometry(geometry, color);
+  sceneryEuler.set(rx, ry, rz);
+  sceneryQuaternion.setFromEuler(sceneryEuler);
+  sceneryPosition.set(x, y, z);
+  sceneryScale.set(sx, sy, sz);
+  sceneryMatrix.compose(sceneryPosition, sceneryQuaternion, sceneryScale);
+  part.applyMatrix4(sceneryMatrix);
+  parts.push(part);
+}
+function palmFrondGeometry(length, width) {
+  const segments = 5;
+  const positions = [], indices = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const y = -t * t * length * 0.45;
+    const half = width * (0.15 + 0.85 * Math.sin(Math.PI * Math.min(1, t * 0.92 + 0.08))) * 0.5;
+    positions.push(-half, y, t * length, half, y, t * length);
+  }
+  for (let i = 0; i < segments; i++) {
+    const a = i * 2;
+    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+function addPalmTree(parts, random, theme, x, y, z, rotation, scale) {
+  const trunkColor = new THREE.Color(0x7a5a3a).lerp(new THREE.Color(0x5b4128), random());
+  const leafBase = new THREE.Color(theme.grass).lerp(new THREE.Color(0x2f7a3c), 0.55 + random() * 0.35);
+  const height = (5.4 + random() * 3.4) * scale;
+  const lean = (random() - 0.5) * 0.3;
+  // Trunk first, leaning from its base.
+  const trunk = colouredGeometry(new THREE.CylinderGeometry(0.17 * scale, 0.34 * scale, height, 6).translate(0, height / 2, 0), trunkColor);
+  sceneryEuler.set(0, rotation, lean);
+  sceneryQuaternion.setFromEuler(sceneryEuler);
+  sceneryPosition.set(x, y, z);
+  sceneryScale.set(1, 1, 1);
+  sceneryMatrix.compose(sceneryPosition, sceneryQuaternion, sceneryScale);
+  trunk.applyMatrix4(sceneryMatrix);
+  parts.push(trunk);
+  // Crown at the top of the leaning trunk.
+  const top = new THREE.Vector3(0, height, 0).applyQuaternion(sceneryQuaternion).add(new THREE.Vector3(x, y, z));
+  const fronds = 7;
+  for (let i = 0; i < fronds; i++) {
+    const angle = rotation + (i / fronds) * Math.PI * 2 + (random() - 0.5) * 0.35;
+    const leaf = leafBase.clone().offsetHSL(0, (random() - 0.5) * 0.08, (random() - 0.5) * 0.08);
+    const frond = colouredGeometry(palmFrondGeometry((3.5 + random() * 1.2) * scale, 1.05 * scale), leaf);
+    sceneryEuler.set(-0.18 - random() * 0.32, angle, 0);
+    sceneryQuaternion.setFromEuler(sceneryEuler);
+    sceneryPosition.copy(top);
+    sceneryScale.set(1, 1, 1);
+    sceneryMatrix.compose(sceneryPosition, sceneryQuaternion, sceneryScale);
+    frond.applyMatrix4(sceneryMatrix);
+    parts.push(frond);
+  }
+}
+function addPineTree(parts, random, theme, x, y, z, rotation, scale) {
+  const trunkColor = new THREE.Color(0x5a4029);
+  const needleBase = new THREE.Color(theme.grass).lerp(new THREE.Color(0x1f4a35), 0.4 + random() * 0.4);
+  const trunkHeight = (2.4 + random() * 1.4) * scale;
+  pushSceneryPart(parts, new THREE.CylinderGeometry(0.16 * scale, 0.3 * scale, trunkHeight, 6), trunkColor, x, y + trunkHeight / 2, z, 0, rotation, 0, 1);
+  for (let tier = 0; tier < 3; tier++) {
+    const radius = (2.5 - tier * 0.55) * scale;
+    const coneHeight = (3.1 - tier * 0.35) * scale;
+    const baseY = y + trunkHeight * 0.72 + tier * 1.45 * scale + coneHeight / 2;
+    const needle = needleBase.clone().offsetHSL(0, 0, (random() - 0.5) * 0.06);
+    pushSceneryPart(parts, new THREE.ConeGeometry(radius, coneHeight, 7), needle, x, baseY, z, 0, rotation + tier * 0.5, 0, 1);
+  }
+}
+function addCactus(parts, random, theme, x, y, z, rotation, scale) {
+  const green = new THREE.Color(0x3f7d4c).lerp(new THREE.Color(theme.grass), 0.25);
+  const height = (2.4 + random() * 2.0) * scale;
+  pushSceneryPart(parts, new THREE.CylinderGeometry(0.34 * scale, 0.44 * scale, height, 8), green, x, y + height / 2, z, 0, rotation, 0, 1);
+  const cosR = Math.cos(rotation), sinR = Math.sin(rotation);
+  const arms = 1 + Math.floor(random() * 2);
+  for (let arm = 0; arm < arms; arm++) {
+    const side = arm % 2 === 0 ? 1 : -1;
+    const armHeight = (0.95 + random() * 0.6) * scale;
+    const armY = y + height * (0.42 + 0.22 * random());
+    const reach = 0.55 * scale;
+    const ax = x + side * cosR * (reach + armHeight / 2), az = z - side * sinR * (reach + armHeight / 2);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(0.2 * scale, 0.24 * scale, armHeight, 6), green, ax, armY, az, 0, rotation, Math.PI / 2, 1);
+    const tipDistance = reach + armHeight - 0.08 * scale;
+    pushSceneryPart(parts, new THREE.CylinderGeometry(0.2 * scale, 0.22 * scale, 0.8 * scale, 6), green, x + side * cosR * tipDistance, armY + 0.38 * scale, z - side * sinR * tipDistance, 0, rotation, 0, 1);
+  }
+}
+function addBoulders(parts, random, theme, x, y, z, rotation, scale) {
+  const base = new THREE.Color(theme.rock);
+  const count = 1 + Math.floor(random() * 2.4);
+  for (let i = 0; i < count; i++) {
+    const color = base.clone().offsetHSL(0, 0, (random() - 0.5) * 0.12);
+    const sx = (0.7 + random() * 1.3) * scale, sy = (0.45 + random() * 0.7) * scale, sz = (0.7 + random() * 1.2) * scale;
+    const bx = x + (random() - 0.5) * 2.2 * scale, bz = z + (random() - 0.5) * 2.2 * scale;
+    pushSceneryPart(parts, new THREE.DodecahedronGeometry(1, 0), color, bx, y + sy * 0.45, bz, random() * 0.6, rotation + random() * 3, random() * 0.5, sx, sy, sz);
+  }
+}
+// One landmark per island, from the spec: a lighthouse, a wooden pier, a stone
+// beacon on the rock, old ruins, or the airport buildings the strip already has.
+function buildIslandLandmark(spec, island) {
+  const parts = [];
+  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.tropical;
+  const centre = islandLandCentre(spec);
+  const r = island.radius;
+  const islandTop = island.topY - CITY_SEA_LEVEL;
+  const random = islandSeededRandom(spec, 7);
+  const ground = (lx, lz) => {
+    const wx = island.x + lx * Math.cos(island.heading) + lz * Math.sin(island.heading);
+    const wz = island.z - lx * Math.sin(island.heading) + lz * Math.cos(island.heading);
+    const base = islandBaseLocalY(spec, lx, lz, islandTop);
+    const fieldY = cityLandHeightAt(wx, wz);
+    return Math.max(base === null ? 0.03 : base, fieldY === null ? -Infinity : fieldY - island.topY);
+  };
+  const stone = new THREE.Color(theme.wall), rock = new THREE.Color(theme.rock), accent = new THREE.Color(theme.accent), wood = new THREE.Color(0x8a6a45);
+  let beaconAt = null;
+  if (spec.landmark === 'lighthouse') {
+    const lx = centre.x + r * 0.46, lz = r * 0.34; const y = ground(lx, lz);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(3.4, 3.8, 1.4, 12), rock, lx, y + 0.7, lz);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(1.55, 2.35, 16, 14), stone, lx, y + 9.4, lz);
+    for (const band of [4.6, 9.0, 13.2]) {
+      const radius = 2.43 - (band - 1.4) / 16 * 0.8;
+      pushSceneryPart(parts, new THREE.CylinderGeometry(radius - 0.07, radius, 2.0, 14), accent, lx, y + band + 1.0, lz);
+    }
+    pushSceneryPart(parts, new THREE.CylinderGeometry(2.7, 2.7, 0.5, 14), new THREE.Color(theme.roof), lx, y + 17.6, lz);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(1.35, 1.35, 2.3, 12), new THREE.Color(0xbfe8f0), lx, y + 19.0, lz);
+    pushSceneryPart(parts, new THREE.ConeGeometry(1.8, 1.9, 12), accent, lx, y + 21.1, lz);
+    beaconAt = { x: lx, y: y + 22.3, z: lz, phase: island.index * 1.1 };
+  } else if (spec.landmark === 'pier') {
+    const lz = -r * 0.18;
+    const shoreX = centre.x + islandBaseRadius(spec, 0) * 0.98;
+    const deckY = -islandTop + 0.75;
+    const length = 30;
+    for (let along = 0; along < length; along += 3) {
+      pushSceneryPart(parts, new THREE.BoxGeometry(4.6, 0.22, 2.7), wood.clone().offsetHSL(0, 0, (random() - 0.5) * 0.08), shoreX - 6 + along + 1.5, deckY, lz);
+    }
+    for (let along = 0; along <= length; along += 6) {
+      for (const side of [-1, 1]) {
+        const px = shoreX - 6 + along, pz = lz + side * 2.0;
+        const depth = deckY + islandTop + 1.2;
+        pushSceneryPart(parts, new THREE.CylinderGeometry(0.18, 0.22, depth, 6), new THREE.Color(0x5d4630), px, deckY - depth / 2, pz);
+      }
+    }
+  } else if (spec.landmark === 'beacon') {
+    const lx = centre.x + r * 0.42, lz = -r * 0.36; const y = ground(lx, lz);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(2.8, 3.6, 2.6, 9), rock, lx, y + 1.3, lz);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(1.7, 2.6, 2.8, 8), rock.clone().offsetHSL(0, 0, 0.05), lx, y + 3.9, lz, 0, 0.4, 0);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(1.0, 1.6, 2.4, 8), rock.clone().offsetHSL(0, 0, 0.09), lx, y + 6.4, lz, 0, 0.9, 0);
+    pushSceneryPart(parts, new THREE.CylinderGeometry(0.18, 0.24, 5.5, 6), new THREE.Color(theme.roof), lx, y + 10.2, lz);
+    beaconAt = { x: lx, y: y + 13.1, z: lz, phase: island.index * 1.1 };
+  } else if (spec.landmark === 'ruins') {
+    const lx = centre.x + r * 0.2, lz = r * 0.36; const y = ground(lx, lz);
+    const turn = 0.2, cosT = Math.cos(turn), sinT = Math.sin(turn);
+    pushSceneryPart(parts, new THREE.BoxGeometry(15, 0.7, 11), rock, lx, y + 0.35, lz, 0, turn, 0);
+    const columnColor = stone.clone().lerp(rock, 0.4);
+    const columns = [[-5, -3.5], [-5, 0], [-5, 3.5], [5, -3.5], [5, 0], [5, 3.5]];
+    columns.forEach(([ox, oz], i) => {
+      const height = i === 5 ? 2.6 : 5.6;
+      const cx = lx + ox * cosT + oz * sinT, cz = lz - ox * sinT + oz * cosT;
+      pushSceneryPart(parts, new THREE.CylinderGeometry(0.62, 0.72, height, 9), columnColor, cx, y + 0.7 + height / 2, cz);
+    });
+    for (const ox of [-5, 5]) {
+      const cx = lx + ox * cosT, cz = lz - ox * sinT;
+      pushSceneryPart(parts, new THREE.BoxGeometry(1.5, 0.8, 8.6), rock, cx, y + 6.9, cz, 0, turn, 0);
+    }
+  }
+  if (parts.length) {
+    const merged = mergeGeometries(parts, false);
+    for (const part of parts) part.dispose();
+    if (merged) {
+      const mesh = new THREE.Mesh(merged, getIslandSceneryMaterial());
+      mesh.name = 'island_landmark';
+      mesh.userData.graphicsShadowCaster = true;
+      island.group.add(mesh);
+    }
+  }
+  if (beaconAt) {
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff2b0, toneMapped: false }));
+    beacon.name = 'island_lighthouse_lamp';
+    beacon.position.set(beaconAt.x, beaconAt.y, beaconAt.z);
+    island.group.add(beacon);
+    cityIslandBeacons.push({ light: beacon, phase: beaconAt.phase });
+  }
+  console.info('Island landmark:', spec.name, spec.landmark);
+}
+function buildIslandVegetation(spec, island) {
+  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.tropical;
+  const kind = theme.trees || 'palms';
+  const detail = GRAPHICS_QUALITY_PRESETS[graphicsQuality].detail;
+  const budget = deviceProfile.mobile ? 0.55 : THREE.MathUtils.clamp(0.72 + detail * 0.34, 0.72, 1.2);
+  const random = islandSeededRandom(spec, 3);
+  const centre = islandLandCentre(spec);
+  const islandTop = island.topY - CITY_SEA_LEVEL;
+  const minX = island.stripWidth / 2 + 9;
+  const maxX = centre.x + island.radius * 0.98;
+  const parts = [];
+  const sampledGround = (lx, lz) => {
+    const base = islandBaseLocalY(spec, lx, lz, islandTop);
+    if (base === null) return null;
+    const wx = island.x + lx * Math.cos(island.heading) + lz * Math.sin(island.heading);
+    const wz = island.z - lx * Math.sin(island.heading) + lz * Math.cos(island.heading);
+    const fieldY = cityLandHeightAt(wx, wz);
+    return Math.max(base, fieldY === null ? -Infinity : fieldY - island.topY);
+  };
+  // Keep the runway corridor and both approach ends clear of trees.
+  const clearOfStrip = (lx, lz) => !(lx < island.stripWidth / 2 + 24 && Math.abs(lz) < spec.strip / 2 + 20);
+  let planted = 0, attempts = 0;
+  const treeTarget = Math.round(Math.max(4, spec.palms || 6) * budget) + 2;
+  while (planted < treeTarget && attempts < treeTarget * 18) {
+    attempts++;
+    const angle = random() * Math.PI * 2;
+    const radius = Math.sqrt(random()) * island.radius * 0.72;
+    const lx = centre.x + Math.cos(angle) * radius, lz = Math.sin(angle) * radius;
+    if (lx < minX || lx > maxX || !clearOfStrip(lx, lz)) continue;
+    const y = sampledGround(lx, lz);
+    if (y === null || y < -islandTop + 0.9) continue;
+    const rotation = random() * Math.PI * 2, scale = 0.85 + random() * 0.45;
+    if (kind === 'pines') addPineTree(parts, random, theme, lx, y - 0.1, lz, rotation, scale);
+    else if (kind === 'cacti') addCactus(parts, random, theme, lx, y - 0.1, lz, rotation, scale);
+    else addPalmTree(parts, random, theme, lx, y - 0.1, lz, rotation, scale);
+    planted++;
+  }
+  // Boulders and low rock fill the rest of the land.
+  const rockTarget = Math.round((kind === 'rocks' ? 12 : 6) * budget);
+  let rocksPlanted = 0;
+  attempts = 0;
+  while (rocksPlanted < rockTarget && attempts < rockTarget * 12) {
+    attempts++;
+    const angle = random() * Math.PI * 2;
+    const radius = Math.sqrt(random()) * island.radius * 0.78;
+    const lx = centre.x + Math.cos(angle) * radius, lz = Math.sin(angle) * radius;
+    if (lx < minX || lx > maxX || !clearOfStrip(lx, lz)) continue;
+    const y = sampledGround(lx, lz);
+    if (y === null || y < -islandTop + 0.5) continue;
+    addBoulders(parts, random, theme, lx, y - 0.1, lz, random() * Math.PI * 2, 0.8 + random() * 0.7);
+    rocksPlanted++;
+  }
+  if (parts.length) {
+    const merged = mergeGeometries(parts, false);
+    for (const part of parts) part.dispose();
+    if (merged) {
+      const mesh = new THREE.Mesh(merged, getIslandSceneryMaterial());
+      mesh.name = 'island_vegetation';
+      mesh.userData.graphicsShadowCaster = true;
+      island.group.add(mesh);
+    }
+  }
+  console.info('Island trees:', spec.name, planted, kind, '+ boulders', rocksPlanted);
+}
+function buildIslandDetails(spec, island) {
+  if (island.detailsBuilt) return;
+  island.detailsBuilt = true;
+  try { buildIslandLandmark(spec, island); } catch (error) { console.warn('Island landmark failed:', spec.name, error); }
+  try { buildIslandVegetation(spec, island); } catch (error) { console.warn('Island trees failed:', spec.name, error); }
 }
 // The supplied island is the land. Its flat sea disc is dropped, because the game
 // already draws one sea at one level, and the model is turned so the strip runs
 // along its coast with the island rising behind the runway.
+function loadIslandLandfile(file) {
+  if (!islandLandfileCache.has(file)) {
+    islandLandfileCache.set(file, gltfLoader.loadAsync('./assets/models/' + file).then((gltf) => {
+      const source = gltf.scene;
+      const seaNodes = [];
+      source.traverse((node) => {
+        if (/_Sea$/i.test(node.name || '')) seaNodes.push(node);
+        if (!node.isMesh) return;
+        node.castShadow = false;
+        node.receiveShadow = true;
+        for (const material of (Array.isArray(node.material) ? node.material : [node.material])) {
+          if (!material) continue;
+          material.envMapIntensity = 0.55;
+          if (typeof material.roughness === 'number') material.roughness = Math.min(1, material.roughness * 1.08);
+        }
+      });
+      for (const node of seaNodes) node.removeFromParent();
+      return source;
+    }));
+  }
+  return islandLandfileCache.get(file);
+}
 function loadCityIslandLand(spec, island) {
-  // Phones skip the supplied island land models (about 100 MB of textures for
-  // the chain) and keep the paved strips that are built in code.
-  if (deviceProfile.mobile) return;
+  // Phones skip the heavy supplied land models; the code-built island base,
+  // the trees and the landmark are the island there.
+  if (deviceProfile.mobile) { buildIslandDetails(spec, island); return; }
   const entry = ISLAND_LANDFORMS[spec.name];
-  if (!entry) return;
-  gltfLoader.loadAsync('./assets/models/' + entry.file).then((gltf) => {
-    const model = gltf.scene;
+  if (!entry) { buildIslandDetails(spec, island); return; }
+  const generation = cityWorldGeneration;
+  loadIslandLandfile(entry.file).then((source) => {
+    if (generation !== cityWorldGeneration || !cityIslands.includes(island)) return;
+    const model = source.clone(true);
     model.name = 'island_land_glb';
-    const seaNodes = [];
-    model.traverse((node) => {
-      if (/_Sea$/i.test(node.name || '')) seaNodes.push(node);
-      if (!node.isMesh) return;
-      node.castShadow = false;
-      node.receiveShadow = true;
-      for (const material of (Array.isArray(node.material) ? node.material : [node.material])) {
-        if (!material) continue;
-        material.envMapIntensity = 0.55;
-        if (typeof material.roughness === 'number') material.roughness = Math.min(1, material.roughness * 1.08);
-      }
-    });
-    for (const node of seaNodes) node.removeFromParent();
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
     if (box.isEmpty()) return;
@@ -9399,9 +9816,14 @@ function loadCityIslandLand(spec, island) {
     const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
     if (field) cityLandFields.push(field);
     cityGroundHeightCache.clear();
-    cityIslandLandformsLoaded.push(entry.file);
+    if (!cityIslandLandformsLoaded.includes(entry.file)) cityIslandLandformsLoaded.push(entry.file);
+    buildIslandDetails(spec, island);
     console.info('Island land supplied by the model pack:', spec.name, entry.file);
-  }).catch((error) => console.warn('Island land unavailable:', spec.name, entry.file, error));
+  }).catch((error) => {
+    if (generation !== cityWorldGeneration) return;
+    console.warn('Island land unavailable:', spec.name, entry.file, error);
+    buildIslandDetails(spec, island);
+  });
 }
 
 // One pass over a model's triangles fills a height grid. Ray-casting a model of
@@ -9511,8 +9933,8 @@ function cityLandHeightAt(x, z) {
   }
   return highest;
 }
-// Materials are cached per theme: six islands, six palettes, no repeated shader
-// setup when an island happens to share a theme.
+// Materials are cached per theme, so islands that share a theme share one
+// material set and no shader setup repeats.
 const cityIslandPalettes = new Map();
 function islandPalette(themeName = 'tropical') {
   const key = ISLAND_THEMES[themeName] ? themeName : 'tropical';
@@ -9563,6 +9985,9 @@ function saveCityIslandVisits() {
 }
 let citySeaGroup = null;
 let citySeaMaterial = null;
+// One ring slot per island and per islet: shallow water and the foam line are
+// painted around all of them, not only the first few.
+const SEA_ISLAND_RING_SLOTS = 32;
 function buildCitySea() {
   if (citySeaGroup) return;
   const bounds = cityMinimapMapBounds;
@@ -9580,8 +10005,8 @@ function buildCitySea() {
   // swell, and a broken white foam ring laps at every shore. One material
   // paints all four ocean quadrants, and the sky and fog uniforms are copied
   // from the live sky every frame so sunset and night reach the water too.
-  const islandUniforms = CITY_ISLAND_SPECS.slice(0, 8).map((spec) => new THREE.Vector4(spec.x, spec.z, spec.radius, spec.top || 0));
-  while (islandUniforms.length < 8) islandUniforms.push(new THREE.Vector4(0, 0, 0, 0));
+  const islandUniforms = [];
+  for (let slot = 0; slot < SEA_ISLAND_RING_SLOTS; slot++) islandUniforms.push(new THREE.Vector4(0, 0, 0, 0));
   citySeaMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -9621,7 +10046,7 @@ function buildCitySea() {
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
-      uniform vec4 uIslands[8];
+      uniform vec4 uIslands[32];
       varying vec3 vWorldPos;
       void main() {
         vec2 p = vWorldPos.xz;
@@ -9642,7 +10067,7 @@ function buildCitySea() {
         // Shallow water and a lapping foam ring around every island.
         float shore = 0.0;
         float foam = 0.0;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 32; i++) {
           vec4 isl = uIslands[i];
           if (isl.z > 1.0) {
             vec2 dv = vWorldPos.xz - isl.xy;
@@ -9713,6 +10138,20 @@ function buildCitySea() {
   cityRoot.add(group);
   citySeaGroup = group;
 }
+// Ring positions are world metres: every island's land centre and footprint,
+// plus each offshore islet. Called after the chain is built and again when the
+// islet models finish loading.
+function updateSeaIslandRings() {
+  if (!citySeaMaterial || !citySeaMaterial.uniforms.uIslands) return;
+  const rings = citySeaMaterial.uniforms.uIslands.value;
+  for (const ring of rings) ring.set(0, 0, 0, 0);
+  let slot = 0;
+  const put = (x, z, radius) => { if (slot < rings.length) rings[slot++].set(x, z, radius, 1); };
+  for (const island of cityIslands) {
+    put(island.x + Math.cos(island.heading) * island.radius * 0.62, island.z - Math.sin(island.heading) * island.radius * 0.62, island.radius * 0.84);
+  }
+  for (const islet of cityIslets) put(islet.x, islet.z, islet.radius * 1.15);
+}
 function runwayNumber(heading) {
   const degrees = ((heading * 180 / Math.PI) % 360 + 360) % 360;
   const number = Math.round(degrees / 10) % 36 || 36;
@@ -9772,8 +10211,8 @@ function makeIslandRunwayTexture(label, reciprocal) {
   texture.anisotropy = 8;
   return texture;
 }
-// Each island gets one landmark so the chain reads as six different places, not
-// six copies of the same strip.
+// Each island gets one landmark so the chain reads as different places, not
+// copies of the same strip.
 
 
 // --- weather, shorelines and airfield lighting -------------------------------
@@ -10258,6 +10697,10 @@ function buildCityIsland(spec, index) {
   cityLandingSites.push(site);
   const island = { ...spec, index, topY, group, site, stripWidth };
   cityIslands.push(island);
+  // Sand-and-grass island base first: the landform model, the trees and the
+  // landmark sit on it, and the water test has real land from the first frame.
+  buildIslandBase(spec, island, islandTop);
+  cityGroundHeightCache.clear();
   loadCityIslandLand(spec, island);
   // Small offshore islets: each one is the supplied rock model, so the chart has
   // stepping stones that are real land.
@@ -10284,21 +10727,39 @@ function buildCityIsland(spec, index) {
 // Everything is instanced, so the whole chain costs only a handful of draw calls.
 
 // The islets are the supplied rock model, scaled to each spot. Each one gets its
-// own height field, so a forced landing on an islet is survivable.
+// own height field, so a forced landing on an islet is survivable. Phones get a
+// low rock dome instead of the model file, so they still have stepping stones.
 function buildCityIsletModels() {
   if (!cityIsletRequests.length) return;
-  if (deviceProfile.mobile) return;
-  gltfLoader.loadAsync('./assets/models/rocky-islet.glb').then((gltf) => {
+  if (deviceProfile.mobile) {
     for (const islet of cityIsletRequests) {
-      const model = gltf.scene.clone(true);
-      const seaNodes = [];
-      model.traverse((node) => {
-        if (/_Sea$/i.test(node.name || '')) seaNodes.push(node);
-        if (!node.isMesh) return;
-        node.castShadow = false;
-        node.receiveShadow = true;
-      });
-      for (const node of seaNodes) node.removeFromParent();
+      const pivot = new THREE.Group();
+      pivot.name = 'island_islet';
+      pivot.position.set(islet.x, CITY_SEA_LEVEL - 0.6, islet.z);
+      pivot.rotation.y = islet.spin;
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(islet.radius, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2),
+        new THREE.MeshStandardMaterial({ color: 0x77746a, roughness: 0.96, metalness: 0 })
+      );
+      dome.name = 'island_islet_rock';
+      dome.scale.y = 0.4;
+      pivot.add(dome);
+      cityRoot.add(pivot);
+      cityRoot.updateWorldMatrix(true, true);
+      const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
+      if (field) cityLandFields.push(field);
+      cityIslets.push({ x: islet.x, z: islet.z, radius: islet.radius });
+    }
+    cityGroundHeightCache.clear();
+    updateSeaIslandRings();
+    return;
+  }
+  const generation = cityWorldGeneration;
+  loadIslandLandfile('rocky-islet.glb').then((source) => {
+    if (generation !== cityWorldGeneration) return;
+    for (const islet of cityIsletRequests) {
+      const model = source.clone(true);
+      model.name = 'island_islet_glb';
       model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       const span = Math.max(1, Math.max(box.max.x - box.min.x, box.max.z - box.min.z));
@@ -10319,6 +10780,7 @@ function buildCityIsletModels() {
       cityIslets.push({ x: islet.x, z: islet.z, radius: islet.radius });
     }
     cityGroundHeightCache.clear();
+    updateSeaIslandRings();
     console.info('Islets supplied by the model pack: rocky-islet.glb');
   }).catch((error) => console.warn('Islet model unavailable:', error));
 }
@@ -10329,6 +10791,7 @@ function buildCityIslands() {
     try { buildCityIsland(spec, index); } catch (error) { console.warn('Island could not be built:', spec.name, error); }
   }
   buildCityIsletModels();
+  updateSeaIslandRings();
   flushSuppliedPlacements();
   cityGroundHeightCache.clear();
   indexCityWallBoxes();
@@ -11969,7 +12432,7 @@ function ensureFlightHud() {
       '<i id="fh-nav-dir">PARKED</i>' +
       '<small id="fh-nav-wind" class="fh-nav-wind">WIND ---/--</small>' +
       '<small id="fh-nav-papi" class="fh-nav-papi"></small>' +
-      '<small id="fh-nav-visited">ISLANDS 0/6</small>' +
+      '<small id="fh-nav-visited">ISLANDS 0/13</small>' +
     '</div>' +
     '<button id="fh-chart-button" type="button" class="fh-chart-button" aria-label="Open the enroute chart">MAP</button>';
   document.body.appendChild(flightHud);

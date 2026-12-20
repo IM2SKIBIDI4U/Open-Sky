@@ -85,11 +85,13 @@ turn the proxy off, or ask the network staff to allow WebSocket traffic on port
 
 ## Airports and walking
 
-Every island strip is a small airport: a runway, a taxiway and apron, a
-terminal hall, a control tower, hangars, a fuel farm, parked aircraft and a
-fence. The same is true of the main Open Sky airport and the three large
-international airports. The islands and airports sit in open water; the old
-city map is gone.
+There are thirteen island strips in open water. Every island strip is a small
+airport: a runway, a taxiway and apron, a terminal hall, a control tower,
+hangars, a fuel farm, parked aircraft and a fence. Each island also has a sandy
+beach, grass land with trees that match its theme, boulders, offshore rocks and
+one landmark such as a lighthouse, a pier, a stone beacon or old ruins. The
+main Open Sky airport and the three large international airports are also in
+open water; the old city map is gone.
 
 On the ground, press E to step out of your aircraft. Walk with WASD. Walk to
 another pilot's aircraft in your online room and press E to ride in it. Press E
