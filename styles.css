@@ -556,10 +556,11 @@ body.touch-device .phone-note{display:block}
   body.touch-device .flight-touch-throttle{grid-template-columns:1fr 1fr}
   body.touch-device .flight-touch-throttle .ft-button.ft-small{width:52px}
   body.touch-device #touch-controls{bottom:8px;padding:0 8px}
-  body.touch-device .touch-button{width:46px;height:46px}
+    body.touch-device .touch-button{width:46px;height:46px}
 }
-@media(max-height:560px) and (max-width:639px){
-  body.touch-device #flight-hud .fh-dial{display:none}
+/* Wide touch screens keep the full-height top bar, so the hint starts below it. */
+@media(min-width:722px) and (min-height:561px){
+  body.touch-device.flight-mode #city-vehicle-hint{top:78px!important}
 }
 
 /* Upright phone: the width rule above hides the two instrument clusters, which
@@ -607,6 +608,12 @@ body.touch-device .flight-touch-throttle #ft-reset{display:block;grid-column:1/-
   body.touch-device .flight-touch-throttle .ft-button{width:56px}
 }
 body.touch-device.flight-mode #war-hud .war-touch{gap:8px;right:10px;bottom:166px;top:auto;flex-direction:row}
+/* A touch tablet that is not tall enough for the portrait dials to clear the
+   bottom row and the MAP button keeps both at the top right instead. */
+@media(min-width:722px) and (max-height:700px){
+  body.touch-device #flight-hud .fh-chart-button{top:6px;right:8px;bottom:auto}
+  body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:10px;bottom:auto}
+}
 body.touch-device.flight-mode #war-hud .war-touch button{width:62px;height:54px;border:2px solid #9bd9ff88;border-radius:14px;background:#07141df2;font:800 12px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eafcff;box-shadow:0 6px 18px #0008}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-gun{border-color:#ff7d6acc;color:#ffd9d2}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-msl{border-color:#ffd166cc;color:#ffeab5}

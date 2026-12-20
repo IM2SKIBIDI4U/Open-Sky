@@ -2146,14 +2146,21 @@ $('loading-message').textContent = 'Loading ' + asset + '…';
 function openArenaHome() {
   const legacy = $('main-menu');
   const boot = () => {
-    legacy?.classList.add('hidden');
-    window.__arenaUI.boot();
+    try {
+      window.__arenaUI.boot();
+      legacy?.classList.add('hidden');
+      return true;
+    } catch (error) {
+      console.warn('[arena] menu failed to open', error);
+      legacy?.classList.remove('hidden');
+      return false;
+    }
   };
   if (window.__arenaUI?.boot) { boot(); return true; }
   legacy?.classList.remove('hidden');
   let tries = 0;
   const waitForMenu = () => {
-    if (window.__arenaUI?.boot) { boot(); return; }
+    if (window.__arenaUI?.boot && boot()) return;
     if (++tries < 240) window.setTimeout(waitForMenu, 50);
   };
   window.setTimeout(waitForMenu, 50);
@@ -7788,21 +7795,11 @@ function applyCityFlightLod(active) {
       if (lod) mesh.geometry = lod.original;
     }
   };
+  // Only streamed city tiles take part in the flight LOD. The open ocean world
+  // (island bases, trees, landmarks, runway markings, edge lights, windsocks,
+  // clouds) is never in that list, so every island mesh stays visible at altitude.
   for (const tile of cityRenderTiles) {
     for (const mesh of tile.meshes) applyToMesh(mesh, tile.loaded);
-  }
-  // The open ocean world (island bases, trees, landmarks, runway markings,
-  // edge lights, windsocks, clouds) is not old city dressing: every mesh stays
-  // visible at altitude. Only meshes already marked as flight-hidden are put
-  // back when the LOD ends.
-  if (cityRoot?.traverse) {
-    cityRoot.traverse((mesh) => {
-      if (!mesh.isMesh || cityTileMeshes.has(mesh)) return;
-      if (mesh.userData.flightLodHidden) {
-        mesh.userData.flightLodHidden = false;
-        mesh.visible = true;
-      }
-    });
   }
 }
 

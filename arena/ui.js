@@ -1406,7 +1406,6 @@ async function startInstantParty() {
 // --- public API --------------------------------------------------------------
 export function boot() {
   if (booted) return;
-  booted = true;
   mount();
   document.getElementById('main-menu')?.classList.add('hidden');
   const callsign = pilotCallsign();
@@ -1418,6 +1417,8 @@ export function boot() {
   flowRoom = roomFromAddress();
   // Hold the first room report until the SDK has started (or will never start).
   holdRoom();
+  // Mark the boot done only after the menu exists, so a failed boot can retry.
+  booted = true;
   if (flowRoom) { partyBooted = true; startFlow(); return; }
   cgWhenReady(() => startFlow());
   // An SDK module without the wait hook: start the portal flow soon after.

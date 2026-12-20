@@ -27,11 +27,10 @@ A free browser flight-combat game. The 3D archipelago, the aircraft and the flig
 Flaps, landing gear and boost were removed. A phone or tablet gets touch
 controls instead: drag the round joystick on the left to bank and pitch, and
 use the buttons for throttle, reverse (REV), wheel brake, pause, RESET and
-weapons. The
-in-game phone (Settings app) and the Settings page both have a Reset progress
-button on mobile. If you crash, the aircraft respawns on the runway by itself
-after a short pause; F on a computer or RESET on a phone puts it back on the
-runway at once.
+weapons. The in-game phone (Settings app) and the Settings page both have a
+Reset progress button on mobile. If you crash, the aircraft respawns on the
+runway by itself after a short pause; F on a computer or RESET on a phone puts
+it back on the runway at once.
 
 ### Online play
 
