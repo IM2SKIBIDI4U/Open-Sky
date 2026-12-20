@@ -206,21 +206,45 @@ function sendRoomUpdate(game, update) {
   let result = null;
   try { result = game.updateRoom(update); } catch { return; }
   if (result && typeof result.catch === 'function') result.catch(() => {});
-  if (update.isJoinable === true && typeof game.inviteLink === 'function') {
+  if (update.isJoinable === true) {
     const name = (update.inviteParams && update.inviteParams.roomName) || (!arena.party && arena.inviteRoom) || 'arena-hub';
     // The link carries the same parameters as the room data: the friend who
     // opens it reaches the same room (the hub or the party room).
     const params = { roomName: name };
     if (update.inviteParams && update.inviteParams.mode) params.mode = update.inviteParams.mode;
     else if (!arena.party) params.mode = 'hub';
-    try {
-      const link = game.inviteLink(params);
-      if (link && typeof link.then === 'function') link.then((value) => { sdkInviteLink = String(value || ''); }, () => {});
-      else if (typeof link === 'string') sdkInviteLink = link;
-    } catch { /* the SDK link is optional */ }
+    // Deprecated invite button: shown while the room is open for friends and
+    // hidden when the room closes. It returns the same link as inviteLink.
+    if (typeof game.showInviteButton === 'function') {
+      try {
+        const shown = game.showInviteButton(params);
+        inviteButtonShown = true;
+        if (shown && typeof shown.then === 'function') shown.then((value) => { if (value) sdkInviteLink = String(value || ''); }, () => {});
+        else if (typeof shown === 'string' && shown) sdkInviteLink = shown;
+      } catch { /* the deprecated button is optional */ }
+    }
+    if (typeof game.inviteLink === 'function') {
+      try {
+        const link = game.inviteLink(params);
+        if (link && typeof link.then === 'function') link.then((value) => { sdkInviteLink = String(value || ''); }, () => {});
+        else if (typeof link === 'string') sdkInviteLink = link;
+      } catch { /* the SDK link is optional */ }
+    }
+  } else {
+    hideInviteButton(game);
   }
 }
 let sdkInviteLink = '';
+let inviteButtonShown = false;
+function hideInviteButton(game) {
+  if (!inviteButtonShown) return;
+  inviteButtonShown = false;
+  if (!game || typeof game.hideInviteButton !== 'function') return;
+  try {
+    const result = game.hideInviteButton();
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch { /* the deprecated button is optional */ }
+}
 export function portalInviteLink() { return sdkInviteLink; }
 
 // First state for a freshly opened room: the room id is sent at once, so the
@@ -242,6 +266,7 @@ export function leaveRoomData() {
   const api = roomSdk();
   lastRoomUpdate = '';
   lastInviteRoom = '';
+  hideInviteButton(api && api.game);
   if (api && api.game && typeof api.game.leftRoom === 'function') {
     try { api.game.leftRoom(); } catch { /* optional */ }
   }
@@ -588,6 +613,7 @@ export async function leaveParty({ callsign } = {}) {
   // leftRoom tells the portal the pilot left the party room. The arena keeps
   // the same room object; the next updateRoom goes to the public hub.
   const api = roomSdk();
+  hideInviteButton(api && api.game);
   if (api && api.game && typeof api.game.leftRoom === 'function') {
     try { api.game.leftRoom(); } catch { /* optional */ }
   }
