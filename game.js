@@ -169,8 +169,11 @@ function resolveAutoQuality() {
     if (weak) return 'low';
     return strong ? 'high' : 'medium';
   }
+  // Desktops stop at HIGH unless the player asks for MAX: browsers hide memory
+  // size on some systems, so 'strong' cannot tell an integrated GPU from a
+  // gaming one. MAX stays an explicit choice in Settings.
   if (weak) return 'medium';
-  return strong ? 'max' : 'high';
+  return 'high';
 }
 let graphicsSetting = 'auto';
 let graphicsQuality = 'medium';
@@ -296,6 +299,35 @@ groundBounce.position.set(12, -30, 10);
 groundBounce.castShadow = false;
 scene.add(groundBounce);
 
+// Soft radial glow texture shared by the sun halo and the aircraft lamps.
+function makeRadialGlow(innerColor, midColor) {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, innerColor);
+  gradient.addColorStop(0.32, midColor);
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+const navGlowTexture = makeRadialGlow('rgba(255,255,255,1)', 'rgba(255,255,255,0.5)');
+// A soft additive halo around the sun. It sits in the world at a fixed part of
+// the far plane so the sky, hills and buildings occlude it naturally, and the
+// photographic bloom turns it into a real glare near the disc.
+const sunGlare = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: makeRadialGlow('rgba(255,250,238,1)', 'rgba(255,224,170,0.42)'),
+  color: 0xfff0d2, transparent: true, opacity: 0, depthWrite: false,
+  blending: THREE.AdditiveBlending, toneMapped: false
+}));
+sunGlare.name = 'sun_glare';
+sunGlare.visible = false;
+scene.add(sunGlare);
+
 // --- sky ---------------------------------------------------------------------
 // A flat background colour reads as a wall from the air, so the sky is a real
 // dome: a zenith-to-horizon gradient with a soft sun disc and a haze band that
@@ -395,6 +427,20 @@ skyDome.name = 'sky_dome';
 skyDome.frustumCulled = false;
 skyDome.renderOrder = -1000;
 skyDome.visible = true;
+
+// Place and size the sun halo from the live sun direction and the far plane.
+function updateSunGlare() {
+  if (!dynamicLighting) { sunGlare.visible = false; return; }
+  const daylight = THREE.MathUtils.smoothstep(dynamicSunDir.y, 0.0, 0.22);
+  if (daylight <= 0.02) { sunGlare.visible = false; return; }
+  const distance = Math.min(camera.far * 0.8, 900);
+  sunGlare.position.copy(camera.position).addScaledVector(dynamicSunDir, distance);
+  const size = distance * 0.5;
+  sunGlare.scale.set(size, size, 1);
+  sunGlare.material.opacity = daylight * 0.5;
+  sunGlare.material.color.copy(sun.color);
+  sunGlare.visible = true;
+}
 scene.add(skyDome);
 function applySkyTheme(skyColor) {
   const horizon = new THREE.Color(skyColor).offsetHSL(0, -0.04, 0.09);
@@ -1223,11 +1269,17 @@ installSkyEnvironment();
 // a failed download and is hidden once the panorama is ready.
 const SKY_HDRI_URL = './assets/hdri/kloofendal_puresky_2k.hdr';
 let skyHdri = null;
+let skyHdriLoading = false;
+let skyHdriUnlocked = false;
 function installSkyHdri() {
-  // Phones keep the painted sky dome and its painted environment map: the 2K
-  // HDR panorama and its cube map take memory that mobile browsers need.
-  if (deviceProfile.mobile) return;
+  if (skyHdri || skyHdriLoading) return;
+  // LOW and MEDIUM phones keep the painted sky dome and its painted environment
+  // map: the 2K HDR panorama and its cube map take memory mobile browsers need.
+  // HIGH and MAX phones load it, so reflections match the desktop look.
+  if (deviceProfile.mobile && graphicsQuality !== 'high' && graphicsQuality !== 'max') return;
+  skyHdriLoading = true;
   new HDRLoader().load(SKY_HDRI_URL, (texture) => {
+    skyHdriLoading = false;
     texture.mapping = THREE.EquirectangularReflectionMapping;
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromEquirectangular(texture).texture;
@@ -1249,7 +1301,10 @@ function installSkyHdri() {
     }
     pmrem.dispose();
     console.info('Sky supplied by the HDR panorama:', SKY_HDRI_URL);
-  }, undefined, (error) => console.warn('HDR sky unavailable; keeping the painted dome.', error));
+  }, undefined, (error) => {
+    skyHdriLoading = false;
+    console.warn('HDR sky unavailable; keeping the painted dome.', error);
+  });
 }
 // installSkyHdri() is called after the loading screen closes so the menu opens sooner.
 const roadMat = new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.94 });
@@ -2059,8 +2114,8 @@ let startupLoadFinished = false;
 let starterLoadFinished = false;
 let trafficLoadFinished = false;
 let roadsideLoadFinished = false;
-// Car and traffic libraries are not needed to fly, so they are not fetched until
-// the menu is up (see scheduleVehicleModelLoads).
+// The car and traffic model libraries were removed, so this flag stays false
+// and the leftover legacy loaders below never fetch anything.
 let vehicleAssetsAllowed = false;
 let roadSegmentLength = 20;
 
@@ -2115,7 +2170,9 @@ function finishLoadingScreen() {
   if (window.__arenaUI?.boot) window.__arenaUI.boot();
   else $('main-menu').classList.remove('hidden');
   // The sky panorama is not needed for the menu: fetch it after the menu has
-  // painted so its 5 MB download never delays the city map.
+  // painted so its 5 MB download never delays the city map. A later switch to
+  // HIGH or MAX on a phone can still start it from applyGraphicsQuality.
+  skyHdriUnlocked = true;
   setTimeout(() => { try { installSkyHdri(); } catch { /* the painted sky stays */ } }, 1200);
   probeProxyNetwork();
 }
@@ -2166,19 +2223,6 @@ function loadGlbCached(url, loader, onLoad, onProgress, onError) {
       loader.load(url, onLoad, onProgress, onError);
     });
 }
-let vehicleModelLoadsScheduled = false;
-function scheduleVehicleModelLoads() {
-  if (vehicleModelLoadsScheduled) return;
-  vehicleModelLoadsScheduled = true;
-  // The car models are removed from the game, so there is nothing to fetch:
-  // no Lexus player car, no traffic fleet and no roadside car props. The
-  // city, the airport and the aircraft are the whole model set.
-  vehicleAssetsAllowed = false;
-  starterLoadFinished = true;
-  trafficLoadFinished = true;
-  roadsideLoadFinished = true;
-}
-
 function loadStarterModel() {
   if (!starterModelPromise) {
     starterModelPromise = new Promise((resolve, reject) => {
@@ -3521,10 +3565,13 @@ window.__cityQuality = (value) => {
     triangles: renderer.info.render.triangles
   };
 };
+let graphicsApplied=false;
 function applyGraphicsQuality(value=graphicsSetting) {
   const wanted=graphicsSettingFor(value);
-  const changed=wanted!==graphicsSetting;
+  const previousQuality=graphicsQuality;
   applyGraphicsSettingValue(wanted);
+  if(graphicsApplied&&previousQuality===graphicsQuality&&wanted===graphicsSetting)return;
+  graphicsApplied=true;
   save('tr-graphics-quality',graphicsSetting);
   const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
   renderPixelRatio=initialRenderPixelRatio(preset);
@@ -3538,32 +3585,51 @@ function applyGraphicsQuality(value=graphicsSetting) {
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
   sun.castShadow=shadowsEnabled;
   if(shadowsEnabled) {
+    // HIGH and MAX widen the shadow box from the aircraft wings to whole city
+    // blocks, so buildings cast real moving sun shadows across the streets.
+    const wide=preset.shadowMapSize>=2048;
+    const half=wide?78:27;
     sun.shadow.mapSize.set(preset.shadowMapSize,preset.shadowMapSize);
-    sun.shadow.camera.left=-27;sun.shadow.camera.right=27;
-    sun.shadow.camera.top=32;sun.shadow.camera.bottom=-22;
-    sun.shadow.camera.near=0.1;sun.shadow.camera.far=100;
-    sun.shadow.bias=-0.00018;
-    sun.shadow.normalBias=0.018;
+    sun.shadow.camera.left=-half;sun.shadow.camera.right=half;
+    sun.shadow.camera.top=wide?86:32;sun.shadow.camera.bottom=wide?-66:-22;
+    sun.shadow.camera.near=wide?1:0.1;sun.shadow.camera.far=wide?320:100;
+    sun.shadow.bias=wide?-0.0005:-0.00018;
+    sun.shadow.normalBias=wide?0.05:0.018;
     sun.shadow.radius=preset.shadowRadius;
     sun.shadow.camera.updateProjectionMatrix();
   }
   sun.shadow.map?.dispose();
   sun.shadow.map=null;
   sun.shadow.needsUpdate=true;
-  scene.traverse((object)=>{
-    if(object.isMesh&&object.userData.graphicsShadowReceiver) object.receiveShadow=shadowsEnabled;
-  });
   renderer.toneMappingExposure=preset.exposure;
-  photo.setEnabled(graphicsQuality !== 'low');
+  // Order matters: while the pass is off, setting the quality allocates
+  // nothing; it is enabled after, so LOW to HIGH allocates targets once.
+  const photoOn=graphicsQuality!=='low';
+  if(!photoOn) photo.setEnabled(false);
   photo.setQuality(graphicsQuality);
+  if(photoOn) photo.setEnabled(true);
   photo.setExposure(preset.exposure * 0.78);
   photo.resize();
   cityVegetationCullTimer=0;
   applySurfaceAnisotropy(true);
+  applyQualityToSceneObjects();
   if(dynamicLighting) applyDynamicLighting();
+  if(skyHdriUnlocked) installSkyHdri();
   syncSettings();
   resize();
-  if(changed) window.dispatchEvent(new CustomEvent('opensky:graphics',{detail:{setting:graphicsSetting,quality:graphicsQuality}}));
+}
+// Shadow flags for scene meshes that opt in from the quality settings: every
+// city and runway mesh receives shadows, and building tiles also cast them on
+// HIGH and MAX so the moving sun draws long building shadows over the streets.
+function applyQualityToSceneObjects() {
+  const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
+  const shadowsEnabled=preset.shadowMapSize>0;
+  const buildingShadows=shadowsEnabled&&preset.shadowMapSize>=2048;
+  scene.traverse((object)=>{
+    if(!object.isMesh)return;
+    if(object.userData.graphicsShadowReceiver) object.receiveShadow=shadowsEnabled;
+    if(object.userData.graphicsShadowCaster) object.castShadow=buildingShadows;
+  });
 }
 function updateShadowAnchor() {
   // In the cockpit the shadow box follows the aircraft, not the parked car, so
@@ -3572,7 +3638,8 @@ function updateShadowAnchor() {
   if(!sun.castShadow||!focus)return;
   if(dynamicLighting){
     // Keep the shadow box around the player while the sun moves across the sky.
-    const reach=52;
+    // HIGH and MAX use the wider box that also covers nearby buildings.
+    const reach=sun.shadow.camera.right>40?110:52;
     sun.position.set(focus.x+dynamicSunDir.x*reach,focus.y+Math.max(0.12,dynamicSunDir.y)*reach,focus.z+dynamicSunDir.z*reach);
     sun.target.position.copy(focus);
     sun.target.updateMatrixWorld();
@@ -3724,11 +3791,7 @@ function finishGame() {
   // camera when the update loop has stopped.
   cameraShake = 0;
 
-  try {
-    if (audioContext && engineGain) {
-      engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
-    }
-  } catch (e) { /* ignore audio errors */ }
+  silenceEngine();
 
   try {
     const flash = $('crash-flash');
@@ -3769,14 +3832,20 @@ function finishGame() {
 // Game audio plays only when the player wants sound and the portal is not
 // muting the game or playing a video ad.
 function gameAudioAllowed() { return soundEnabled && !cgAudioBlocked(); }
+// One place to mute the whole engine: both the tone layer and the noise wash.
+function silenceEngine() {
+  if (!audioContext) return;
+  try {
+    engineGain?.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+    engineNoiseGain?.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+  } catch { /* the context may already be closed */ }
+}
 function applyGameAudio() {
   syncSettings();
   if (gameAudioAllowed()) {
     initAudio();
     if (audioContext && audioContext.state === 'suspended') audioContext.resume();
-  } else if (audioContext && engineGain) {
-    engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
-  }
+  } else silenceEngine();
 }
 cgOnAudioBlockedChange(applyGameAudio);
 function initAudio() {
@@ -3891,8 +3960,7 @@ if (audioNoiseBuffer && (freq <= 240 || type === 'sawtooth')) {
 function updateAudio() {
 if (!audioContext || !engineOscillator) return;
 if (!gameAudioAllowed()) {
-  engineGain.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
-  engineNoiseGain?.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
+  silenceEngine();
   return;
 }
 if (audioContext.state === 'suspended') audioContext.resume();
@@ -6210,10 +6278,16 @@ function createOpenCityWorld() {
         object.castShadow = false;
         object.receiveShadow = GRAPHICS_QUALITY_PRESETS[graphicsQuality].shadowMapSize>0;
         object.userData.graphicsShadowReceiver = true;
+        // Building tiles are shadow casters; applyQualityToSceneObjects turns
+        // them on for HIGH and MAX only. Blocks, streets and terrain never cast.
+        if (/_Building/i.test(object.name || '')) object.userData.graphicsShadowCaster = true;
         object.frustumCulled = true;
       });
       cityRoot.add(map);
       map.updateMatrixWorld(true);
+      // The city arrives after the startup quality pass, so apply the current
+      // shadow flags to the new building tiles now.
+      applyQualityToSceneObjects();
 
       const surfaceStats = createDriveForSpeedRoadWaterSurfaces(map);
       performance.mark('city-map-surfaces');
@@ -8089,6 +8163,7 @@ const frameDt = Math.min(clock.getDelta(), 0.04);
 update(frameDt);
 updateCityBirds(frameDt);
 updateShadowAnchor();
+updateSunGlare();
 // The dome is a camera-centred backdrop, not a world object.
  skyDome.position.copy(camera.position);
 if (citySeaMaterial && citySeaMaterial.uniforms) {
@@ -8121,6 +8196,7 @@ paused = !paused;
 updateHealthHudVisibility();
 if (paused) {
   Object.keys(keys).forEach((key) => { keys[key] = false; });
+  silenceEngine();
   showPage('pause-page');
 } else showPage('');
 }
@@ -9054,6 +9130,18 @@ function createAircraftModel(options = {}) {
   const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
   strobe.position.set(0, -0.5, -5.2 * lengthScale);
   group.add(portNav, starNav, strobe);
+  // Soft glow halos around the nav lamps and the tail strobe, so aircraft read
+  // clearly against the sky at dusk and night and from the cockpit.
+  const addNavGlow = (color, x, y, z, size) => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: navGlowTexture, color, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+    sprite.position.set(x, y, z);
+    sprite.scale.set(size, size, 1);
+    group.add(sprite);
+    return sprite;
+  };
+  addNavGlow(0xff3344, -wingTipX, shape.wing.y + 0.2, 0.1, 1.3);
+  addNavGlow(0x33ff99, wingTipX, shape.wing.y + 0.2, 0.1, 1.3);
+  group.userData.strobeGlow = addNavGlow(0xffffff, 0, -0.5, -5.2 * lengthScale, 1.1);
 
   group.userData.flapParts = flapParts;
   group.userData.gearParts = gearParts;
@@ -13551,6 +13639,7 @@ function enterFlightSim() {
 }
 function leaveFlightSim() {
   flightModeActive = false;
+  silenceEngine();
   warfare?.setActive(false);
   applyCityMinimapSize();
   passengerPeerId = null;
@@ -14278,41 +14367,6 @@ function flightStallSpeed() {
   const clMax = FLIGHT.clMax + planeFlaps * FLIGHT.flapCl;
   return Math.sqrt((2 * FLIGHT.mass * 9.81) / (FLIGHT_RHO0 * FLIGHT.wingArea * clMax));
 }
-function cycleFlightFlaps() {
-  // Touch control: one button cycles 0 -> 10 -> 20 -> 30 -> 0, so a phone can
-  // put the flaps away again after landing.
-  if (planeFlaps >= 0.999) {
-    planeFlaps = 0;
-    playTone(200, 0.07, 'square', 0.03);
-    showCityHint('FLAPS 0\u00B0', 1400);
-    return;
-  }
-  stepFlightFlaps(1);
-}
-function stepFlightFlaps(direction) {
-  const next = THREE.MathUtils.clamp(planeFlaps + direction / 3, 0, 1);
-  if (next === planeFlaps) return;
-  if (next > planeFlaps && flightIas() > FLIGHT.vfe) {
-    showCityHint('TOO FAST FOR FLAPS \u00B7 ' + Math.round(flightIas() * 1.944) + ' KT');
-    return;
-  }
-  planeFlaps = next;
-  playTone(220 + planeFlaps * 160, 0.07, 'square', 0.03);
-  showCityHint('FLAPS ' + Math.round(planeFlaps * 30) + '\u00B0', 1400);
-}
-function toggleFlightGear() {
-  if (planeGrounded && planeGearDown) {
-    showCityHint('WEIGHT ON WHEELS \u00B7 GEAR STAYS DOWN');
-    return;
-  }
-  if (!planeGrounded && !planeGearDown && flightIas() > 70) {
-    showCityHint('TOO FAST TO LOWER THE GEAR');
-    return;
-  }
-  planeGearDown = !planeGearDown;
-  playTone(planeGearDown ? 165 : 125, 0.45, 'sawtooth', 0.035);
-  showCityHint(planeGearDown ? 'GEAR DOWN \u00B7 DRAG UP' : 'GEAR UP', 1600);
-}
 function stepFlightTrim(direction) {
   planeTrim = THREE.MathUtils.clamp(planeTrim + direction * 0.2, -1, 1);
   flightManualTrimAt = flightTime;
@@ -14803,6 +14857,8 @@ function updateCityAircraft(dt, stats) {
   rig.position.y = planeAltitude + FLIGHT_VISUAL_LIFT + (rig.userData.gearDrop || 0);
   rig.rotation.set(-planePitch, planeHeading, -planeRoll);
   for (const propeller of rig.userData.propellers || (rig.userData.propeller ? [rig.userData.propeller] : [])) propeller.rotation.z += dt * (7 + flightThrottle * 55);
+  const strobeGlow = rig.userData.strobeGlow;
+  if (strobeGlow) strobeGlow.material.opacity = (performance.now() % 1400) < 90 ? 0.95 : 0.18;
   const gearVisible = planeGearDown || planeGrounded;
   for (const part of rig.userData.gearParts || []) part.visible = gearVisible;
   for (const hinge of rig.userData.flapParts || []) hinge.rotation.x = -planeFlaps * 0.62;
@@ -15290,7 +15346,7 @@ function openPhone(){
   phoneSetView('home');
   updatePhone();
   playTone(880,0.08,'sine',0.04);
-  if(audioContext&&engineGain)engineGain.gain.setTargetAtTime(0,audioContext.currentTime,0.05);
+  silenceEngine();
 }
 function closePhone(){
   if(!phoneOpen)return;
@@ -15356,8 +15412,6 @@ applyGraphicsQuality(graphicsSetting);
 showSaveGuardNotice();
 refreshWallet();
 resize();
-// Vehicle libraries load after the menu is up (scheduleVehicleModelLoads), so
-// 75 MB of car models no longer stands between the player and the runway.
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 120));
 animate();

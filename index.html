@@ -7,10 +7,9 @@
   <title>Open Sky — Combat Patrol</title>
   <link rel="icon" href="data:," />
   <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
-  <link rel="stylesheet" href="./styles.css?v=214" />
-  <link rel="stylesheet" href="./arena.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=215" />
+  <link rel="stylesheet" href="./arena.css?v=5" />
   <link rel="preconnect" href="https://media.githubusercontent.com" crossorigin />
-  <link rel="modulepreload" href="./game.js?v=307" />
   <link rel="preload" href="./vendor/models/drive-for-speed-city.glb" as="fetch" crossorigin="anonymous" />
   <script type="importmap">
     {
@@ -23,6 +22,8 @@
       }
     }
   </script>
+  <!-- The import map must come before any module or modulepreload tag. -->
+  <link rel="modulepreload" href="./game.js?v=308" />
   <script src="./asset-compat.js"></script>
 </head>
 <body>

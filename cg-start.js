@@ -5,7 +5,7 @@
 import { cgSettled } from './crazygames.js?v=8';
 
 function start() {
-  import('./game.js?v=307');
+  import('./game.js?v=308');
   import('./arena/ui.js?v=35');
 }
 

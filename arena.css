@@ -767,7 +767,8 @@ body.arena-match #flight-hud .fh-contract { display: none !important; }
 /* Drawn inside the live HUD. The outer node is placed by left/top percentages;
    the inner arrow is the only part that rotates. It never takes pointer input. */
 .arena-rival-marker {
-  position: absolute;
+  position: fixed;
+  z-index: 56;
   left: 50%;
   top: 50%;
   display: none;

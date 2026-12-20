@@ -12,10 +12,10 @@ import * as THREE from 'three';
 // world stays sharp and the film look only adds a little texture. Anti-aliasing
 // goes up instead, because jagged edges are what most people call pixelation.
 const QUALITY = Object.freeze({
-  low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.010, handheld: 0.45, ca: 0.0006, vignette: 0.42, bloomStrength: 0.00, sharpen: 0.20 },
-  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.5, aperture: 0.30, grain: 0.010, handheld: 0.80, ca: 0.0010, vignette: 0.55, bloomStrength: 0.14, sharpen: 0.30 },
-  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.8, aperture: 0.34, grain: 0.010, handheld: 0.80, ca: 0.0009, vignette: 0.58, bloomStrength: 0.16, sharpen: 0.34 },
-  max: { samples: 4, bloom: true, taps: 10, maxBlur: 2.0, aperture: 0.36, grain: 0.009, handheld: 0.80, ca: 0.0010, vignette: 0.60, bloomStrength: 0.18, sharpen: 0.36 }
+  low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.010, handheld: 0.45, ca: 0.0006, vignette: 0.40, bloomStrength: 0.00, sharpen: 0.28, saturation: 0.98 },
+  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.5, aperture: 0.30, grain: 0.009, handheld: 0.80, ca: 0.0010, vignette: 0.52, bloomStrength: 0.22, sharpen: 0.40, saturation: 1.03 },
+  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.8, aperture: 0.34, grain: 0.008, handheld: 0.80, ca: 0.0009, vignette: 0.55, bloomStrength: 0.28, sharpen: 0.48, saturation: 1.05 },
+  max: { samples: 4, bloom: true, taps: 10, maxBlur: 2.0, aperture: 0.36, grain: 0.008, handheld: 0.80, ca: 0.0009, vignette: 0.56, bloomStrength: 0.34, sharpen: 0.52, saturation: 1.07 }
 });
 
 const QUAD_VERTEX = `
@@ -335,6 +335,7 @@ export function createPhotographicPipeline(renderer, options = {}) {
     compositeMaterial.uniforms.uHandheld.value = q.handheld;
     compositeMaterial.uniforms.uBloomStrength.value = q.bloomStrength;
     compositeMaterial.uniforms.uSharpen.value = q.sharpen;
+    compositeMaterial.uniforms.uSaturation.value = q.saturation;
     compositeMaterial.needsUpdate = true;
     resize(true);
   }

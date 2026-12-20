@@ -63,8 +63,10 @@ To test locally, run the game on `localhost` and add `?useLocalSdk=true` to the 
 
 ### Graphics, phones and loading
 
-- **Graphics setting.** Settings has AUTO, LOW, MEDIUM, HIGH and MAX. AUTO is the default: it reads the device memory and CPU count and picks a preset that fits; adaptive resolution still lowers the render scale when frames drop. Every phone and tablet can now pick MEDIUM, HIGH or MAX as well.
-- **Shadows and the film-lens pass** turn on from MEDIUM up (on phones too), and LOW stays the light mode with no shadows, no post effect and smaller city textures (1024 px).
+- **Graphics setting.** Settings has AUTO, LOW, MEDIUM, HIGH and MAX. AUTO is the default: it reads the device memory and CPU count and picks a preset that fits (phones: LOW, MEDIUM or HIGH; computers: MEDIUM or HIGH); adaptive resolution still lowers the render scale when frames drop. Every phone and tablet can pick MEDIUM, HIGH or MAX as well, and MAX is always an explicit choice.
+- **Shadows and the film-lens pass** turn on from MEDIUM up (on phones too), and LOW stays the light mode with no shadows, no post effect and smaller city textures (1024 px). On HIGH and MAX the shadow box is wider and the 70 city building tiles cast real sun shadows, so buildings throw long shadows across the streets as the sun moves.
+- **Photographic look.** Sharper unsharp mask, stronger bloom, more colour and slightly less grain on MEDIUM to MAX.
+- **Sky and lamps.** HIGH and MAX phones now load the HDR sky panorama for real reflections. The sun has a soft glare halo that the bloom picks up, and every aircraft has red and green wingtip glow halos plus a blinking white tail strobe.
 - **Dynamic lighting.** The sun moves across the sky through a full day and night. The sun, moon, sky fill light, ground bounce light and exposure all change with the day phase, and the shadow box follows the aircraft. A ground bounce light now lifts the underside of wings and hulls.
 - **Car models removed.** The Lexus player car and the traffic vehicle GLB files are deleted and never fetched, which removes about 10 MB of downloads and about 160 MB of decoded textures. The city map, airport and aircraft models stay.
 - **Faster loading.** The loading screen still waits only for the city map, but the city GLB is preloaded from the first HTML line, the game module is preloaded while the SDK starts, and the 5 MB HDR sky panorama is fetched only after the menu has painted.

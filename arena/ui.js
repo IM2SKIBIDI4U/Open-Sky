@@ -1101,7 +1101,9 @@ function buildHud(node) {
   refs.hudRivalLabel = el('span', 'arena-rival-label', 'RIVAL');
   rival.append(el('i', 'arena-rival-ring'), refs.hudRivalArrow, refs.hudRivalLabel);
   refs.hudRival = rival;
-  node.append(rival);
+  // Appended to the body, not the HUD: the engine reticle and weapon HUD sit
+  // above the arena HUD, and the rival marker must stay on top of both.
+  document.body.append(rival);
 }
 
 const clampPct = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
