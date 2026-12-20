@@ -8,3 +8,9 @@
 
 # Local cover and preview deliverables (not shipped)
 /cover/
+
+# Tikron server installs
+/multiplayer-server/node_modules/
+/multiplayer-server/.wrangler/
+/multiplayer-server/public/client.js*
+/multiplayer-server/dist/

@@ -43,6 +43,14 @@ const OPEN_TIMEOUT_MS = 10000;
 // likely cause, so the room says so in plain words instead of "offline" for good.
 const BLOCKED_HINT_MS = 20000;
 const ROOT = 'opensky/v2/';
+// --- Tikron rooms -----------------------------------------------------------
+// The rooms can run on the Open Sky Tikron worker (multiplayer-server/). Set
+// TIKRON_HOST to the deployed worker host, for example
+// 'opensky-rooms.example.workers.dev', to use it. While it is empty the public
+// MQTT brokers above carry the rooms. If the worker cannot be reached the room
+// falls back to the brokers, so one service down never leaves a pilot alone.
+const TIKRON_HOST = '';
+const TIKRON_CLIENT = 'vendor/tikron/relay.js';
 export const ROOM_CAPACITY = 10;
 const SEND_INTERVAL = 1000 / 12;
 const PEER_TIMEOUT = 6000;
@@ -76,7 +84,8 @@ export const net = {
   seatLost: false,
   retries: 0,
   lastSend: 0,
-  connectToken: 0
+  connectToken: 0,
+  tikron: null              // the Tikron relay handle while the room runs on the worker
 };
 
 let mqttConnect = null;
@@ -173,6 +182,11 @@ function clearTimers() {
 export function netDisconnect() {
   net.connectToken++;
   clearTimers();
+  if (net.tikron) {
+    try { net.tikron.close(); } catch { /* already closed */ }
+    net.tikron = null;
+  }
+  for (const url of [...net.online]) if (String(url).startsWith('tikron:')) net.online.delete(url);
   dropAllBrokers();
   net.online.clear();
   net.peers.clear();
@@ -393,6 +407,107 @@ function handleMessage(client, topic, payload) {
   if (isNew && net.handlers.peer) net.handlers.peer(peer);
 }
 
+function tikronRoomId(kind, code, hash = '') {
+  const clean = sanitizeCode(code);
+  if (kind === 'private' && hash) return 'private-' + clean + '-' + String(hash).slice(0, 16);
+  return 'public-' + clean;
+}
+
+// One pilot from the Tikron room state, in the same shape the broker messages
+// produce. The server fills in the seat list every sync, so a pilot that keeps
+// posing stays fresh and one that leaves times out in netTick.
+function handleTikronPilots(pilots, now) {
+  if (!pilots || typeof pilots !== 'object') return;
+  for (const pilot of Object.values(pilots)) {
+    if (!pilot || typeof pilot !== 'object') continue;
+    const id = String(pilot.i || '').slice(0, 16);
+    if (!id || id === net.id) continue;
+    const isNew = !net.peers.has(id);
+    if (isNew && net.peers.size + 1 >= net.capacity) continue;
+    const peer = net.peers.get(id) || { id };
+    peer.name = String(pilot.n || 'PILOT').toUpperCase().slice(0, 14);
+    peer.planeId = String(pilot.p || 'skyhawk').slice(0, 16);
+    peer.x = Number.isFinite(pilot.x) ? pilot.x : 0;
+    peer.y = Number.isFinite(pilot.y) ? pilot.y : 0;
+    peer.z = Number.isFinite(pilot.z) ? pilot.z : 0;
+    peer.h = Number.isFinite(pilot.h) ? pilot.h : 0;
+    peer.pitch = Number.isFinite(pilot.pi) ? pilot.pi : 0;
+    peer.roll = Number.isFinite(pilot.ro) ? pilot.ro : 0;
+    peer.speed = Number.isFinite(pilot.sp) ? pilot.sp : 0;
+    peer.grounded = pilot.g === 1;
+    peer.walking = pilot.w === 1;
+    peer.riding = String(pilot.m || '').slice(0, 16);
+    peer.seenAt = now;
+    net.peers.set(id, peer);
+    if (isNew && net.handlers.peer) net.handlers.peer(peer);
+  }
+}
+
+// A per-tab key: a reconnect from the same tab reclaims the same seat.
+function tikronSession() {
+  let session = '';
+  try { session = sessionStorage.getItem('opensky-tikron-session') || ''; } catch { /* storage blocked */ }
+  if (!session) {
+    session = 'os-' + randomId() + randomId();
+    try { sessionStorage.setItem('opensky-tikron-session', session); } catch { /* storage blocked */ }
+  }
+  return session;
+}
+
+// Join the room on the Tikron worker. Returns true when the worker answered
+// (online or a full room); false sends the caller to the broker fallback.
+async function startTikronConnect(token) {
+  if (!TIKRON_HOST) return false;
+  let relay = null;
+  try {
+    const module = await import(/* @vite-ignore */ './' + TIKRON_CLIENT + '?v=1');
+    if (token !== net.connectToken) return true;
+    relay = await module.connectRelay({
+      host: TIKRON_HOST,
+      room: tikronRoomId(net.kind, net.code, net.hash),
+      session: tikronSession(),
+      onState(pilots) {
+        if (token !== net.connectToken) return;
+        handleTikronPilots(pilots, performance.now());
+      },
+      onArena(payload, from) {
+        if (token !== net.connectToken) return;
+        const id = String(from || '').slice(0, 16);
+        if (!id || !payload || typeof payload !== 'object') return;
+        if (typeof payload.t === 'string' && payload.t.indexOf('a-') === 0 && net.handlers.arena) {
+          net.handlers.arena({ ...payload, i: id }, id);
+        }
+      },
+      onHb() { /* the server list counts come from /api/rooms */ }
+    });
+  } catch (error) {
+    const code = String(error?.code || '');
+    if (token === net.connectToken) {
+      if (code === 'room_full') {
+        setStatus('error', 'ROOM FULL');
+        return true;
+      }
+      console.warn('Tikron room unavailable, using the fallback brokers:', code || error?.message || error);
+    }
+    return false;
+  }
+  if (token !== net.connectToken) {
+    try { relay.close(); } catch { /* already left */ }
+    return true;
+  }
+  const broker = 'tikron:' + TIKRON_HOST;
+  net.tikron = relay;
+  net.broker = broker;
+  net.online.add(broker);
+  net.retries = 0;
+  relay.send('hello', { i: net.id, n: net.name, p: net.planeId });
+  if (net.status !== 'online') {
+    setStatus('online');
+    if (net.handlers.hello) net.handlers.hello();
+  }
+  return true;
+}
+
 function openBroker(spec, token) {
   const url = spec.url;
   if (!mqttConnect || net.clients.has(url)) return;
@@ -519,6 +634,7 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
     arena: handlers?.arena || null
   };
   setStatus('connecting');
+  if (TIKRON_HOST && await startTikronConnect(token)) return true;
   return startMqttConnect(token);
 }
 
@@ -540,6 +656,23 @@ export async function netProxyCheck() {
 export async function netScanPublicServers(codes, timeoutMs = SCAN_MS) {
   const clean = [...new Set(codes.map(sanitizeCode))];
   const counts = new Map(clean.map((code) => [code, 0]));
+  if (TIKRON_HOST) {
+    try {
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), Math.min(timeoutMs, 4000));
+      const res = await fetch('https://' + TIKRON_HOST + '/api/rooms', { signal: stop.signal, cache: 'no-store' });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        const rooms = data && typeof data.rooms === 'object' ? data.rooms : {};
+        for (const code of clean) {
+          const value = Math.round(Number(rooms[tikronRoomId('public', code)]) || 0);
+          counts.set(code, Math.max(0, Math.min(ROOM_CAPACITY, value)));
+        }
+        return counts;
+      }
+    } catch { /* the worker is down: fall back to the broker scan */ }
+  }
   try {
     await loadMqtt();
   } catch {
@@ -619,10 +752,7 @@ export function netPublish(state, now = performance.now()) {
   if (net.status !== 'online' || !net.topic) return false;
   if (now - net.lastSend < SEND_INTERVAL) return false;
   net.lastSend = now;
-  const payload = JSON.stringify({
-    i: net.id,
-    n: net.name,
-    p: net.planeId,
+  const pose = {
     x: Math.round(state.x * 100) / 100,
     y: Math.round(state.y * 100) / 100,
     z: Math.round(state.z * 100) / 100,
@@ -633,7 +763,14 @@ export function netPublish(state, now = performance.now()) {
     g: state.grounded ? 1 : 0,
     w: state.walking ? 1 : 0,
     m: state.riding ? String(state.riding).slice(0, 16) : ''
-  });
+  };
+  if (net.tikron) {
+    try {
+      net.tikron.send('pose', pose);
+      return true;
+    } catch { return false; }
+  }
+  const payload = JSON.stringify({ i: net.id, n: net.name, p: net.planeId, ...pose });
   let sent = false;
   for (const url of net.online) {
     const client = net.clients.get(url);
@@ -660,6 +797,12 @@ export function netRaw(payload) {
   const open = (net.status === 'online' && !net.seatLost) || net.status === 'connecting';
   if (!open || !net.topic) return false;
   if (!payload || typeof payload !== 'object') return false;
+  if (net.tikron) {
+    try {
+      net.tikron.send('arena', payload);
+      return true;
+    } catch { return false; }
+  }
   let body;
   try { body = JSON.stringify({ ...payload, i: net.id }); } catch { return false; }
   let sent = false;

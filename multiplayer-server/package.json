@@ -1,0 +1,28 @@
+{
+  "name": "opensky-rooms",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npm run build:client && wrangler dev",
+    "deploy": "npm run build:client && wrangler deploy",
+    "build": "npm run build:client && wrangler deploy --dry-run --outdir dist",
+    "build:client": "esbuild client/relay.ts --bundle --format=esm --outfile=../vendor/tikron/relay.js --minify --sourcemap",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit"
+  },
+  "dependencies": {
+    "@tikron/client": "^0.7.0",
+    "@tikron/schema": "^0.7.0",
+    "@tikron/server": "^0.7.0",
+    "@tikron/sim": "^0.7.0",
+    "partyserver": "^0.5.10"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260903.1",
+    "esbuild": "^0.28.1",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.106.0"
+  }
+}
