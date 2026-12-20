@@ -12,10 +12,10 @@ import * as THREE from 'three';
 // world stays sharp and the film look only adds a little texture. Anti-aliasing
 // goes up instead, because jagged edges are what most people call pixelation.
 const QUALITY = Object.freeze({
-  low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.010, handheld: 0.45, ca: 0.0006, vignette: 0.40, bloomStrength: 0.00, sharpen: 0.28, saturation: 0.98 },
-  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.5, aperture: 0.30, grain: 0.009, handheld: 0.80, ca: 0.0010, vignette: 0.52, bloomStrength: 0.22, sharpen: 0.40, saturation: 1.03 },
-  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.8, aperture: 0.34, grain: 0.008, handheld: 0.80, ca: 0.0009, vignette: 0.55, bloomStrength: 0.28, sharpen: 0.48, saturation: 1.05 },
-  max: { samples: 4, bloom: true, taps: 10, maxBlur: 2.0, aperture: 0.36, grain: 0.008, handheld: 0.80, ca: 0.0009, vignette: 0.56, bloomStrength: 0.34, sharpen: 0.52, saturation: 1.07 }
+  low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.008, handheld: 0.45, ca: 0.0005, vignette: 0.36, bloomStrength: 0.00, sharpen: 0.30, saturation: 1.02 },
+  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.35, aperture: 0.28, grain: 0.006, handheld: 0.60, ca: 0.0008, vignette: 0.46, bloomStrength: 0.26, sharpen: 0.46, saturation: 1.08 },
+  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.6, aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.48, bloomStrength: 0.32, sharpen: 0.52, saturation: 1.11 },
+  max: { samples: 4, bloom: true, taps: 10, maxBlur: 1.75, aperture: 0.32, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.50, bloomStrength: 0.38, sharpen: 0.56, saturation: 1.13 }
 });
 
 const QUAD_VERTEX = `
@@ -178,15 +178,19 @@ const COMPOSITE_FRAGMENT = `
     color = aces(color * 0.92);
 
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    // Blown highlights go warm and slightly milky, as on an overexposed frame.
-    color = mix(color, vec3(1.0, 0.985, 0.955), smoothstep(0.80, 1.0, luma) * 0.20);
+    // A small highlight roll-off keeps bright cloud edges warm without washing
+    // the whole frame out to grey.
+    color = mix(color, vec3(1.0, 0.985, 0.955), smoothstep(0.84, 1.0, luma) * 0.10);
     // Film grade: a warm push in the lights, a cool cast in the shadows and a
-    // little less colour than a render would give.
+    // richer palette that still keeps skin and sea tones natural.
     color.r = pow(max(color.r, 0.0), 0.965);
     color.b = pow(max(color.b, 0.0), 1.025);
     luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = mix(vec3(luma), color, uSaturation);
-    color += vec3(0.014, 0.010, 0.007) * (1.0 - luma);
+    // Subtle S-curve: deeper shadows, cleaner highlights, no crushed detail.
+    color = clamp(color, 0.0, 1.0);
+    color = mix(color, color * color * (3.0 - 2.0 * color), 0.10);
+    color += vec3(0.007, 0.005, 0.004) * (1.0 - luma);
 
     // Uneven vignette: one side of the frame is a little darker than the other.
     float vr = length(center * vec2(1.0, 1.12));

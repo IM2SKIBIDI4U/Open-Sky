@@ -7,7 +7,7 @@ import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMo
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=26';
 import { createWarfare } from './warfare.js?v=15';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=5';
+import { createPhotographicPipeline } from './photographic.js?v=6';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -341,7 +341,12 @@ const skyUniforms = {
   uSunColor: { value: new THREE.Color(0xfff1d6) },
   uSunPower: { value: 1.0 },
   uNight: { value: 0 },
-  uTime: { value: 0 }
+  uTime: { value: 0 },
+  // The HDR panorama is mixed into the dome while the sun is high, so the sky
+  // has real blue depth and sunlit cumulus rather than a flat gradient.
+  uHdri: { value: null },
+  uHdriMix: { value: 0 },
+  uHdriAzimuth: { value: 0.598 }
 };
 const skyDome = new THREE.Mesh(
   new THREE.SphereGeometry(140, 48, 28),
@@ -369,6 +374,9 @@ const skyDome = new THREE.Mesh(
       uniform float uSunPower;
       uniform float uNight;
       uniform float uTime;
+      uniform sampler2D uHdri;
+      uniform float uHdriMix;
+      uniform float uHdriAzimuth;
       float skyHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float skyNoise(vec2 p) {
         vec2 i = floor(p), f = fract(p);
@@ -390,9 +398,10 @@ const skyDome = new THREE.Mesh(
         float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
         float disc = smoothstep(0.99972, 0.99992, sunDot);
         float glow = pow(sunDot, 16.0) * 0.28 + pow(sunDot, 90.0) * 0.35;
-        col += uSunColor * (disc * 1.7 + glow) * uSunPower;
+        float paintedSun = 1.0 - uHdriMix * 0.95;
+        col += uSunColor * (disc * 1.7 + glow) * uSunPower * paintedSun;
         // Haze thickens toward the horizon, the way humid sea air does.
-        col = mix(col, uHorizon * 1.02, exp(-abs(h) * 6.5) * 0.24);
+        col = mix(col, uHorizon * 1.02, exp(-abs(h) * 6.5) * 0.18);
         // Soft cloud deck painted on the dome: two octave sets drift with time,
         // catching the sun colour at low angles and fading out at night.
         float cloudCover = 0.0;
@@ -400,13 +409,13 @@ const skyDome = new THREE.Mesh(
           vec2 cp = d.xz / (h + 0.22) * 1.15 + vec2(uTime * 0.011, uTime * 0.0045);
           float f = skyFbm(cp);
           float detail = skyFbm(cp * 2.6 + vec2(3.7, 1.3));
-          cloudCover = smoothstep(0.50, 0.78, f + detail * 0.18);
+          cloudCover = smoothstep(0.55, 0.80, f + detail * 0.14);
           cloudCover *= smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.55, 0.95, h) * 0.35);
-          float lit = clamp(0.42 + 0.58 * smoothstep(0.0, 0.5, h) + pow(sunDot, 3.0) * 0.35, 0.0, 1.0);
-          vec3 cloudCol = mix(uHorizon * 0.92, vec3(1.0, 0.985, 0.96), lit);
+          float lit = clamp(0.46 + 0.54 * smoothstep(0.0, 0.5, h) + pow(sunDot, 3.0) * 0.35, 0.0, 1.0);
+          vec3 cloudCol = mix(uHorizon * 0.96, vec3(1.0, 0.99, 0.97), lit);
           cloudCol = mix(cloudCol, uSunColor * 1.05, pow(sunDot, 5.0) * 0.45);
           cloudCol *= mix(1.0, 0.35, uNight) * (1.0 - uNight * 0.55);
-          col = mix(col, cloudCol, cloudCover * 0.78);
+          col = mix(col, cloudCol, cloudCover * 0.72);
         }
         // Stars come out at night, only above the horizon haze.
         vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(70.0, 46.0);
@@ -416,6 +425,20 @@ const skyDome = new THREE.Mesh(
         vec2 starOff = vec2(fract(starRnd * 13.57), fract(starRnd * 7.31)) - 0.5;
         float star = smoothstep(0.16, 0.02, length(starF - starOff * 0.55)) * step(0.90, starRnd);
         col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8 * (1.0 - cloudCover * 0.85);
+        if (uHdriMix > 0.001) {
+          // Equirectangular sky panorama, turned so its sun sits where the live
+          // sun is. The lower half falls below the sea, so only sky is seen.
+          float turn = uHdriAzimuth - atan(uSunDir.z, uSunDir.x);
+          float cs = cos(turn), sn = sin(turn);
+          vec3 hd = vec3(d.x * cs - d.z * sn, d.y, d.x * sn + d.z * cs);
+          vec2 huv = vec2(atan(hd.z, hd.x) * 0.15915494 + 0.5, asin(clamp(hd.y, -1.0, 1.0)) * 0.31830989 + 0.5);
+          // The panorama's sun is thousands of times brighter than the sky;
+          // cap it so lens bloom stays a glow instead of flooding the frame.
+          vec3 hdriCol = min(texture2D(uHdri, huv).rgb * 0.86, vec3(4.0));
+          float warmBand = (1.0 - smoothstep(0.0, 0.30, abs(h))) * (1.0 - uNight) * 0.10;
+          hdriCol = mix(hdriCol, hdriCol * uSunColor * 1.12, warmBand);
+          col = mix(col, hdriCol, uHdriMix);
+        }
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -437,7 +460,7 @@ function updateSunGlare() {
   sunGlare.position.copy(camera.position).addScaledVector(dynamicSunDir, distance);
   const size = distance * 0.5;
   sunGlare.scale.set(size, size, 1);
-  sunGlare.material.opacity = daylight * 0.5;
+  sunGlare.material.opacity = daylight * 0.5 * (1 - (skyUniforms.uHdriMix?.value || 0) * 0.95);
   sunGlare.material.color.copy(sun.color);
   sunGlare.visible = true;
 }
@@ -1300,6 +1323,9 @@ function installSkyHdri() {
     scene.backgroundIntensity = 1.0;
     scene.backgroundBlurriness = 0.02;
     skyHdri = texture;
+    // Wrap horizontally so the equirectangular seam behind the pilot is clean.
+    texture.wrapS = THREE.RepeatWrapping;
+    skyUniforms.uHdri.value = texture;
     skyDome.visible = false;
     // The panorama already carries the sky bounce, so the fill lights pull back
     // instead of stacking with it and washing the scene out.
@@ -4041,6 +4067,10 @@ const dynamicBackground = new THREE.Color(0x9bbdd0);
 const dynamicDaySky = [new THREE.Color(0x2f6fae), new THREE.Color(0xb9d4e1), new THREE.Color(0x7f9dab)];
 const dynamicDuskSky = [new THREE.Color(0x2b3f78), new THREE.Color(0xff9455), new THREE.Color(0x6c5a70)];
 const dynamicNightSky = [new THREE.Color(0x040914), new THREE.Color(0x14213a), new THREE.Color(0x070c14)];
+// The blue top and pale horizon of the HDRI panorama, used on the water and in
+// the distance haze while the panorama is in view.
+const hdriDayTop = new THREE.Color(0x1c60b4);
+const hdriDayHorizon = new THREE.Color(0xa8cbe6);
 const dynamicSunNoon = new THREE.Color(0xfff3e0);
 const dynamicSunLow = new THREE.Color(0xff8a3e);
 const dynamicMoonColor = new THREE.Color(0x9fb8e8);
@@ -4092,6 +4122,13 @@ function applyDynamicLighting() {
   for (let i = 0; i < 3; i++) {
     dynamicDaySky[i].copy(live[i]);
     blendDynamicColor(live[i], dynamicDaySky[i], dynamicDuskSky[i], dynamicNightSky[i], dayK, duskK, nightK);
+  }
+  // Real sky panorama by day, painted golden hour and stars at dusk and night.
+  const hdriMix = skyHdri ? THREE.MathUtils.smoothstep(height, 0.14, 0.36) : 0;
+  skyUniforms.uHdriMix.value = hdriMix;
+  if (hdriMix > 0) {
+    skyUniforms.uTop.value.lerp(hdriDayTop, hdriMix);
+    skyUniforms.uHorizon.value.lerp(hdriDayHorizon, hdriMix);
   }
   skyUniforms.uSunDir.value.copy(sunDir);
   skyUniforms.uSunColor.value.copy(dynamicSunLow).lerp(dynamicSunNoon, highSun);
@@ -4175,10 +4212,13 @@ skyUniforms.uSunDir.value.set(-18, 30, 14).normalize();
 skyUniforms.uSunColor.value.set(0xfff1d6);
 if (player?.userData.headlamp) player.userData.headlamp.intensity = 0;
 const fogScale=GRAPHICS_QUALITY_PRESETS[graphicsQuality].fogScale;
-scene.fog.near=140*fogScale; scene.fog.far=340*fogScale;
+// Flight needs the long view; the low driving fog would swallow the islands.
+if (flightModeActive) { scene.fog.near = 900; scene.fog.far = 3400; }
+else { scene.fog.near=140*fogScale; scene.fog.far=340*fogScale; }
 roadMat.roughness = 0.94;
 roadMat.metalness = 0.02;
 if (dynamicLighting) applyDynamicLighting();
+else skyUniforms.uHdriMix.value = 0;
 }
 function setLocation(index) {
   locationIndex=(index+locationThemes.length)%locationThemes.length;
@@ -6237,7 +6277,9 @@ function failCityMapLoad(error) {
 // thirteen island strips, one large main airport and three international
 // airports, all built in code on reclaimed land or small islands.
 const OPEN_OCEAN_BOUNDS = { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
-const MAIN_AIRPORT_SITE = { x: 60, y: 0, z: 760, heading: 0 };
+// The runway points south at the island chain: the departure end faces open
+// water, and Palm Cay and Seal Point sit straight ahead after lift-off.
+const MAIN_AIRPORT_SITE = { x: 60, y: 0, z: 760, heading: Math.PI };
 function prepareOpenOceanWorld() {
   cityCollisionGrid.clear();
   cityCeilingGrid.clear();
@@ -8219,9 +8261,17 @@ if (paused) {
 function flightPitchKeys() {
   return flightModeActive && !cityOnFoot;
 }
+// Arrow keys use the physical code as a fallback, and old browsers that report
+// "Down" instead of "ArrowDown" get the same result. Both the press and the
+// release pass through here, so a held control can never stick on.
+const CONTROL_KEY_NAMES = { arrowdown: 'arrowdown', down: 'arrowdown', arrowup: 'arrowup', up: 'arrowup', arrowleft: 'arrowleft', left: 'arrowleft', arrowright: 'arrowright', right: 'arrowright' };
+const CONTROL_KEY_CODES = { ArrowDown: 'arrowdown', ArrowUp: 'arrowup', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright' };
+function controlKeyName(event) {
+  const raw = String(event.key || '').toLowerCase();
+  return CONTROL_KEY_NAMES[raw] || CONTROL_KEY_CODES[event.code] || raw;
+}
 window.addEventListener('keydown', (event) => {
-const key = event.key.toLowerCase();
-if (event.target instanceof HTMLSelectElement) return;
+const key = controlKeyName(event);
 if (flightChartOpen) {
   // Ignore auto-repeat: a held M should not flip the chart open and shut.
   if ((key === 'm' && !event.repeat) || key === 'escape') closeFlightChart();
@@ -8230,8 +8280,14 @@ if (flightChartOpen) {
 if (key === 't' && running && !event.repeat) { if (!flightModeActive) togglePhone(); return; }
 if (phoneOpen) { if (key === 'escape') closePhone(); return; }
 if(cityRespawnPending){if(key==='enter')respawnCityPlayer();return;}
-if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) event.preventDefault();
 if (key === 'escape' && running) { togglePause(); return; }
+// Menus and pause cards keep the browser's own arrow-key scrolling. Only a
+// live flight or drive captures the arrows, so Down still scrolls the home page.
+if (!running || paused) return;
+// A hidden settings dropdown can keep focus after the flight starts; release
+// it so the arrows and W/S fly the aircraft instead of changing the option.
+if (event.target instanceof HTMLSelectElement) event.target.blur();
+if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) event.preventDefault();
 if (key === 'p' && running && !event.repeat) { toggleCityMinimapSize(); return; }
 if (key === 'm' && running && flightModeActive && !event.repeat) { toggleFlightChart(); return; }
 // Throttle detents: 1 is 10 per cent, 2 is 20, up to 9 at 90, and 0 shuts the
@@ -8288,7 +8344,7 @@ if (key === 'e' && running && cityWorldReady && flightModeActive && !event.repea
 }
 }, { passive: false });
 window.addEventListener('keyup', (event) => {
-const key = event.key.toLowerCase();
+const key = controlKeyName(event);
 if (key === 'arrowleft' || key === 'a') setControl('left', false);
 if (key === 'arrowright' || key === 'd') setControl('right', false);
 if (key === 'q') setControl('rudderLeft', false);
@@ -10037,8 +10093,8 @@ function buildCitySea() {
       uSunPower: { value: 1 },
       uSkyTop: { value: new THREE.Color(0x2f6fae) },
       uSkyHorizon: { value: new THREE.Color(0xb9d4e1) },
-      uDeep: { value: new THREE.Color(0x0a4654) },
-      uShallow: { value: new THREE.Color(0x2fb9b0) },
+      uDeep: { value: new THREE.Color(0x073b4c) },
+      uShallow: { value: new THREE.Color(0x28a8a8) },
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
       uFogColor: { value: new THREE.Color(0xb9d4e1) },
@@ -10073,6 +10129,7 @@ function buildCitySea() {
       void main() {
         vec2 p = vWorldPos.xz;
         float t = uTime;
+        float camDist = distance(cameraPosition, vWorldPos);
         // Sum of travelling waves: the gradient of the height field gives the
         // surface normal with only one cosine per wave and no texture lookups.
         vec2 g = vec2(0.0);
@@ -10083,6 +10140,10 @@ function buildCitySea() {
         g += vec2(0.390, 0.240) * (0.032 * cos(dot(p, vec2(0.390, 0.240)) + t * 2.30));
         g += vec2(-0.580, 0.660) * (0.014 * cos(dot(p, vec2(-0.580, 0.660)) + t * 2.90));
         g += vec2(1.050, -0.820) * (0.006 * cos(dot(p, vec2(1.050, -0.820)) + t * 3.60));
+        // Distant ripples shrink below a pixel and would shimmer into stripes;
+        // calm the normal with distance so the far sea reflects as a clean sheet.
+        float calm = mix(0.03, 1.0, 1.0 / (1.0 + camDist * 0.004));
+        g *= calm;
         vec3 N = normalize(vec3(-g.x * 1.9, 1.0, -g.y * 1.9));
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 sunDir = normalize(uSunDir);
@@ -10094,33 +10155,43 @@ function buildCitySea() {
           if (isl.z > 1.0) {
             vec2 dv = vWorldPos.xz - isl.xy;
             float dd = length(dv);
-            float rel = dd / isl.z;
-            shore = max(shore, 1.0 - smoothstep(0.98, 1.72, rel));
-            float band = smoothstep(0.93, 1.02, rel) * (1.0 - smoothstep(1.04, 1.24, rel));
             float ang = atan(dv.y, dv.x);
-            float ripple = 0.5 + 0.5 * sin(rel * 42.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
-            float breakup = 0.65 + 0.35 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
-            foam = max(foam, band * smoothstep(0.42, 0.86, ripple * breakup + shore * 0.15));
+            // A gently wobbling shoreline keeps the lagoon from reading as a
+            // perfect circle stamped around each island.
+            float wobble = 1.0 + 0.055 * sin(ang * 3.0 + isl.z * 0.07) + 0.028 * sin(ang * 7.0 - isl.z * 0.13);
+            float rel = dd / (isl.z * wobble);
+            shore = max(shore, 1.0 - smoothstep(0.86, 1.9, rel));
+            // A thin, broken line of foam right at the beach instead of a wide
+            // white slab around the whole island.
+            float band = smoothstep(0.982, 1.02, rel) * (1.0 - smoothstep(1.045, 1.16, rel));
+            float ripple = 0.5 + 0.5 * sin(rel * 46.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
+            float breakup = 0.62 + 0.38 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
+            foam = max(foam, band * smoothstep(0.5, 0.9, ripple * breakup + shore * 0.12));
           }
         }
         float ndv = max(dot(N, V), 0.0);
-        float fresnel = 0.035 + 0.965 * pow(1.0 - ndv, 5.0);
+        float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 4.6);
         vec3 R = reflect(-V, N);
         float ry = clamp(R.y, 0.0, 1.0);
-        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(ry, 0.55));
+        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(ry, 0.5));
+        // Far water settles into one calm sea colour instead of thousands of
+        // tiny wave reflections fighting each other on the horizon.
+        float farSea = smoothstep(350.0, 1600.0, camDist);
+        skyRefl = mix(skyRefl, mix(uSkyHorizon, uSkyTop, 0.22), farSea * 0.85);
         float sunAmt = max(dot(R, sunDir), 0.0);
-        skyRefl += uSunColor * (pow(sunAmt, 8.0) * 0.35 + pow(sunAmt, 120.0) * 1.6) * uSunPower;
+        skyRefl += uSunColor * (pow(sunAmt, 8.0) * 0.35 + pow(sunAmt, 120.0) * 1.8) * uSunPower * (1.0 - farSea * 0.6);
         float dim = 1.0 - uNight * 0.72;
-        vec3 body = mix(uDeep, uShallow, clamp(shore * 0.85 + 0.10, 0.0, 1.0));
-        body *= dim * (0.55 + 0.45 * max(sunDir.y, 0.0));
+        // Broad depth bands keep open water alive between the islands.
+        float swell = 0.5 + 0.5 * sin(p.x * 0.0052 + p.y * 0.0071 + 1.3) * sin(p.y * 0.0034 - p.x * 0.0043);
+        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.25) * 0.68 + 0.06, 0.0, 1.0));
+        body *= dim * (0.52 + 0.42 * max(sunDir.y, 0.0)) * (0.93 + 0.12 * swell);
         vec3 col = mix(body, skyRefl, fresnel);
         vec3 H = normalize(V + sunDir);
         float nh = max(dot(N, H), 0.0);
-        float spec = pow(nh, 260.0) * 3.2 + pow(nh, 48.0) * 0.35;
-        col += uSunColor * spec * uSunPower;
-        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.85 * (0.35 + 0.65 * dim));
-        float dist = distance(cameraPosition, vWorldPos);
-        float fogF = smoothstep(uFogNear, uFogFar, dist);
+        float spec = pow(nh, 300.0) * 3.6 + pow(nh, 56.0) * 0.32;
+        col += uSunColor * spec * uSunPower * (1.0 - farSea * 0.7);
+        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.56 * (0.35 + 0.65 * dim));
+        float fogF = smoothstep(uFogNear, uFogFar, camDist);
         col = mix(col, uFogColor, fogF);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
@@ -11733,7 +11804,13 @@ function buildCityAirport() {
   // Reclaimed land under the whole airfield: a thick slab that reaches below
   // the sea, so the airport stands on its own island in the open water and the
   // grass is solid ground for the walking and crash code too.
-  const shoulder = airportBox(190, 3.6, 348, material(0x4b5544, 0.98, 0.01));
+  const apronGrass = new THREE.MeshStandardMaterial({
+    color: 0x5f784c,
+    map: tiledTexture(groundDetailTexture, 22, 40),
+    roughness: 0.97,
+    metalness: 0
+  });
+  const shoulder = airportBox(190, 3.6, 348, apronGrass);
   shoulder.name = 'airport_land';
   shoulder.position.set(-60, -2.4, 132);
   shoulder.userData.cityGroundSurface = true;
@@ -14118,10 +14195,12 @@ function enterFlightSim() {
   if (!arenaModeActive) ensureMultiplayerConnection();
   // The driving camera is clipped at 220 m; from the air the city has to stay
   // visible, so flight mode opens the far plane and the fog with it.
-  camera.far = 1600;
+  camera.far = 3400;
   camera.updateProjectionMatrix();
-  scene.fog.near = 320;
-  scene.fog.far = 1500;
+  // Keep the next islands readable from the runway and let only the far chain
+  // melt into the horizon haze.
+  scene.fog.near = 900;
+  scene.fog.far = 3400;
   ensurePilotContract();
   pilotContractCooldown = 0;
   pilotBoost = 0;
@@ -15050,7 +15129,8 @@ function updateCityAircraft(dt, stats) {
       flightRotateCalled = false;
       playTone(560, 0.16, 'sine', 0.04);
       showCityHint('LIFT-OFF ' + Math.round(planeTas * 1.944) + ' KT · POSITIVE RATE · HOLD ' +
-        Math.round(70 + planeFlaps * 8) + ' KT · G GEAR UP · Z/X FLAPS', 4600);
+        Math.round(70 + planeFlaps * 8) + ' KT · ' +
+        (usingTouchControls() ? 'PULL BACK TO CLIMB' : 'HOLD \u2193 TO CLIMB · 8 FOR 80%'), 4600);
     }
   } else {
     // --- attitude: the stick commands angle of attack and bank rate ----------
