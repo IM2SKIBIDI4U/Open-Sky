@@ -7,7 +7,7 @@ import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMo
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=28';
 import { createWarfare } from './warfare.js?v=16';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=8';
+import { createPhotographicPipeline } from './photographic.js?v=9';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -46,8 +46,8 @@ const CITY_MAX_DRIVABLE_STEP = 0.65;
 // shape and light density. anisotropy is the sharpness of every tiled surface
 // texture. Both are near-free on the GPU, so medium can hold a lot of detail
 // without losing frames.
-// Every level draws at one screen pixel per pixel at the least. LOW also draws
-// at native size now and gets a cheap FXAA pass, so it is sharp instead of
+// Every level draws at one screen pixel per pixel at the least. LOW draws at
+// native size straight to the screen (no lens pass), so it is sharp instead of
 // blurred. minPixelRatio is the floor for adaptive resolution: LOW may drop to
 // 0.8 only as a last resort, MEDIUM to 0.9, and HIGH and MAX never go below
 // native. With AUTO the adaptive loop lowers the whole tier before it touches
@@ -268,12 +268,10 @@ renderer.shadowMap.type = THREE.BasicShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
-// The world is drawn through a 35 mm f/2.0 lens now: every frame goes to an
-// HDR buffer and then through the photographic pass (grain, shallow focus,
-// chromatic fringing, vignette, bloom). See photographic.js.
-// Every tier runs through the same pipeline. LOW and MEDIUM get a cheap FXAA
-// pass with no MSAA; HIGH and MAX add 4x MSAA. The preset table in
-// photographic.js turns the lens effects off on the cheap tiers.
+// MEDIUM and up draw the world into an HDR buffer and then through the
+// photographic pass (FXAA or MSAA, bloom, shallow focus, grain, vignette). See
+// photographic.js. LOW skips the pass and draws straight to the canvas with
+// the painterly cheap shaders enabled.
 const initialPreset = GRAPHICS_QUALITY_PRESETS[graphicsQuality];
 const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: initialPreset.exposure * (initialPreset.photoExposure ?? 0.78), enabled: graphicsQuality !== 'low' });
 window.__photo = photo;
@@ -2137,7 +2135,7 @@ function fitBuildingModel(source, bounds, yaw = 0, byHeight = false, detailBudge
 // scene but hidden, so the colliders built with it keep their place.
 function mountSuppliedBuilding(group, source, yaw, byHeight, label) {
   if (!group || group.userData.suppliedModel || !source) return null;
-  const model = fitBuildingModel(source, modelLocalBox(group), yaw, byHeight, 800);
+  const model = fitBuildingModel(source, modelLocalBox(group), yaw, byHeight, 1100);
   if (!model) return null;
   group.visible = false;
   model.name = 'supplied_' + label;
@@ -2194,12 +2192,12 @@ function trySuppliedPlacement(placement) {
   if (placement.aircraft) {
     const source = modelPack.aircraft[placement.aircraft];
     if (!source) return false;
-    model = fitSuppliedModel(source, placement.box, 'z', false, true, modelPack.aircraftYaw[placement.aircraft], 250);
+    model = fitSuppliedModel(source, placement.box, 'z', false, true, modelPack.aircraftYaw[placement.aircraft], 520);
     if (model) model.name = 'supplied_' + placement.aircraft;
   } else {
     const source = modelPack[placement.kind];
     if (!source) return false;
-    model = fitBuildingModel(source, placement.box, placement.yaw || 0, !!placement.byHeight, 800);
+    model = fitBuildingModel(source, placement.box, placement.yaw || 0, !!placement.byHeight, 1100);
     if (model) model.name = 'supplied_' + (placement.label || placement.kind);
   }
   if (!model) return true;
@@ -2260,8 +2258,8 @@ function mountSuppliedAirportModel(airport) {
   // copies of an airport in the shadow pass cost more than the shade is worth.
   const bounds = modelLocalBox(airport.terminalCluster);
   const model = cityTerminal
-    ? fitBuildingModel(source, bounds, Math.PI / 2, false, 800)
-    : fitSuppliedModel(source, bounds, 'z', false, false, null, 800);
+    ? fitBuildingModel(source, bounds, Math.PI / 2, false, 1100)
+    : fitSuppliedModel(source, bounds, 'z', false, false, null, 1100);
   if (!model) return;
   airport.terminalCluster.visible = false;
   model.name = 'supplied_airport';
@@ -2567,13 +2565,28 @@ function simplifyGeometryWithMeshopt(geometry, targetRatio, relativeError, flags
   if (!position || position.isInterleavedBufferAttribute) return null;
   const source = geometry.index.array;
   const triangles = source.length / 3;
-  if (triangles < 800) return null;
+  // Small parts are simplified too: a model split into many sub-800-triangle
+  // primitives used to skip every one of them.
+  if (triangles < 140) return null;
   const indices = source instanceof Uint32Array ? source : new Uint32Array(source);
-  const targetIndexCount = Math.max(300, Math.floor(indices.length * targetRatio / 3) * 3);
+  const targetIndexCount = Math.max(120, Math.floor(indices.length * targetRatio / 3) * 3);
   if (targetIndexCount >= indices.length) return null;
   try {
-    const scale = meshoptSimplifier.getScale(position.array, position.itemSize) || 1;
-    const [simplified] = meshoptSimplifier.simplify(indices, position.array, position.itemSize, targetIndexCount, relativeError * scale, flags);
+    let simplified = null;
+    try {
+      const scale = meshoptSimplifier.getScale(position.array, position.itemSize) || 1;
+      const outcome = meshoptSimplifier.simplify(indices, position.array, position.itemSize, targetIndexCount, relativeError * scale, flags);
+      simplified = outcome && outcome[0];
+    } catch { simplified = null; }
+    // Imported models are often a soup of unindexed triangles: the edge-collapse
+    // simplifier cannot touch those, so the sloppy simplifier (which welds as it
+    // goes) brings them down to the budget instead.
+    if ((!simplified || simplified.length > targetIndexCount * 1.6) && typeof meshoptSimplifier.simplifySloppy === 'function') {
+      try {
+        const sloppy = meshoptSimplifier.simplifySloppy(indices, position.array, position.itemSize, null, targetIndexCount, 2.0);
+        if (sloppy && sloppy.length && (!simplified || sloppy.length < simplified.length)) simplified = sloppy;
+      } catch { /* keep the edge-collapse result */ }
+    }
     if (!simplified || simplified.length < 3 || simplified.length >= indices.length) return null;
     const next = new THREE.BufferGeometry();
     for (const name of Object.keys(geometry.attributes)) next.setAttribute(name, geometry.attributes[name]);
@@ -2652,23 +2665,33 @@ function lowMaterialPart(geometry, group, targetTriangles) {
   lowMaterialPartCache.set(key, low);
   return low;
 }
-// Swap every mesh in a cloned model for its shared low-detail geometry.
+// Swap every mesh in a cloned model for its shared low-detail geometry. The
+// target is the budget for the whole model: a building with sixteen material
+// parts splits it between them instead of getting sixteen full budgets.
 function simplifyModelGeometry(root, targetTriangles) {
   let before = 0, after = 0;
-  const expand = [];
+  const meshes = [];
+  let partCount = 0;
   root.traverse((node) => {
     if (!node.isMesh || !node.geometry) return;
+    before += cityMeshTriangles(node.geometry);
+    meshes.push(node);
+    if (Array.isArray(node.material)) partCount += Math.max(1, node.geometry.groups?.length || 1);
+    else partCount++;
+  });
+  const partBudget = Math.max(70, Math.round(targetTriangles / Math.max(1, partCount)));
+  const expand = [];
+  for (const node of meshes) {
     const triangles = cityMeshTriangles(node.geometry);
-    before += triangles;
     if (Array.isArray(node.material)) {
       after += triangles;
-      if (triangles > targetTriangles) expand.push(node);
-      return;
+      if (triangles > partBudget) expand.push(node);
+      continue;
     }
-    const low = lowDetailGeometry(node.geometry, targetTriangles);
+    const low = lowDetailGeometry(node.geometry, partBudget);
     if (low !== node.geometry) node.geometry = low;
     after += cityMeshTriangles(node.geometry);
-  });
+  }
   for (const node of expand) {
     const parent = node.parent;
     if (!parent) continue;
@@ -2679,7 +2702,7 @@ function simplifyModelGeometry(root, targetTriangles) {
     for (const group of groups) {
       const material = node.material[group.materialIndex] || node.material[0];
       if (!material) continue;
-      const low = lowMaterialPart(geometry, group, targetTriangles);
+      const low = lowMaterialPart(geometry, group, partBudget);
       if (!low) continue;
       const child = new THREE.Mesh(low, material);
       child.position.copy(node.position);
@@ -10293,9 +10316,9 @@ function loadCityIslandLand(spec, island) {
     adaptSuspendUntil = performance.now() + 2000;
     const model = source.clone(true);
     model.name = 'island_land_glb';
-    // The landform models reach 60k triangles; 1800 per part keeps the
+    // The landform models reach 60k triangles; 2200 for the whole landform keeps the
     // silhouette and the beach line while cutting about 60% of the triangles.
-    simplifyModelGeometry(model, 1000);
+    simplifyModelGeometry(model, 2200);
     flagStaticModel(model, island.regionKey, true);
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
@@ -10529,6 +10552,10 @@ function buildCitySea() {
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
       uCheap: { value: graphicsQuality === 'low' ? 1 : 0 },
+      uShoreMap: { value: null },
+      uMapOrigin: { value: new THREE.Vector2() },
+      uMapScale: { value: new THREE.Vector2(1, 1) },
+      uShoreReady: { value: 0 },
       uFogColor: { value: new THREE.Color(0xb9d4e1) },
       uFogNear: { value: 320 },
       uFogFar: { value: 1500 },
@@ -10554,6 +10581,10 @@ function buildCitySea() {
       uniform vec3 uFoam;
       uniform float uNight;
       uniform float uCheap;
+      uniform sampler2D uShoreMap;
+      uniform vec2 uMapOrigin;
+      uniform vec2 uMapScale;
+      uniform float uShoreReady;
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
@@ -10587,10 +10618,22 @@ function buildCitySea() {
         // Shallow water and a lapping foam ring around every island.
         float shore = 0.0;
         float foam = 0.0;
-        // Only islands close to this fragment are evaluated: the shoreline
-        // wobble needs an atan and three sines per slot, so open-water pixels
-        // and far-away slots skip the whole calculation.
-        if (camDist < 2600.0) {
+        if (uCheap > 0.5) {
+          // LOW: the shore and foam bands come from a mask baked once around
+          // the islands, so open water costs one texture fetch instead of a
+          // 24-slot loop with trigonometry.
+          if (uShoreReady > 0.5) {
+            vec2 muv = (vWorldPos.xz - uMapOrigin) * uMapScale;
+            if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+              vec4 shoreMask = texture2D(uShoreMap, muv);
+              shore = shoreMask.r;
+              foam = shoreMask.g;
+            }
+          }
+        } else if (camDist < 2600.0) {
+          // Only islands close to this fragment are evaluated: the shoreline
+          // wobble needs an atan and three sines per slot, so open-water pixels
+          // and far-away slots skip the whole calculation.
           for (int i = 0; i < 24; i++) {
             vec4 isl = uIslands[i];
             if (isl.z > 1.0) {
@@ -10599,27 +10642,18 @@ function buildCitySea() {
               float dd2 = dot(dv, dv);
               if (dd2 < reach * reach) {
                 float dd = sqrt(dd2);
-                if (uCheap > 0.5) {
-                  // LOW: a clean circular lagoon and foam band without the
-                  // per-slot atan and four sines of the broken shoreline.
-                  float relCheap = dd / isl.z;
-                  shore = max(shore, 1.0 - smoothstep(0.86, 1.9, relCheap));
-                  float bandCheap = smoothstep(0.982, 1.02, relCheap) * (1.0 - smoothstep(1.045, 1.16, relCheap));
-                  foam = max(foam, bandCheap * 0.8);
-                } else {
-                  float ang = atan(dv.y, dv.x);
-                  // A gently wobbling shoreline keeps the lagoon from reading as a
-                  // perfect circle stamped around each island.
-                  float wobble = 1.0 + 0.055 * sin(ang * 3.0 + isl.z * 0.07) + 0.028 * sin(ang * 7.0 - isl.z * 0.13);
-                  float rel = dd / (isl.z * wobble);
-                  shore = max(shore, 1.0 - smoothstep(0.86, 1.9, rel));
-                  // A thin, broken line of foam right at the beach instead of a wide
-                  // white slab around the whole island.
-                  float band = smoothstep(0.982, 1.02, rel) * (1.0 - smoothstep(1.045, 1.16, rel));
-                  float ripple = 0.5 + 0.5 * sin(rel * 46.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
-                  float breakup = 0.62 + 0.38 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
-                  foam = max(foam, band * smoothstep(0.5, 0.9, ripple * breakup + shore * 0.12));
-                }
+                float ang = atan(dv.y, dv.x);
+                // A gently wobbling shoreline keeps the lagoon from reading as a
+                // perfect circle stamped around each island.
+                float wobble = 1.0 + 0.055 * sin(ang * 3.0 + isl.z * 0.07) + 0.028 * sin(ang * 7.0 - isl.z * 0.13);
+                float rel = dd / (isl.z * wobble);
+                shore = max(shore, 1.0 - smoothstep(0.86, 1.9, rel));
+                // A thin, broken line of foam right at the beach instead of a wide
+                // white slab around the whole island.
+                float band = smoothstep(0.982, 1.02, rel) * (1.0 - smoothstep(1.045, 1.16, rel));
+                float ripple = 0.5 + 0.5 * sin(rel * 46.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
+                float breakup = 0.62 + 0.38 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
+                foam = max(foam, band * smoothstep(0.5, 0.9, ripple * breakup + shore * 0.12));
               }
             }
           }
@@ -10690,6 +10724,57 @@ function buildCitySea() {
 // Ring positions are world metres: every island's land centre and footprint,
 // plus each offshore islet. Called after the chain is built and again when the
 // islet models finish loading.
+let citySeaShoreSignature = '';
+// The LOW sea shader samples this once per pixel instead of walking the island
+// ring slots: R holds the lagoon shelf, G the foam band at the beach.
+function buildSeaShoreMask(rings) {
+  const active = rings.filter((ring) => ring.w > 0.5);
+  if (!active.length) return;
+  const pad = 320;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const ring of active) {
+    const reach = ring.z * 2.4 + pad;
+    minX = Math.min(minX, ring.x - reach); maxX = Math.max(maxX, ring.x + reach);
+    minZ = Math.min(minZ, ring.y - reach); maxZ = Math.max(maxZ, ring.y + reach);
+  }
+  const size = 512;
+  const data = new Uint8Array(size * size * 4);
+  const spanX = Math.max(1, maxX - minX), spanZ = Math.max(1, maxZ - minZ);
+  const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  for (let row = 0; row < size; row++) {
+    const z = minZ + (row + 0.5) / size * spanZ;
+    for (let col = 0; col < size; col++) {
+      const x = minX + (col + 0.5) / size * spanX;
+      let shore = 0, foam = 0;
+      for (const ring of active) {
+        const dx = x - ring.x, dz = z - ring.y;
+        const reach = ring.z * 2.4;
+        const dd2 = dx * dx + dz * dz;
+        if (dd2 >= reach * reach) continue;
+        const rel = Math.sqrt(dd2) / ring.z;
+        shore = Math.max(shore, 1 - smooth(0.86, 1.9, rel));
+        const band = smooth(0.982, 1.02, rel) * (1 - smooth(1.045, 1.16, rel));
+        foam = Math.max(foam, band * 0.8);
+      }
+      const index = (row * size + col) * 4;
+      data[index] = Math.round(shore * 255);
+      data[index + 1] = Math.round(foam * 255);
+      data[index + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.needsUpdate = true;
+  const uniforms = citySeaMaterial.uniforms;
+  uniforms.uShoreMap.value?.dispose?.();
+  uniforms.uShoreMap.value = texture;
+  uniforms.uMapOrigin.value.set(minX, minZ);
+  uniforms.uMapScale.value.set(1 / spanX, 1 / spanZ);
+  uniforms.uShoreReady.value = 1;
+}
 function updateSeaIslandRings() {
   if (!citySeaMaterial || !citySeaMaterial.uniforms.uIslands) return;
   const rings = citySeaMaterial.uniforms.uIslands.value;
@@ -10701,6 +10786,11 @@ function updateSeaIslandRings() {
   }
   const islets = [...cityIslets].sort((a, b) => b.radius - a.radius);
   for (const islet of islets) put(islet.x, islet.z, islet.radius * 1.15);
+  const signature = rings.map((ring) => `${ring.x.toFixed(1)},${ring.y.toFixed(1)},${ring.z.toFixed(1)},${ring.w}`).join('|');
+  if (signature !== citySeaShoreSignature) {
+    citySeaShoreSignature = signature;
+    try { buildSeaShoreMask(rings); } catch (error) { console.warn('Sea shore mask unavailable:', error); }
+  }
 }
 function runwayNumber(heading) {
   const degrees = ((heading * 180 / Math.PI) % 360 + 360) % 360;
@@ -11316,7 +11406,7 @@ function buildCityIsletModels() {
       const model = source.clone(true);
       model.name = 'island_islet_glb';
       // 250 triangles per material part: about 1,250 for a whole rock islet.
-      simplifyModelGeometry(model, 250);
+      simplifyModelGeometry(model, 420);
       model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       const span = Math.max(1, Math.max(box.max.x - box.min.x, box.max.z - box.min.z));
@@ -11781,7 +11871,7 @@ function createStaticAirliner(paint = 0xeef2f4) {
 function mountSuppliedParkedAirliner(rig) {
   if (!rig || rig.userData.suppliedModel || !modelPack.airliner || !rig.userData.standIn) return null;
   const bounds = new THREE.Box3().setFromObject(rig.userData.standIn);
-  const model = fitSuppliedModel(modelPack.airliner, bounds, 'z', true, false, null, 250);
+  const model = fitSuppliedModel(modelPack.airliner, bounds, 'z', true, false, null, 460);
   if (!model) return null;
   // The model file points its nose the other way down the fuselage axis.
   model.rotation.y += Math.PI;
@@ -14378,11 +14468,8 @@ let warfare = null;
 // fly at once, so their shared geometry gets the same low-detail pass as the
 // world models. They are seen from a cockpit at range, not from a hangar.
 function simplifyWarfareModel(model, key) {
-  const budget = key === 'carrier' ? 1800 : key === 'destroyer' ? 1100 : 500;
-  model.traverse((node) => {
-    if (!node.isMesh || !node.geometry || Array.isArray(node.material)) return;
-    node.geometry = lowDetailGeometry(node.geometry, budget);
-  });
+  const budget = key === 'carrier' ? 5200 : key === 'destroyer' ? 3200 : 1200;
+  simplifyModelGeometry(model, budget);
   return model;
 }
 function ensureWarfare() {
@@ -17119,6 +17206,38 @@ window.__cityStaticReport = () => {
   });
   merged.sort((a, b) => b.tris - a.tris);
   return { hiddenSources, total: merged.reduce((sum, entry) => sum + entry.tris, 0), merged };
+};
+window.__cityMergedDetail = (minTris = 6000, limit = 12) => {
+  const rows = [];
+  cityRoot?.traverse((node) => {
+    if (!node.isMesh || node.name !== 'static_merged') return;
+    const tris = Math.round(cityMeshTriangles(node.geometry));
+    if (tris < minTris) return;
+    node.geometry.computeBoundingBox();
+    const b = node.geometry.boundingBox;
+    const m = node.material;
+    rows.push({
+      region: node.userData.collapseRegion, tris, verts: node.geometry.attributes.position.count,
+      groups: node.geometry.groups?.length || 0, attrs: Object.keys(node.geometry.attributes).join(','),
+      mat: m?.type, map: !!m?.map,
+      mapSize: m?.map?.image ? [m.map.image.width || 0, m.map.image.height || 0] : null,
+      center: [Math.round((b.min.x + b.max.x) / 2), Math.round((b.min.y + b.max.y) / 2), Math.round((b.min.z + b.max.z) / 2)],
+      size: [Math.round(b.max.x - b.min.x), Math.round(b.max.y - b.min.y), Math.round(b.max.z - b.min.z)]
+    });
+  });
+  rows.sort((left, right) => right.tris - left.tris);
+  return rows.slice(0, limit);
+};
+window.__cityTriReport = (limit = 30) => {
+  const rows = [];
+  scene.traverse((node) => {
+    if (!node.isMesh) return;
+    for (let parent = node; parent; parent = parent.parent) { if (parent.visible === false) return; }
+    const tris = Math.round(cityMeshTriangles(node.geometry)) * (node.isInstancedMesh ? node.count : 1);
+    rows.push({ name: node.name || node.type, parent: node.parent?.name || '', region: node.userData?.collapseRegion || '', tris });
+  });
+  rows.sort((a, b) => b.tris - a.tris);
+  return { total: rows.reduce((sum, row) => sum + row.tris, 0), meshes: rows.length, top: rows.slice(0, limit) };
 };
 window.__cityRegionInfo = () => [...staticRegions.values()].map((region) => ({
   key: region.key, visible: region.visible, objects: region.objects.size,

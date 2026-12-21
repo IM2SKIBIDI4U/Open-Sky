@@ -3,14 +3,14 @@
 // to the screen: the world goes into a half-float buffer with a depth texture,
 // then one full-screen pass turns it into a raw-looking photograph. Everything
 // here is a screen effect, so the scene geometry and the frame rate stay the
-// same. The preset table is split by cost, not by looks: LOW and MEDIUM run
-// FXAA with no MSAA, no depth-of-field blur, no grain and no fringing, so the
-// frame stays sharp and cheap. MEDIUM adds bloom and a light focus falloff.
+// same. LOW does not use this pipeline at all: it draws straight to the canvas
+// with the cheap shaders. MEDIUM runs FXAA with no MSAA, no depth-of-field
+// blur, no grain and no fringing, and adds bloom and a light focus falloff.
 // HIGH and MAX add 4x MSAA, more blur taps and a wider aperture.
 import * as THREE from 'three';
 
 const QUALITY = Object.freeze({
-  low:    { samples: 0, fxaa: true,  bloom: false, taps: 4,  maxBlur: 0.0,  aperture: 0.0,  grain: 0.0,   handheld: 0.25, ca: 0.0,    vignette: 0.24, bloomStrength: 0.0,  sharpen: 0.32, saturation: 1.04 },
+  low:    { samples: 0, fxaa: false, bloom: false, taps: 4,  maxBlur: 0.0,  aperture: 0.0,  grain: 0.0,   handheld: 0.25, ca: 0.0,    vignette: 0.24, bloomStrength: 0.0,  sharpen: 0.0,  saturation: 1.04 },
   medium: { samples: 0, fxaa: true,  bloom: true,  taps: 4,  maxBlur: 0.55, aperture: 0.16, grain: 0.003, handheld: 0.45, ca: 0.0,    vignette: 0.36, bloomStrength: 0.22, sharpen: 0.46, saturation: 1.08 },
   high:   { samples: 4, fxaa: false, bloom: true,  taps: 8,  maxBlur: 1.25, aperture: 0.26, grain: 0.004, handheld: 0.55, ca: 0.0005, vignette: 0.44, bloomStrength: 0.30, sharpen: 0.55, saturation: 1.12 },
   max:    { samples: 4, fxaa: false, bloom: true,  taps: 10, maxBlur: 1.5,  aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0006, vignette: 0.46, bloomStrength: 0.36, sharpen: 0.60, saturation: 1.15 }
