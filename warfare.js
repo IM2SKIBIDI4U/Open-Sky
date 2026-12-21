@@ -113,6 +113,7 @@ export function createWarfare(options) {
     onHint,
     onComplete,
     playTone,
+    simplifyModel,
     // Arena support: the remote aircraft belong to the game, not to this module,
     // so they arrive as 3D groups. A shot may lock and hit them; the arena layer
     // decides the damage, the score and the respawn. onWeaponFire reports every
@@ -237,6 +238,7 @@ export function createWarfare(options) {
       if (!source) { if (shell) shell.visible = true; return; }
       if (!group.parent) return;
       const model = source.clone(true);
+      if (simplifyModel) simplifyModel(model, key);
       model.traverse((object) => {
         if (!object.isMesh) return;
         object.castShadow = false;

@@ -5,23 +5,31 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=28';
-import { createWarfare } from './warfare.js?v=15';
+import { createWarfare } from './warfare.js?v=16';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=7';
+import { createPhotographicPipeline } from './photographic.js?v=8';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
 // Every module the game needs is served from this folder (vendor/), so the game
 // also runs on a proxy that blocks the download hosts (see the top of index.html).
 let meshoptSimplifier = null;
-import('./vendor/meshoptimizer/meshopt-simplifier.js')
+let meshoptSettled = false;
+// Simplification waits for this promise: the supplied models can arrive from the
+// cache before the 56 KB simplifier is ready, and a decimation without it leaves
+// the buildings far above their triangle budget.
+const meshoptReady = import('./vendor/meshoptimizer/meshopt-simplifier.js')
   .then(async (module) => {
     const simplifier = module.MeshoptSimplifier;
     if (!simplifier?.supported) return;
     await simplifier.ready;
     meshoptSimplifier = simplifier;
   })
-  .catch((error) => console.warn('Mesh simplifier unavailable; using fallback decimation.', error));
+  .catch((error) => console.warn('Mesh simplifier unavailable; using fallback decimation.', error))
+  .finally(() => {
+    meshoptSettled = true;
+    try { flushSuppliedPlacements(); collapseStaticWorld(); } catch { /* the world may not exist yet */ }
+  });
 
 const $ = (id) => document.getElementById(id);
 // Browser Cache API buckets. Bumping a version retires the old copies.
@@ -38,22 +46,22 @@ const CITY_MAX_DRIVABLE_STEP = 0.65;
 // shape and light density. anisotropy is the sharpness of every tiled surface
 // texture. Both are near-free on the GPU, so medium can hold a lot of detail
 // without losing frames.
-// The picture used to be drawn below one screen pixel per pixel (0.6 to 0.9),
-// which is what made everything look blocky. Every level now draws at one pixel
-// per pixel at the least, and the two top levels supersample on top of that.
-// minPixelRatio is a floor for adaptive resolution: when frames get slow the
-// game draws fewer pixels than the screen has and lets the browser scale the
-// picture up. LOW starts and stays below one screen pixel per pixel, so a weak
-// phone or laptop has a real low setting.
+// Every level draws at one screen pixel per pixel at the least. LOW also draws
+// at native size now and gets a cheap FXAA pass, so it is sharp instead of
+// blurred. minPixelRatio is the floor for adaptive resolution: LOW may drop to
+// 0.8 only as a last resort, MEDIUM to 0.9, and HIGH and MAX never go below
+// native. With AUTO the adaptive loop lowers the whole tier before it touches
+// the render scale (see adaptRenderQuality). photoExposure is the exposure the
+// photographic pipeline multiplies the tone curve by.
 const GRAPHICS_QUALITY_PRESETS = Object.freeze({
-  low:    {initialPixelRatio:0.85,minPixelRatio:0.55,maxPixelRatio:0.9,shadowMapSize:0,vegetationDistance:90,     fogScale:0.72,exposure:1.02,anisotropy:1,detail:0.3,shadowRadius:1},
-  medium: {initialPixelRatio:1.15,minPixelRatio:0.65,maxPixelRatio:1.6,shadowMapSize:1024,vegetationDistance:205,fogScale:1.02,exposure:1.06,anisotropy:8,detail:0.85,shadowRadius:2},
-  high:   {initialPixelRatio:1.4, minPixelRatio:0.75,maxPixelRatio:2,  shadowMapSize:2048,vegetationDistance:265,fogScale:1.14,exposure:1.08,anisotropy:16,detail:1,shadowRadius:3},
-  max:    {initialPixelRatio:1.7, minPixelRatio:0.85,maxPixelRatio:2.2,shadowMapSize:2048,vegetationDistance:320,fogScale:1.26,exposure:1.1,anisotropy:16,detail:1.25,shadowRadius:4}
+  low:    {initialPixelRatio:1,   minPixelRatio:0.8, maxPixelRatio:1,   shadowMapSize:0,    vegetationDistance:140,fogScale:0.92,exposure:1.02,photoExposure:0.9, anisotropy:2, detail:0.5, shadowRadius:1},
+  medium: {initialPixelRatio:1.15,minPixelRatio:0.9, maxPixelRatio:1.5, shadowMapSize:1024, vegetationDistance:220,fogScale:1.02,exposure:1.06,photoExposure:0.8, anisotropy:8, detail:0.85,shadowRadius:2},
+  high:   {initialPixelRatio:1.35,minPixelRatio:1,   maxPixelRatio:2,   shadowMapSize:2048, vegetationDistance:280,fogScale:1.14,exposure:1.08,photoExposure:0.78,anisotropy:16,detail:1,   shadowRadius:3},
+  max:    {initialPixelRatio:1.6, minPixelRatio:1,   maxPixelRatio:2.2, shadowMapSize:2048, vegetationDistance:340,fogScale:1.26,exposure:1.1, photoExposure:0.78,anisotropy:16,detail:1.25,shadowRadius:4}
 });
 // The highest render scale a level may reach, and the scale it starts on. A
 // retina or high-resolution panel wants its own device ratio, so native wins
-// when it is higher. LOW can sit below 1.
+// when it is higher.
 function pixelRatioCeiling(preset) {
   return Math.min(2.5, Math.max(0.5, preset.maxPixelRatio));
 }
@@ -156,14 +164,37 @@ if (deviceProfile.mobile) {
 }
 
 // Graphics setting. The player picks LOW, MEDIUM, HIGH, MAX or AUTO. AUTO is
-// the default: the game reads the device hints and picks a preset that fits,
-// and adaptive resolution still lowers the render scale if frames get slow.
-// Phones are no longer locked to LOW: a strong phone can run HIGH or MAX too.
+// the default. It reads the GPU name, the CPU count and the memory hint, then
+// starts on the tier that fits and lets the adaptive loop move it down or up
+// after measuring real frames. Phones are no longer locked to LOW: a strong
+// phone can run HIGH or MAX too.
 const GRAPHICS_SETTINGS = ['auto', 'low', 'medium', 'high', 'max'];
+const AUTO_QUALITY_TIERS = ['low', 'medium', 'high'];
 function graphicsSettingFor(value) {
   return GRAPHICS_SETTINGS.includes(value) ? value : 'auto';
 }
+// The GPU name is the best single hint a browser gives about fill rate. CPU
+// cores alone called an Intel HD 530 an eight-core gaming machine and picked
+// HIGH, which ran under 3 fps. Software renderers and integrated graphics now
+// start on LOW, discrete GPUs start on HIGH, and everything else on MEDIUM.
+const GPU_PROFILE = (() => {
+  let rendererName = '';
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (gl) {
+      const info = gl.getExtension('WEBGL_debug_renderer_info');
+      rendererName = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch { /* the GPU name is optional */ }
+  const software = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(rendererName);
+  const limited = software || /intel.*\b(hd|uhd)\b|intel.*iris|mali|adreno|powervr|videocore|microsoft basic/i.test(rendererName);
+  const strong = !software && !limited && /nvidia|geforce|rtx|quadro|radeon|firepro|apple m\d|apple gpu|\barc\b/i.test(rendererName);
+  return { renderer: rendererName, software, strong, limited };
+})();
 function resolveAutoQuality() {
+  if (GPU_PROFILE.software) return 'low';
   let cores = 0;
   let memory = 0;
   try {
@@ -171,22 +202,26 @@ function resolveAutoQuality() {
     memory = Number(navigator.deviceMemory) || 0;
   } catch { /* device hints are optional */ }
   const weak = (memory > 0 && memory <= 2) || (cores > 0 && cores <= 4);
-  const strong = (memory === 0 || memory >= 6) && (cores === 0 || cores >= 8);
-  if (deviceProfile.mobile) {
-    if (weak) return 'low';
-    return strong ? 'high' : 'medium';
-  }
+  if (weak) return 'low';
+  if (GPU_PROFILE.limited) return 'low';
+  const strongCpu = (memory === 0 || memory >= 4) && (cores === 0 || cores >= 4);
+  if (deviceProfile.mobile) return GPU_PROFILE.strong && strongCpu ? 'high' : 'medium';
   // Desktops stop at HIGH unless the player asks for MAX: browsers hide memory
-  // size on some systems, so 'strong' cannot tell an integrated GPU from a
-  // gaming one. MAX stays an explicit choice in Settings.
-  if (weak) return 'medium';
-  return 'high';
+  // size on some systems, so MAX stays an explicit choice in Settings.
+  return GPU_PROFILE.strong ? 'high' : 'medium';
 }
 let graphicsSetting = 'auto';
 let graphicsQuality = 'medium';
+let autoQualityIndex = 0;
 function applyGraphicsSettingValue(value) {
   graphicsSetting = graphicsSettingFor(value);
-  graphicsQuality = graphicsSetting === 'auto' ? resolveAutoQuality() : graphicsSetting;
+  if (graphicsSetting === 'auto') {
+    autoQualityIndex = Math.max(0, AUTO_QUALITY_TIERS.indexOf(resolveAutoQuality()));
+    graphicsQuality = AUTO_QUALITY_TIERS[autoQualityIndex];
+  } else {
+    autoQualityIndex = 0;
+    graphicsQuality = graphicsSetting;
+  }
 }
 applyGraphicsSettingValue('auto');
 try {
@@ -214,15 +249,20 @@ camera.lookAt(0, 1, -22);
 
 let renderer;
 try {
-  // Smooth edges are the single biggest step up in picture quality, so every
-  // level except LOW keeps multisampling on.
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: graphicsQuality !== 'low', powerPreference: 'high-performance', stencil: false, depth: true });
+  // LOW draws straight to the screen at native resolution: no MSAA (which
+  // multiplies fill cost on weak GPUs) and no half-float lens pass. MEDIUM and
+  // up run the photographic pipeline (FXAA on MEDIUM, 4x MSAA + HDR on HIGH/MAX).
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: true });
 } catch {
   document.body.innerHTML = '<p style="padding:2rem;color:white;font:16px sans-serif">This game needs a current browser with WebGL enabled.</p>';
   throw new Error('WebGL is unavailable');
 }
 let renderPixelRatio = initialRenderPixelRatio(GRAPHICS_QUALITY_PRESETS[graphicsQuality]);
 renderer.setPixelRatio(renderPixelRatio);
+// The frame is drawn in several passes (scene, bloom, composite), so the
+// counters are reset once per frame instead of once per pass; the telemetry
+// then reports the whole frame.
+renderer.info.autoReset = false;
 renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.BasicShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -231,17 +271,25 @@ renderer.toneMappingExposure = 1.06;
 // The world is drawn through a 35 mm f/2.0 lens now: every frame goes to an
 // HDR buffer and then through the photographic pass (grain, shallow focus,
 // chromatic fringing, vignette, bloom). See photographic.js.
-// Phones draw straight to the screen: no half-float scene buffer, no MSAA
-// target and no full-screen lens pass.
-const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure * 0.78, enabled: graphicsQuality !== 'low' });
+// Every tier runs through the same pipeline. LOW and MEDIUM get a cheap FXAA
+// pass with no MSAA; HIGH and MAX add 4x MSAA. The preset table in
+// photographic.js turns the lens effects off on the cheap tiers.
+const initialPreset = GRAPHICS_QUALITY_PRESETS[graphicsQuality];
+const photo = createPhotographicPipeline(renderer, { quality: graphicsQuality, exposure: initialPreset.exposure * (initialPreset.photoExposure ?? 0.78), enabled: graphicsQuality !== 'low' });
 window.__photo = photo;
 
 let renderSampleFrames = 0;
 let renderSampleAt = performance.now();
 let adaptCooldownUntil = 0;
 let adaptLastDropAt = -100000;
+let adaptSlowWindows = 0;
+let adaptFastWindows = 0;
+let adaptLastTierChangeAt = -100000;
+// Model parsing, merging and cube-map builds block the main thread for a moment;
+// frames during that work must not count as a slow GPU.
+let adaptSuspendUntil = performance.now() + 1500;
 function adaptRenderQuality(now) {
-  if (!adaptiveResolution || document.hidden || now < adaptCooldownUntil) {
+  if (!adaptiveResolution || document.hidden || now < adaptCooldownUntil || now < adaptSuspendUntil) {
     renderSampleFrames = 0;
     renderSampleAt = now;
     return;
@@ -250,19 +298,51 @@ function adaptRenderQuality(now) {
   const elapsed = now - renderSampleAt;
   if (elapsed < 1000) return;
   // A long gap (tab switch, model load) or too few frames is not a slow GPU.
-  if (elapsed > 3000 || renderSampleFrames < 4) {
+  if (elapsed > 1800 || renderSampleFrames < 3) {
     renderSampleFrames = 0;
     renderSampleAt = now;
     return;
   }
   const fps = renderSampleFrames * 1000 / elapsed;
+  renderSampleFrames = 0;
+  renderSampleAt = now;
+  if (fps < 28) { adaptSlowWindows++; adaptFastWindows = 0; }
+  else if (fps > 57) { adaptFastWindows++; adaptSlowWindows = 0; }
+  else { adaptSlowWindows = 0; adaptFastWindows = 0; }
+  // AUTO lowers the whole tier (shadows, bloom, focus blur, resolution cap)
+  // before it gives up any sharpness, and only climbs back after six fast
+  // windows in a row. A manual tier keeps its effects and only trims scale.
+  if (graphicsSetting === 'auto') {
+    if (adaptSlowWindows >= 2 && autoQualityIndex > 0 && now - adaptLastTierChangeAt > 1500) {
+      autoQualityIndex--;
+      graphicsQuality = AUTO_QUALITY_TIERS[autoQualityIndex];
+      adaptSlowWindows = 0;
+      adaptFastWindows = 0;
+      adaptLastTierChangeAt = now;
+      applyActiveGraphicsQuality();
+      return;
+    }
+    const topPreset = GRAPHICS_QUALITY_PRESETS[graphicsQuality];
+    if (adaptFastWindows >= 6 && autoQualityIndex < AUTO_QUALITY_TIERS.length - 1
+        && renderPixelRatio >= pixelRatioCeiling(topPreset) - 0.01
+        && now - adaptLastTierChangeAt > 8000) {
+      autoQualityIndex++;
+      graphicsQuality = AUTO_QUALITY_TIERS[autoQualityIndex];
+      adaptSlowWindows = 0;
+      adaptFastWindows = 0;
+      adaptLastTierChangeAt = now;
+      applyActiveGraphicsQuality();
+      return;
+    }
+  }
   const preset = GRAPHICS_QUALITY_PRESETS[graphicsQuality];
   const ceiling = pixelRatioCeiling(preset);
-  // The floor can be below 1: the browser stretches the picture to the screen.
+  // The floor stays close to native: a sharp small picture beats a big blurry
+  // one. LOW may reach 0.8, MEDIUM 0.9, and HIGH and MAX stay at or above 1.
   const floor = Math.min(ceiling, preset.minPixelRatio);
   let nextRatio = renderPixelRatio;
-  if (fps < 28) nextRatio = renderPixelRatio - 0.14;
-  else if (fps < 45) nextRatio = renderPixelRatio - 0.06;
+  if (fps < 28) nextRatio = renderPixelRatio - 0.12;
+  else if (fps < 45) nextRatio = renderPixelRatio - 0.05;
   // Raise slowly, and only after the last drop has settled, so the scale does
   // not bounce up and down every second.
   else if (fps > 57 && now - adaptLastDropAt > 4000) nextRatio = renderPixelRatio + 0.04;
@@ -277,8 +357,6 @@ function adaptRenderQuality(now) {
     renderer.setPixelRatio(renderPixelRatio);
     resize();
   }
-  renderSampleFrames = 0;
-  renderSampleAt = now;
 }
 
 const hemi = new THREE.HemisphereLight(0xd8efff, 0x455448, 1.45);
@@ -352,6 +430,9 @@ const skyUniforms = {
   // The HDR panorama is mixed into the dome while the sun is high, so the sky
   // has real blue depth and sunlit cumulus rather than a flat gradient.
   uHdri: { value: null },
+  uHdriCube: { value: null },
+  uCubeReady: { value: 0 },
+  uCheap: { value: graphicsQuality === 'low' ? 1 : 0 },
   uHdriMix: { value: 0 },
   uHdriAzimuth: { value: 0.598 }
 };
@@ -361,7 +442,9 @@ const skyDome = new THREE.Mesh(
     uniforms: skyUniforms,
     side: THREE.BackSide,
     depthWrite: false,
-    depthTest: false,
+    // Drawn after the opaque world at the far plane, so the depth test rejects
+    // every sky pixel that the sea, land or buildings already cover.
+    depthTest: true,
     fog: false,
     vertexShader: `
       varying vec3 vDir;
@@ -382,6 +465,9 @@ const skyDome = new THREE.Mesh(
       uniform float uNight;
       uniform float uTime;
       uniform sampler2D uHdri;
+      uniform samplerCube uHdriCube;
+      uniform float uCubeReady;
+      uniform float uCheap;
       uniform float uHdriMix;
       uniform float uHdriAzimuth;
       float skyHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -398,6 +484,26 @@ const skyDome = new THREE.Mesh(
       }
       void main() {
         vec3 d = normalize(vDir);
+        // Under a full daytime panorama the painted gradient, sun disc and haze
+        // are hidden anyway: sample the panorama and leave.
+        if (uHdriMix > 0.999) {
+          float turnFull = uHdriAzimuth - atan(uSunDir.z, uSunDir.x);
+          float csFull = cos(turnFull), snFull = sin(turnFull);
+          vec3 hdFull = vec3(d.x * csFull - d.z * snFull, d.y, d.x * snFull + d.z * csFull);
+          vec3 hdriRaw;
+          // The panorama is pre-converted to a cube map once: a cube lookup
+          // replaces two atan/asin calls on every sky pixel.
+          if (uCubeReady > 0.5) {
+            hdriRaw = textureCube(uHdriCube, hdFull).rgb;
+          } else {
+            vec2 huvFull = vec2(atan(hdFull.z, hdFull.x) * 0.15915494 + 0.5, asin(clamp(hdFull.y, -1.0, 1.0)) * 0.31830989 + 0.5);
+            hdriRaw = texture2D(uHdri, huvFull).rgb;
+          }
+          gl_FragColor = vec4(min(hdriRaw * 0.86, vec3(4.0)), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          return;
+        }
         float h = d.y;
         vec3 col;
         if (h >= 0.0) col = mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.48));
@@ -411,8 +517,11 @@ const skyDome = new THREE.Mesh(
         col = mix(col, uHorizon * 1.02, exp(-abs(h) * 6.5) * 0.18);
         // Soft cloud deck painted on the dome: two octave sets drift with time,
         // catching the sun colour at low angles and fading out at night.
+        // The procedural clouds are skipped while the HDR panorama covers the
+        // sky: eight noise octaves per pixel cost real frames for pixels that
+        // are about to be replaced anyway.
         float cloudCover = 0.0;
-        if (h > 0.0) {
+        if (h > 0.0 && uHdriMix < 0.999 && uCheap < 0.5) {
           vec2 cp = d.xz / (h + 0.22) * 1.15 + vec2(uTime * 0.011, uTime * 0.0045);
           float f = skyFbm(cp);
           float detail = skyFbm(cp * 2.6 + vec2(3.7, 1.3));
@@ -424,14 +533,17 @@ const skyDome = new THREE.Mesh(
           cloudCol *= mix(1.0, 0.35, uNight) * (1.0 - uNight * 0.55);
           col = mix(col, cloudCol, cloudCover * 0.72);
         }
-        // Stars come out at night, only above the horizon haze.
-        vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(70.0, 46.0);
-        vec2 starId = floor(starCell);
-        vec2 starF = fract(starCell) - 0.5;
-        float starRnd = fract(sin(dot(starId, vec2(127.1, 311.7))) * 43758.5453);
-        vec2 starOff = vec2(fract(starRnd * 13.57), fract(starRnd * 7.31)) - 0.5;
-        float star = smoothstep(0.16, 0.02, length(starF - starOff * 0.55)) * step(0.90, starRnd);
-        col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8 * (1.0 - cloudCover * 0.85);
+        // Stars come out at night, only above the horizon haze, and only while
+        // the painted dome is the visible sky.
+        if (uHdriMix < 0.999 && uCheap < 0.5) {
+          vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(70.0, 46.0);
+          vec2 starId = floor(starCell);
+          vec2 starF = fract(starCell) - 0.5;
+          float starRnd = fract(sin(dot(starId, vec2(127.1, 311.7))) * 43758.5453);
+          vec2 starOff = vec2(fract(starRnd * 13.57), fract(starRnd * 7.31)) - 0.5;
+          float star = smoothstep(0.16, 0.02, length(starF - starOff * 0.55)) * step(0.90, starRnd);
+          col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8 * (1.0 - cloudCover * 0.85);
+        }
         if (uHdriMix > 0.001) {
           // Equirectangular sky panorama, turned so its sun sits where the live
           // sun is. The lower half falls below the sea, so only sky is seen.
@@ -455,7 +567,7 @@ const skyDome = new THREE.Mesh(
 );
 skyDome.name = 'sky_dome';
 skyDome.frustumCulled = false;
-skyDome.renderOrder = -1000;
+skyDome.renderOrder = 1000;
 skyDome.visible = true;
 
 // Place and size the sun halo from the live sun direction and the far plane.
@@ -1295,7 +1407,8 @@ function installSkyEnvironment() {
     texture.colorSpace = THREE.SRGBColorSpace;
     const pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
-    scene.environment = pmrem.fromEquirectangular(texture).texture;
+    skyEnvironmentTexture = pmrem.fromEquirectangular(texture).texture;
+    scene.environment = graphicsQuality === 'low' ? null : skyEnvironmentTexture;
     scene.environmentIntensity = 0.62;
     texture.dispose();
     pmrem.dispose();
@@ -1311,6 +1424,8 @@ installSkyEnvironment();
 // a failed download and is hidden once the panorama is ready.
 const SKY_HDRI_URL = './assets/hdri/kloofendal_puresky_2k.hdr';
 let skyHdri = null;
+let skyEnvironmentTexture = null;
+let skyHdriCube = null;
 let skyHdriLoading = false;
 let skyHdriUnlocked = false;
 function installSkyHdri() {
@@ -1322,9 +1437,11 @@ function installSkyHdri() {
   skyHdriLoading = true;
   loadCachedHdrTexture(SKY_HDRI_URL).then((texture) => {
     skyHdriLoading = false;
+    adaptSuspendUntil = performance.now() + 2000;
     texture.mapping = THREE.EquirectangularReflectionMapping;
     const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromEquirectangular(texture).texture;
+    skyEnvironmentTexture = pmrem.fromEquirectangular(texture).texture;
+    scene.environment = graphicsQuality === 'low' ? null : skyEnvironmentTexture;
     scene.environmentIntensity = 0.85;
     scene.background = texture;
     scene.backgroundIntensity = 1.0;
@@ -1345,6 +1462,17 @@ function installSkyHdri() {
       applyDynamicLighting();
     }
     pmrem.dispose();
+    try {
+      if (!skyHdriCube) {
+        const cubeTarget = new THREE.WebGLCubeRenderTarget(512, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+        cubeTarget.fromEquirectangularTexture(renderer, texture);
+        skyHdriCube = cubeTarget.texture;
+        skyUniforms.uHdriCube.value = skyHdriCube;
+        skyUniforms.uCubeReady.value = 1;
+      }
+    } catch (error) {
+      console.warn('Sky cube unavailable; sampling the panorama directly.', error);
+    }
     console.info('Sky supplied by the HDR panorama:', SKY_HDRI_URL);
   }).catch((error) => {
     skyHdriLoading = false;
@@ -1770,14 +1898,42 @@ function loadModelManifest() {
       add(manifest.terminal, modelPack, 'terminal');
       add(manifest.tower, modelPack, 'tower');
       add(manifest.hangar, modelPack, 'hangar');
-      for (const [planeId, file] of Object.entries(manifest.aircraft || {})) add(file, modelPack.aircraft, planeId);
+      // Only the models the starting world shows are fetched before the menu
+      // opens. The rest of the fleet is fetched once the first frame is up, so
+      // the first screen needs about two megabytes less.
+      const primaryAircraft = new Set(['skyhawk', 'corsair']);
+      const deferredAircraft = [];
+      for (const [planeId, file] of Object.entries(manifest.aircraft || {})) {
+        if (primaryAircraft.has(planeId) || file === manifest.airliner) add(file, modelPack.aircraft, planeId);
+        else deferredAircraft.push([planeId, file]);
+      }
       // Optional measured nose direction per aircraft. When a slot is listed here
       // its yaw is used as given instead of guessing the tail from the shape.
       modelPack.aircraftYaw = {};
       for (const [planeId, yaw] of Object.entries(manifest.aircraftYaw || {})) {
         if (typeof yaw === 'number' && Number.isFinite(yaw)) modelPack.aircraftYaw[planeId] = yaw;
       }
-      return Promise.all(jobs).then(() => modelPack);
+      return Promise.all(jobs).then(() => meshoptReady).then(() => {
+        setTimeout(() => {
+          const late = [];
+          const lateDownloads = new Map();
+          for (const [planeId, file] of deferredAircraft) {
+            if (typeof file !== 'string' || !file) continue;
+            if (!lateDownloads.has(file)) lateDownloads.set(file, loadModelFile(MODEL_DIRECTORY + file));
+            late.push(lateDownloads.get(file).then((gltf) => {
+              if (deviceProfile.mobile) shrinkModelTextures(gltf.scene);
+              sharpenModelTextures(gltf.scene);
+              modelPack.aircraft[planeId] = gltf.scene;
+              modelPack.files[planeId] = file;
+            }).catch((error) => console.warn('Supplied model could not be loaded:', file, error)));
+          }
+          return Promise.all(late).then(() => {
+            mountSuppliedModels();
+            applySurfaceAnisotropy(true);
+          });
+        }, 1500);
+        return modelPack;
+      });
     })
     .catch(() => modelPack);
 }
@@ -1880,7 +2036,7 @@ function orientSuppliedAircraft(model, yawOverride = null) {
 // into the space its stand-in filled: longest horizontal axis down `axis`, never
 // wider than the stand-in's footprint, centred on it and resting on its ground.
 // With `faceForward` the nose is read from the shape instead of the axis rule.
-function fitSuppliedModel(source, bounds, axis, castShadow = true, faceForward = false, yawOverride = null) {
+function fitSuppliedModel(source, bounds, axis, castShadow = true, faceForward = false, yawOverride = null, detailBudget = 0) {
   if (!source || bounds.isEmpty()) return null;
   const model = source.clone(true);
   model.traverse((node) => {
@@ -1888,6 +2044,9 @@ function fitSuppliedModel(source, bounds, axis, castShadow = true, faceForward =
     node.castShadow = castShadow;
     node.receiveShadow = true;
   });
+  // Static copies (parked aircraft, apron airliners) get the shared low-detail
+  // mesh; the aircraft the player flies stays full detail.
+  if (detailBudget > 0) simplifyModelGeometry(model, detailBudget);
   let size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
   if (!size.x || !size.z) return null;
   if (faceForward) orientSuppliedAircraft(model, yawOverride);
@@ -1940,7 +2099,7 @@ function modelLocalBox(object) {
 // space its stand-in filled: the footprint by default, or the height for a
 // tower, whose base is too small to scale by. `yaw` turns the front to face the
 // way the sculpted building faced.
-function fitBuildingModel(source, bounds, yaw = 0, byHeight = false) {
+function fitBuildingModel(source, bounds, yaw = 0, byHeight = false, detailBudget = 0) {
   if (!source || !bounds || bounds.isEmpty()) return null;
   const model = source.clone(true);
   model.traverse((node) => {
@@ -1948,6 +2107,7 @@ function fitBuildingModel(source, bounds, yaw = 0, byHeight = false) {
     node.castShadow = false;
     node.receiveShadow = true;
   });
+  if (detailBudget > 0) simplifyModelGeometry(model, detailBudget);
   if (yaw) model.rotation.y = yaw;
   model.updateMatrixWorld(true);
   let box = new THREE.Box3().setFromObject(model);
@@ -1977,12 +2137,13 @@ function fitBuildingModel(source, bounds, yaw = 0, byHeight = false) {
 // scene but hidden, so the colliders built with it keep their place.
 function mountSuppliedBuilding(group, source, yaw, byHeight, label) {
   if (!group || group.userData.suppliedModel || !source) return null;
-  const model = fitBuildingModel(source, modelLocalBox(group), yaw, byHeight);
+  const model = fitBuildingModel(source, modelLocalBox(group), yaw, byHeight, 800);
   if (!model) return null;
   group.visible = false;
   model.name = 'supplied_' + label;
   group.parent.add(model);
   group.userData.suppliedModel = model;
+  flagStaticModel(model);
   return model;
 }
 
@@ -2026,22 +2187,26 @@ function buildingModelBox(x, y, z, width, height, depth) {
 function trySuppliedPlacement(placement) {
   const parent = placement.parent;
   if (!parent) return true;
+  // Hold the placement until the simplifier is ready, so the fitted copy gets
+  // its low-detail mesh instead of a full imported one.
+  if (!meshoptSettled) return false;
   let model = null;
   if (placement.aircraft) {
     const source = modelPack.aircraft[placement.aircraft];
     if (!source) return false;
-    model = fitSuppliedModel(source, placement.box, 'z', false, true, modelPack.aircraftYaw[placement.aircraft]);
+    model = fitSuppliedModel(source, placement.box, 'z', false, true, modelPack.aircraftYaw[placement.aircraft], 250);
     if (model) model.name = 'supplied_' + placement.aircraft;
   } else {
     const source = modelPack[placement.kind];
     if (!source) return false;
-    model = fitBuildingModel(source, placement.box, placement.yaw || 0, !!placement.byHeight);
+    model = fitBuildingModel(source, placement.box, placement.yaw || 0, !!placement.byHeight, 800);
     if (model) model.name = 'supplied_' + (placement.label || placement.kind);
   }
   if (!model) return true;
   parent.add(model);
   parent.updateWorldMatrix(true, true);
   addCityColliderMesh(model, 0.05);
+  flagStaticModel(model);
   return true;
 }
 function requestSuppliedBuilding(parent, box, options) {
@@ -2066,6 +2231,10 @@ function mountSuppliedAircraftModel(rig, planeId) {
   if (!source) return;
   const model = fitSuppliedModel(source, groupChildBounds(rig), 'x', true, true, modelPack.aircraftYaw[planeId]);
   if (!model) return;
+  // The flown aircraft stays sharper than parked copies, but its 19k-triangle
+  // import is cut to about a third: the chase camera is far enough that the
+  // silhouette is unchanged and every frame gets the vertex cost back.
+  simplifyModelGeometry(model, 1800);
   for (const child of rig.children) child.visible = false;
   model.name = 'supplied_aircraft';
   rig.add(model);
@@ -2091,14 +2260,15 @@ function mountSuppliedAirportModel(airport) {
   // copies of an airport in the shadow pass cost more than the shade is worth.
   const bounds = modelLocalBox(airport.terminalCluster);
   const model = cityTerminal
-    ? fitBuildingModel(source, bounds, Math.PI / 2, false)
-    : fitSuppliedModel(source, bounds, 'z', false);
+    ? fitBuildingModel(source, bounds, Math.PI / 2, false, 800)
+    : fitSuppliedModel(source, bounds, 'z', false, false, null, 800);
   if (!model) return;
   airport.terminalCluster.visible = false;
   model.name = 'supplied_airport';
   airport.terminalCluster.parent.add(model);
   airport.terminalCluster.userData.suppliedModel = model;
   airport.suppliedModel = model;
+  flagStaticModel(model);
   console.info('Airport terminal supplied by the model pack:', modelPack.files[cityTerminal ? 'terminal' : 'airport']);
 }
 
@@ -2108,6 +2278,7 @@ function mountSuppliedModels() {
   if (cityAirport) mountSuppliedAirportBuildings(cityAirport);
   for (const rig of parkedAirlinerRigs) mountSuppliedParkedAirliner(rig);
   flushSuppliedPlacements();
+  collapseStaticWorld();
 }
 loadModelManifest().then(() => {
   mountSuppliedModels();
@@ -2415,6 +2586,360 @@ function simplifyGeometryWithMeshopt(geometry, targetRatio, relativeError, flags
     return null;
   }
 }
+// Imported static models (terminal, hangar, parked aircraft, rock islets) arrive
+// at 18k to 27k triangles each and are copied dozens of times around the map.
+// A single simplified copy of every source geometry is cached and shared by all
+// clones, so the map keeps the same silhouette for a few percent of the
+// triangles. That budget is what the frame rate depends on most.
+const lowDetailGeometryCache = new Map();
+function cityMeshTriangles(geometry) {
+  if (!geometry) return 0;
+  return (geometry.index ? geometry.index.count : (geometry.attributes.position?.count || 0)) / 3;
+}
+function lowDetailGeometry(geometry, targetTriangles) {
+  if (!geometry?.attributes?.position) return geometry;
+  const triangles = cityMeshTriangles(geometry);
+  if (triangles <= targetTriangles) return geometry;
+  const key = geometry.uuid + ':' + Math.round(targetTriangles);
+  if (lowDetailGeometryCache.has(key)) return lowDetailGeometryCache.get(key);
+  let source = geometry;
+  if (source.attributes.position.isInterleavedBufferAttribute) source = deinterleaveGeometry(source);
+  // One material per mesh carries no useful group information for a single
+  // simplification pass, so the copy drops the group ranges.
+  if ((source.groups?.length || 0) > 1) {
+    if (source === geometry) source = geometry.clone();
+    source.clearGroups();
+  }
+  if (!source.index) {
+    const indices = new Uint32Array(source.attributes.position.count);
+    for (let i = 0; i < indices.length; i++) indices[i] = i;
+    source.setIndex(new THREE.BufferAttribute(indices, 1));
+  }
+  const ratio = Math.max(0.04, Math.min(0.6, targetTriangles / triangles));
+  let simplified = meshoptSimplifier ? simplifyGeometryWithMeshopt(source, ratio, 0.15, []) : null;
+  // Open shells block meshopt collapse; welding onto a coarser grid is the
+  // fallback tool, as it was for the old flight LOD.
+  if (!simplified || cityMeshTriangles(simplified) > triangles * 0.55) {
+    source.computeBoundingBox();
+    const size = source.boundingBox.getSize(new THREE.Vector3());
+    const maxDimension = Math.max(size.x, size.y, size.z);
+    for (const factor of [0.02, 0.04, 0.07]) {
+      const decimated = decimateGeometryByGrid(source, Math.max(maxDimension * factor, 0.02));
+      if (decimated === source) continue;
+      if (!simplified || cityMeshTriangles(decimated) < cityMeshTriangles(simplified)) simplified = decimated;
+      if (simplified && cityMeshTriangles(simplified) <= Math.max(targetTriangles * 1.5, triangles * 0.22)) break;
+    }
+  }
+  const result = simplified || geometry;
+  lowDetailGeometryCache.set(key, result);
+  return result;
+}
+// Multi-material meshes (the rock islet and island landforms carry several
+// materials in groups) are split into one child mesh per material, each with a
+// cached low-detail geometry, so the whole model can be simplified.
+const LOW_IDENTITY_MATRIX = new THREE.Matrix4();
+const lowMaterialPartCache = new Map();
+function lowMaterialPart(geometry, group, targetTriangles) {
+  const total = geometry.index ? geometry.index.count : geometry.attributes.position.count;
+  const start = Math.max(0, group.start);
+  const count = Math.min(group.count, total - start);
+  if (count < 3) return null;
+  const key = geometry.uuid + ':' + start + ':' + count + ':' + Math.round(targetTriangles);
+  if (lowMaterialPartCache.has(key)) return lowMaterialPartCache.get(key);
+  const part = sliceGeometryToWorld(geometry, start, count, LOW_IDENTITY_MATRIX);
+  const low = part ? lowDetailGeometry(part, targetTriangles) : null;
+  if (part && low !== part) part.dispose();
+  lowMaterialPartCache.set(key, low);
+  return low;
+}
+// Swap every mesh in a cloned model for its shared low-detail geometry.
+function simplifyModelGeometry(root, targetTriangles) {
+  let before = 0, after = 0;
+  const expand = [];
+  root.traverse((node) => {
+    if (!node.isMesh || !node.geometry) return;
+    const triangles = cityMeshTriangles(node.geometry);
+    before += triangles;
+    if (Array.isArray(node.material)) {
+      after += triangles;
+      if (triangles > targetTriangles) expand.push(node);
+      return;
+    }
+    const low = lowDetailGeometry(node.geometry, targetTriangles);
+    if (low !== node.geometry) node.geometry = low;
+    after += cityMeshTriangles(node.geometry);
+  });
+  for (const node of expand) {
+    const parent = node.parent;
+    if (!parent) continue;
+    const geometry = node.geometry;
+    const total = geometry.index ? geometry.index.count : geometry.attributes.position.count;
+    const groups = geometry.groups?.length ? geometry.groups : [{ start: 0, count: total, materialIndex: 0 }];
+    let added = 0, parts = 0;
+    for (const group of groups) {
+      const material = node.material[group.materialIndex] || node.material[0];
+      if (!material) continue;
+      const low = lowMaterialPart(geometry, group, targetTriangles);
+      if (!low) continue;
+      const child = new THREE.Mesh(low, material);
+      child.position.copy(node.position);
+      child.quaternion.copy(node.quaternion);
+      child.scale.copy(node.scale);
+      child.castShadow = node.castShadow;
+      child.receiveShadow = node.receiveShadow;
+      parent.add(child);
+      added += cityMeshTriangles(low);
+      parts++;
+    }
+    if (!parts) continue;
+    node.visible = false;
+    after += added - cityMeshTriangles(geometry);
+  }
+  return { before: Math.round(before), after: Math.round(after) };
+}
+
+// --- static world collapse ---------------------------------------------------
+// Static supplied models are copied around the world (hangars, terminals,
+// towers, parked aircraft, rock islets). After they are placed and their
+// colliders exist, they are copied into one merged mesh per material and the
+// original copies are hidden. Several hundred draw calls become a handful.
+const staticCollapseBuckets = new Map();
+// Each island and airport owns a cull region. Its merged static meshes and its
+// unmerged group hide together once the camera is far beyond the fog line, so
+// the map only pays for the places it can actually show.
+const staticRegions = new Map();
+function getStaticRegion(key, x, z, radius) {
+  let region = staticRegions.get(key);
+  if (!region) staticRegions.set(key, region = { key, x, z, radius, objects: new Set(), visible: true });
+  else region.radius = Math.max(region.radius, radius);
+  return region;
+}
+function ancestorRegion(node) {
+  for (let current = node; current && current !== cityRoot; current = current.parent) {
+    if (current.userData?.collapseRegion) return current.userData.collapseRegion;
+  }
+  return 'world';
+}
+function setStaticRegionsVisible() {
+  for (const region of staticRegions.values()) {
+    region.visible = true;
+    for (const object of region.objects) object.visible = true;
+  }
+}
+function updateStaticRegionCulling() {
+  if (!staticRegions.size || !camera) return;
+  // A little beyond the fog line, so nothing pops into view.
+  const cullDistance = flightModeActive ? scene.fog.far + 350 : scene.fog.far + 80;
+  const cx = camera.position.x, cz = camera.position.z;
+  for (const region of staticRegions.values()) {
+    const visible = Math.hypot(cx - region.x, cz - region.z) - region.radius <= cullDistance;
+    if (region.visible === visible) continue;
+    region.visible = visible;
+    for (const object of region.objects) object.visible = visible;
+  }
+}
+function flagStaticModel(model, regionKey = null, bakeTextures = false) {
+  const key = regionKey || ancestorRegion(model);
+  model.traverse((node) => {
+    if (!node.isMesh || node.isInstancedMesh) return;
+    node.userData.staticCollapse = true;
+    if (bakeTextures) node.userData.collapseBakeTexture = true;
+    if (key !== 'world') node.userData.collapseRegion = key;
+  });
+}
+// Flag the static pieces of a whole island or airport. Animated pieces (windsock,
+// beacons, lights) and clusters a supplied model can hide later stay separate.
+function flagStaticGroup(root, regionKey = null) {
+  if (!root?.traverse) return;
+  if (regionKey) root.userData.collapseRegion = regionKey;
+  const skipName = /windsock|beacon|lighthouse_lamp|papi/i;
+  const skipAncestor = /cluster|windsock_pivot/i;
+  root.traverse((node) => {
+    if (!node.isMesh || node.isInstancedMesh || skipName.test(node.name || '')) return;
+    for (let parent = node; parent && parent !== root; parent = parent.parent) {
+      if (skipAncestor.test(parent.name || '')) return;
+    }
+    node.userData.staticCollapse = true;
+    if (regionKey) node.userData.collapseRegion = regionKey;
+  });
+}
+function effectivelyVisible(node) {
+  for (let current = node; current && current !== cityRoot; current = current.parent) {
+    if (!current.visible) return false;
+  }
+  return true;
+}
+// Copy one index range of a geometry into a plain non-indexed part, already in
+// world space, so parts from different clones can be merged directly.
+function sliceGeometryToWorld(source, start, count, matrix) {
+  const names = [];
+  for (const name of Object.keys(source.attributes)) {
+    const attribute = source.attributes[name];
+    if (!attribute || attribute.itemSize > 4) continue;
+    names.push(name);
+  }
+  if (!names.includes('position')) return null;
+  const index = source.index;
+  const corners = new Uint32Array(count);
+  for (let i = 0; i < count; i++) corners[i] = index ? index.getX(start + i) : start + i;
+  const part = new THREE.BufferGeometry();
+  for (const name of names) {
+    const attribute = source.attributes[name];
+    const itemSize = attribute.itemSize;
+    const array = new attribute.array.constructor(count * itemSize);
+    for (let c = 0; c < count; c++) {
+      const vertex = corners[c];
+      for (let k = 0; k < itemSize; k++) array[c * itemSize + k] = attribute.getComponent(vertex, k);
+    }
+    part.setAttribute(name, new THREE.BufferAttribute(array, itemSize, attribute.normalized));
+  }
+  part.applyMatrix4(matrix);
+  return part;
+}
+// Every untextured material in a region (palette paint, concrete, scenery,
+// landforms) is folded into one vertex-coloured mesh: hundreds of tiny
+// material batches become one draw call per region. Textured supplied models
+// keep their own material.
+const staticSolidMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.02, side: THREE.DoubleSide });
+const staticTextureAverageCache = new Map();
+function averageTextureColor(texture) {
+  const image = texture?.image;
+  if (!image) return null;
+  const key = texture.uuid;
+  if (staticTextureAverageCache.has(key)) return staticTextureAverageCache.get(key);
+  let result = null;
+  try {
+    const width = image.width || image.videoWidth || 0;
+    const height = image.height || image.videoHeight || 0;
+    if (width > 0 && height > 0 && typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 8; canvas.height = 8;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(image, 0, 0, 8, 8);
+      const data = context.getImageData(0, 0, 8, 8).data;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 8) continue;
+        r += data[i]; g += data[i + 1]; b += data[i + 2]; n++;
+      }
+      if (n) {
+        const linear = (value) => Math.pow(value / 255, 2.2);
+        result = [linear(r / n), linear(g / n), linear(b / n)];
+      }
+    }
+  } catch { /* fall back to the material colour */ }
+  staticTextureAverageCache.set(key, result);
+  return result;
+}
+function bakeSolidPart(part, material) {
+  let r = material.color?.r ?? 1, g = material.color?.g ?? 1, b = material.color?.b ?? 1;
+  if (material.map) {
+    const average = averageTextureColor(material.map);
+    if (average) { r *= average[0]; g *= average[1]; b *= average[2]; }
+  }
+  if (!part.getAttribute('normal')) part.computeVertexNormals();
+  const count = part.getAttribute('position').count;
+  const existing = part.getAttribute('color');
+  const colors = new Float32Array(count * 3);
+  if (existing) {
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = existing.getX(i) * r;
+      colors[i * 3 + 1] = existing.getY(i) * g;
+      colors[i * 3 + 2] = existing.getZ(i) * b;
+    }
+  } else {
+    for (let i = 0; i < count; i++) {
+      colors[i * 3] = r; colors[i * 3 + 1] = g; colors[i * 3 + 2] = b;
+    }
+  }
+  part.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  for (const name of Object.keys(part.attributes)) {
+    if (name !== 'position' && name !== 'normal' && name !== 'color') part.deleteAttribute(name);
+  }
+}
+function collapseStaticWorld() {
+  if (!cityRoot?.traverse) return;
+  // Culling may have hidden a far island whose late model just arrived; show
+  // every region while the scan runs, the next frame culls again.
+  setStaticRegionsVisible();
+  cityRoot.updateWorldMatrix(true, true);
+  const pending = [];
+  adaptSuspendUntil = performance.now() + 2500;
+  cityRoot.traverse((node) => {
+    if (!node.isMesh || node.isInstancedMesh || !node.geometry?.attributes?.position) return;
+    if (!node.userData.staticCollapse || node.userData.staticCollapsed) return;
+    if (!effectivelyVisible(node)) return;
+    pending.push(node);
+  });
+  if (!pending.length) return;
+  const additions = [];
+  for (const node of pending) {
+    node.userData.staticCollapsed = true;
+    if (Math.abs(node.matrixWorld.determinant()) < 1e-12) continue;
+    const geometry = node.geometry;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    const total = geometry.index ? geometry.index.count : geometry.attributes.position.count;
+    const groups = geometry.groups?.length ? geometry.groups : [{ start: 0, count: total, materialIndex: 0 }];
+    for (const group of groups) {
+      const material = materials[group.materialIndex] || materials[0];
+      if (!material) continue;
+      const start = Math.max(0, group.start);
+      const count = Math.min(group.count, total - start);
+      if (count < 3) continue;
+      const part = sliceGeometryToWorld(geometry, start, count, node.matrixWorld);
+      if (!part) continue;
+      const regionKey = node.userData.collapseRegion || ancestorRegion(node.parent || node);
+      if (!material.map || node.userData.collapseBakeTexture) {
+        bakeSolidPart(part, material);
+        const solidKey = 'solid|' + regionKey;
+        let solidBucket = staticCollapseBuckets.get(solidKey);
+        if (!solidBucket) staticCollapseBuckets.set(solidKey, solidBucket = { material: staticSolidMaterial, mesh: null, pending: [], regionKey });
+        solidBucket.pending.push(part);
+        additions.push(solidBucket);
+        continue;
+      }
+      const signature = Object.keys(part.attributes).sort().join(',');
+      const key = material.uuid + '|' + signature + '|' + regionKey;
+      let bucket = staticCollapseBuckets.get(key);
+      if (!bucket) staticCollapseBuckets.set(key, bucket = { material, mesh: null, pending: [], regionKey });
+      bucket.pending.push(part);
+      additions.push(bucket);
+    }
+    node.visible = false;
+  }
+  if (!additions.length) return;
+  let mergedMeshes = 0, mergedTriangles = 0;
+  for (const bucket of new Set(additions)) {
+    // Merge the new parts onto the existing merged geometry; the old geometry
+    // is replaced, so memory stays at the size of one merged mesh per material.
+    const sources = bucket.mesh ? [bucket.mesh.geometry, ...bucket.pending] : bucket.pending;
+    const merged = mergeGeometries(sources, false);
+    for (const part of bucket.pending) part.dispose();
+    bucket.pending = [];
+    if (!merged) {
+      console.warn('Static world merge skipped for one material');
+      continue;
+    }
+    if (bucket.mesh) {
+      cityRoot.remove(bucket.mesh);
+      bucket.mesh.geometry.dispose();
+    }
+    merged.computeBoundingSphere();
+    const mesh = new THREE.Mesh(merged, bucket.material);
+    mesh.name = 'static_merged';
+    mesh.userData.collapseRegion = bucket.regionKey;
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.userData.graphicsShadowReceiver = true;
+    cityRoot.add(mesh);
+    bucket.mesh = mesh;
+    if (bucket.regionKey !== 'world') staticRegions.get(bucket.regionKey)?.objects.add(mesh);
+    mergedMeshes++;
+    mergedTriangles += cityMeshTriangles(merged);
+  }
+  console.info('Collapsed static world models:', mergedMeshes, 'merged meshes,', Math.round(mergedTriangles), 'triangles');
+}
+
 function simplifyVehicleMeshes(root, targetRatio, relativeError) {
   if (!root || !meshoptSimplifier) return root;
   let before = 0, after = 0;
@@ -3682,6 +4207,9 @@ window.__cityQuality = (value) => {
   if (typeof value === 'string') applyGraphicsQuality(value);
   return {
     quality: graphicsQuality,
+    setting: graphicsSetting,
+    autoTier: graphicsSetting === 'auto' ? { index: autoQualityIndex, tier: graphicsQuality } : null,
+    gpu: GPU_PROFILE.renderer,
     photo: photo.stats(),
     pixelRatio: +renderPixelRatio.toFixed(2),
     adaptive: adaptiveResolution,
@@ -3696,10 +4224,17 @@ let graphicsApplied=false;
 function applyGraphicsQuality(value=graphicsSetting) {
   const wanted=graphicsSettingFor(value);
   const previousQuality=graphicsQuality;
+  const previousSetting=graphicsSetting;
   applyGraphicsSettingValue(wanted);
-  if(graphicsApplied&&previousQuality===graphicsQuality&&wanted===graphicsSetting)return;
-  graphicsApplied=true;
+  if(graphicsApplied&&previousQuality===graphicsQuality&&wanted===previousSetting)return;
   save('tr-graphics-quality',graphicsSetting);
+  applyActiveGraphicsQuality();
+}
+// Apply the current graphicsQuality preset to the renderer, the photo pass and
+// the scene. A manual choice and the AUTO adaptive tier both land here; only a
+// manual choice is saved.
+function applyActiveGraphicsQuality() {
+  graphicsApplied=true;
   const preset=GRAPHICS_QUALITY_PRESETS[graphicsQuality];
   renderPixelRatio=initialRenderPixelRatio(preset);
   renderer.setPixelRatio(renderPixelRatio);
@@ -3707,6 +4242,8 @@ function applyGraphicsQuality(value=graphicsSetting) {
   renderSampleAt=performance.now();
   adaptCooldownUntil=0;
   adaptLastDropAt=-100000;
+  adaptSlowWindows=0;
+  adaptFastWindows=0;
   const shadowsEnabled=preset.shadowMapSize>0;
   renderer.shadowMap.enabled=shadowsEnabled;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -3729,14 +4266,20 @@ function applyGraphicsQuality(value=graphicsSetting) {
   sun.shadow.map=null;
   sun.shadow.needsUpdate=true;
   renderer.toneMappingExposure=preset.exposure;
-  // Order matters: while the pass is off, setting the quality allocates
-  // nothing; it is enabled after, so LOW to HIGH allocates targets once.
+  // LOW draws directly to the canvas (MSAA, no offscreen target). MEDIUM and
+  // up run the photographic pipeline; LOW to MEDIUM allocates its targets once.
   const photoOn=graphicsQuality!=='low';
   if(!photoOn) photo.setEnabled(false);
   photo.setQuality(graphicsQuality);
   if(photoOn) photo.setEnabled(true);
-  photo.setExposure(preset.exposure * 0.78);
+  photo.setExposure(preset.exposure * (preset.photoExposure ?? 0.78));
   photo.resize();
+  // LOW drops the image-based lighting and runs the cheaper sky and sea shaders;
+  // the painted gradient, hemisphere and sun light still carry the scene.
+  const cheap=graphicsQuality==='low';
+  scene.environment=cheap?null:skyEnvironmentTexture;
+  skyUniforms.uCheap.value=cheap?1:0;
+  if(citySeaMaterial?.uniforms?.uCheap) citySeaMaterial.uniforms.uCheap.value=cheap?1:0;
   cityVegetationCullTimer=0;
   applySurfaceAnisotropy(true);
   applyQualityToSceneObjects();
@@ -4124,15 +4667,16 @@ if (engineNoiseGain && engineNoiseFilter) {
 // --- dynamic lighting -------------------------------------------------------
 // The sun crosses the sky while the game runs. Its height sets the strength
 // and colour of the light, the sky gradient, the fog, the stars and the moon
-// that replaces the sun at night. One full day takes eight minutes.
-const DYNAMIC_DAY_SECONDS = 480;
+// that replaces the sun at night. One full day takes fifteen minutes, and every
+// sortie starts in daylight (see enterFlightSim).
+const DYNAMIC_DAY_SECONDS = 900;
 let dynamicLighting = load('tr-dynamic-light', 'true') !== 'false';
 let dayPhase = 0.09; // 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight
 const dynamicSunDir = new THREE.Vector3(-0.4, 0.8, 0.4);
 const dynamicBackground = new THREE.Color(0x9bbdd0);
 const dynamicDaySky = [new THREE.Color(0x2f6fae), new THREE.Color(0xb9d4e1), new THREE.Color(0x7f9dab)];
 const dynamicDuskSky = [new THREE.Color(0x2b3f78), new THREE.Color(0xff9455), new THREE.Color(0x6c5a70)];
-const dynamicNightSky = [new THREE.Color(0x040914), new THREE.Color(0x14213a), new THREE.Color(0x070c14)];
+const dynamicNightSky = [new THREE.Color(0x060d20), new THREE.Color(0x1b2c4d), new THREE.Color(0x0a1322)];
 // The blue top and pale horizon of the HDRI panorama, used on the water and in
 // the distance haze while the panorama is in view.
 const hdriDayTop = new THREE.Color(0x1c60b4);
@@ -4211,11 +4755,13 @@ function applyDynamicLighting() {
   } else {
     dynamicSunDir.set(-sunDir.x * 0.7, 0.78, -sunDir.z * 0.7 + 0.25).normalize();
     sun.color.copy(dynamicMoonColor);
-    sun.intensity = 0.45;
+    sun.intensity = 0.7;
   }
   blendDynamicColor(hemi.color, dynamicHemiDaySky, dynamicHemiDuskSky, dynamicHemiNightSky, dayK, duskK, nightK);
   blendDynamicColor(hemi.groundColor, dynamicHemiDayGround, dynamicHemiDuskGround, dynamicHemiNightGround, dayK, duskK, nightK);
-  hemi.intensity = (1.0 * dayK + 0.82 * duskK + 0.44 * nightK) / totalK;
+  // The night floor keeps the ground and the aircraft readable instead of
+  // turning the whole frame black; the exposure below lifts with it.
+  hemi.intensity = (1.0 * dayK + 0.82 * duskK + 0.64 * nightK) / totalK;
   skyFill.intensity = (0.55 * dayK + 0.4 * duskK + 0.14 * nightK) / totalK;
   // The fill light follows the sun across the sky and turns from blue daylight
   // to warm dusk to a faint moonlit blue at night.
@@ -4226,10 +4772,9 @@ function applyDynamicLighting() {
     blendDynamicColor(groundBounce.color, dynamicBounceDay, dynamicBounceDusk, dynamicBounceNight, dayK, duskK, nightK);
     groundBounce.intensity = (0.26 * dayK + 0.32 * duskK + 0.16 * nightK) / totalK;
   }
-  scene.environmentIntensity = (skyHdri ? 0.85 : 0.62) * (0.3 + 0.7 * daylight);
-  photo.setExposure(preset.exposure * 0.78 * THREE.MathUtils.lerp(0.94, 1.0, daylight));
-  // Without the photographic pass (LOW) the renderer tone mapping sets the look.
-  renderer.toneMappingExposure = preset.exposure * THREE.MathUtils.lerp(0.92, 1.0, daylight);
+  scene.environmentIntensity = (skyHdri ? 0.85 : 0.62) * (0.44 + 0.56 * daylight);
+  photo.setExposure(preset.exposure * (preset.photoExposure ?? 0.78) * THREE.MathUtils.lerp(1.05, 1.0, daylight));
+  renderer.toneMappingExposure = preset.exposure * THREE.MathUtils.lerp(1.05, 1.0, daylight);
   if (cityCloudBanks.length) {
     const cloud = cityCloudBanks[0].material;
     if (cloud?.color) {
@@ -4239,6 +4784,50 @@ function applyDynamicLighting() {
   }
   const lamp = player?.userData.headlamp;
   if (lamp) lamp.intensity = flightModeActive ? 0 : (1 - daylight) * 2.6;
+  // A landing light appears on the aircraft at dusk and through the night, so
+  // the runway and the next island are visible on a dark approach. It is a
+  // soft additive beam mesh, not another real-time light, so it costs no
+  // shading work on the GPU.
+  if (aircraftLandingBeam) {
+    const dark = 1 - daylight;
+    const on = flightModeActive && dark > 0.06;
+    aircraftLandingBeam.beam.visible = on;
+    aircraftLandingBeam.lens.visible = on;
+    if (on) {
+      aircraftLandingBeam.beam.material.opacity = dark * 0.20;
+      aircraftLandingBeam.lens.material.opacity = dark * 0.9;
+    }
+  }
+}
+// The beam is built once and attached to the aircraft rig the first time a
+// flight starts. ConeGeometry has its tip at +height/2; it is moved so the tip
+// sits at the lamp and the wide end points forward (+Z) and slightly down.
+let aircraftLandingBeam = null;
+function attachAircraftLandingBeam(rig) {
+  if (!rig || aircraftLandingBeam) return;
+  const geometry = new THREE.ConeGeometry(7.5, 44, 14, 1, true);
+  geometry.translate(0, -22, 0);
+  geometry.rotateX(-Math.PI / 2 - 0.09);
+  const beam = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+    color: 0xfff0c8, transparent: true, opacity: 0, depthWrite: false,
+    blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false
+  }));
+  beam.name = 'landing_light_beam';
+  beam.position.set(0, 0.9, 3.4);
+  beam.visible = false;
+  beam.renderOrder = 3;
+  const lens = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: navGlowTexture, color: 0xfff4d6, transparent: true, opacity: 0,
+    depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false
+  }));
+  lens.scale.set(1.7, 1.7, 1);
+  lens.position.set(0, 0.9, 3.7);
+  lens.visible = false;
+  const holder = new THREE.Group();
+  holder.name = 'landing_light';
+  holder.add(beam, lens);
+  rig.add(holder);
+  aircraftLandingBeam = { beam, lens };
 }
 // This owns the sky and fog range for the fixed daytime look.
 function resetAtmosphere() {
@@ -6330,10 +6919,6 @@ function failCityMapLoad(error) {
   cityCameraHeight = 0;
   if (cityRoot?.parent) cityRoot.parent.remove(cityRoot);
   cityRoot = null;
-  cityRenderTiles = [];
-  cityRenderAlwaysCount = 0;
-  cityRenderStreamTimer = 0;
-  cityRenderFirstFill = true;
   console.error('The open ocean world could not be prepared:', error);
   finishLoadingScreen();
 }
@@ -6450,6 +7035,8 @@ function createOpenCityWorld() {
   cityIsletRequests.length = 0;
   cityIslandLandformsLoaded.length = 0;
   citySuppliedPlacements.length = 0;
+  staticRegions.clear();
+  staticCollapseBuckets.clear();
   citySeaGroup = null;
   cityAirport = null;
   cityPlaneHome = null;
@@ -6460,9 +7047,6 @@ function createOpenCityWorld() {
   cityRoot = new THREE.Group();
   cityRoot.name = 'open_ocean_world';
   scene.add(cityRoot);
-  cityRenderTiles = [];
-  cityRenderAlwaysCount = 0;
-  cityRenderStreamTimer = 0;
   try {
     prepareOpenOceanWorld();
     // Sea first, then the thirteen island strips.
@@ -6473,6 +7057,9 @@ function createOpenCityWorld() {
     buildCityAirport();
     // Three massive reclaimed-land international airports beyond the islands.
     buildCityInternationalAirports();
+    // Fold the static supplied models (terminals, towers, hangars, parked
+    // aircraft) into one merged mesh per material before the first frame.
+    collapseStaticWorld();
     buildOpenOceanMinimap();
     cityWorldReady = true;
     cityWorldLoading = false;
@@ -7660,152 +8247,9 @@ function updateDragRace(dt) {
     window.setTimeout(()=>{dragRaceHud.style.display='none';},2500);
   } else dragRaceHud.textContent='DRAG RACE · '+dragRaceTime.toFixed(2)+'s';
 }
-// ---- Streamed city rendering -----------------------------------------------
-// The map is authored as ~100-unit tiles named D4S_Tile_<x>_<z>. Only the
-// tiles around the player are drawn, and they are switched on a few at a time,
-// so the city streams in as chunks instead of holding the whole 1.7M-triangle
-// map in the render list at once.
-const CITY_TILE_LOAD_RADIUS = 185;
-const CITY_TILE_KEEP_RADIUS = 245;
-const CITY_TILE_STREAM_INTERVAL = 0.12;
-const CITY_TILE_LOAD_PER_TICK = 2;
-let cityRenderTiles = [];
-let cityRenderAlwaysCount = 0;
-// Meshes that belong to a streamed tile: the flight LOD handles them through
-// the tile lists, and the always-visible pass must not touch them twice.
-const cityTileMeshes = new WeakSet();
-let cityRenderStreamTimer = 0;
-let cityRenderFirstFill = true;
-
-function setCityRenderTileVisible(tile, visible) {
-  if (tile.loaded === visible) return;
-  tile.loaded = visible;
-  for (const mesh of tile.meshes) {
-    // A tile that streams in while the aircraft is high must honour the flight
-    // LOD's prop culling, or small meshes pop in under the skyline.
-    if (visible && cityFlightLodActive && !mesh.userData.cityFlightLod &&
-        cityMeshTriangles(mesh.geometry) < CITY_FLIGHT_LOD_HIDE_TRIS) {
-      mesh.userData.flightLodHidden = true;
-      mesh.visible = false;
-      continue;
-    }
-    mesh.visible = visible;
-  }
-}
-
-function buildCityRenderTiles(mapRoot) {
-  cityRenderTiles = [];
-  cityRenderAlwaysCount = 0;
-  cityRenderStreamTimer = 0;
-  cityRenderFirstFill = true;
-  if (!mapRoot?.traverse) return;
-  const buckets = new Map();
-  const box = new THREE.Box3();
-  const center = new THREE.Vector3();
-  mapRoot.traverse((object) => {
-    if (!object.isMesh) return;
-    // Vegetation already streams by distance, and the street, water and ground
-    // surfaces span the whole map, so those always stay drawn.
-    if (/^D4S_Vegetation_/i.test(object.name || '')) return;
-    const match = /^D4S_Tile_(-?\d+)_(-?\d+)_/i.exec(object.name || '');
-    if (!match) { cityRenderAlwaysCount++; return; }
-    box.setFromObject(object);
-    if (box.isEmpty()) { cityRenderAlwaysCount++; return; }
-    box.getCenter(center);
-    const key = match[1] + ',' + match[2];
-    let tile = buckets.get(key);
-    if (!tile) buckets.set(key, tile = { key, x: 0, z: 0, count: 0, meshes: [], loaded: false, distanceSq: 0 });
-    tile.meshes.push(object);
-    cityTileMeshes.add(object);
-    tile.x += center.x;
-    tile.z += center.z;
-    tile.count++;
-    object.visible = false;
-  });
-  cityRenderTiles = [...buckets.values()];
-  for (const tile of cityRenderTiles) { tile.x /= tile.count; tile.z /= tile.count; }
-  console.info('Prepared streamed city tiles:', {
-    tiles: cityRenderTiles.length,
-    tileMeshes: cityRenderTiles.reduce((total, tile) => total + tile.meshes.length, 0),
-    alwaysVisible: cityRenderAlwaysCount,
-    loadRadius: CITY_TILE_LOAD_RADIUS
-  });
-  window.__cityTiles = () => cityRenderTiles.map((tile) => ({
-    key: tile.key, loaded: tile.loaded, meshes: tile.meshes.length,
-    x: Number(tile.x.toFixed(1)), z: Number(tile.z.toFixed(1)), distanceSq: Number(tile.distanceSq.toFixed(0))
-  }));
-}
-
-function updateCityRenderTiles(dt) {
-  if (!cityRenderTiles.length) return;
-  cityRenderStreamTimer -= dt;
-  if (cityRenderStreamTimer > 0) return;
-  cityRenderStreamTimer = CITY_TILE_STREAM_INTERVAL;
-  const focus = cityOnFoot && cityAvatar ? cityAvatar.position : player?.position;
-  if (!focus) return;
-  // On the ground only the nearby blocks matter. From the air the whole skyline
-  // has to stay on screen, so flight mode keeps tiles out to the map's width.
-  const loadRadius = flightModeActive ? 950 : CITY_TILE_LOAD_RADIUS;
-  const keepRadius = flightModeActive ? 1050 : CITY_TILE_KEEP_RADIUS;
-  const loadSq = loadRadius * loadRadius;
-  const keepSq = keepRadius * keepRadius;
-  const pending = [];
-  for (const tile of cityRenderTiles) {
-    const dx = tile.x - focus.x, dz = tile.z - focus.z;
-    tile.distanceSq = dx * dx + dz * dz;
-    if (tile.distanceSq > keepSq) setCityRenderTileVisible(tile, false);
-    else if (tile.distanceSq <= loadSq && !tile.loaded) pending.push(tile);
-  }
-  if (!pending.length) return;
-  pending.sort((a, b) => a.distanceSq - b.distanceSq);
-  // The area the player starts in appears immediately; every later tile arrives
-  // a couple at a time as the car moves, so the map never loads in one burst.
-  if (cityRenderFirstFill) {
-    cityRenderFirstFill = false;
-    for (const tile of pending) setCityRenderTileVisible(tile, true);
-    return;
-  }
-  const perTick = flightModeActive ? 8 : CITY_TILE_LOAD_PER_TICK;
-  for (const tile of pending.slice(0, perTick)) setCityRenderTileVisible(tile, true);
-}
-// --- flight LOD for the city -------------------------------------------------
-// The authored buildings hold about a million triangles. From altitude that
-// facade detail is sub-pixel, so the heaviest meshes get a simplified copy that
-// is swapped in while airborne and swapped back on approach. Only the big
-// meshes are processed (the top twenty carry almost all the triangles), and the
-// build is budgeted across frames so it never stalls the city load.
-const CITY_FLIGHT_LOD_MIN_TRIS = 6000;
-const CITY_FLIGHT_LOD_RATIO = 0.16;
-// Street furniture and shop dressing is sub-pixel from altitude: hiding meshes
-// this small removes draw calls without changing the skyline.
-const CITY_FLIGHT_LOD_HIDE_TRIS = 800;
-let cityFlightLodQueue = [];
-let cityFlightLodQueuedAt = 0;
-let cityFlightLodActive = false;
-// Debug/testing override: null follows altitude, true/false forces the swap.
-let cityFlightLodOverride = null;
-
-function cityMeshTriangles(geometry) {
-  if (!geometry) return 0;
-  return (geometry.index ? geometry.index.count : (geometry.attributes.position?.count || 0)) / 3;
-}
-
-function queueCityFlightLod() {
-  cityFlightLodQueue = [];
-  cityFlightLodQueuedAt = performance.now();
-  for (const tile of cityRenderTiles) {
-    for (const mesh of tile.meshes) {
-      if (mesh.userData.cityFlightLod) continue;
-      if (cityMeshTriangles(mesh.geometry) < CITY_FLIGHT_LOD_MIN_TRIS) continue;
-      cityFlightLodQueue.push(mesh);
-    }
-  }
-  cityFlightLodQueue.sort((a, b) => cityMeshTriangles(b.geometry) - cityMeshTriangles(a.geometry));
-}
-
 // Imported GLB attributes can be interleaved, which both the welder and
 // meshoptimizer refuse. A plain-attribute copy is cheap next to the geometry it
-// lets us simplify, and it is only ever used for the flight LOD.
+// lets us simplify.
 function deinterleaveGeometry(geometry) {
   const next = new THREE.BufferGeometry();
   let changed = false;
@@ -7825,99 +8269,6 @@ function deinterleaveGeometry(geometry) {
   }
   if (geometry.index) next.setIndex(geometry.index);
   return changed ? next : geometry;
-}
-
-function buildCityFlightLodFor(mesh) {
-  const geometry = mesh.geometry;
-  if (!geometry?.attributes?.position) return false;
-  if (Array.isArray(mesh.material)) return false;
-  let source = geometry;
-  if (geometry.attributes.position.isInterleavedBufferAttribute) {
-    source = deinterleaveGeometry(geometry);
-    if (source === geometry) return false;
-  }
-  // One material means the group ranges carry no information for the LOD copy,
-  // and meshoptimizer requires a single group to simplify at all.
-  if ((source.groups?.length || 0) > 1) source.clearGroups();
-  if (!source.index && meshoptSimplifier) {
-    const indices = new Uint32Array(source.attributes.position.count);
-    for (let i = 0; i < indices.length; i++) indices[i] = i;
-    source.setIndex(new THREE.BufferAttribute(indices, 1));
-  }
-  const sourceTriangles = cityMeshTriangles(source);
-  // LockBorder is right for welded vehicle shells, but the imported city is
-  // built from open facades, so every edge is a border and locking it blocks
-  // almost all collapse. The flight LOD accepts the small seam risk instead.
-  let simplified = source.index && meshoptSimplifier
-    ? simplifyGeometryWithMeshopt(source, CITY_FLIGHT_LOD_RATIO, 0.05, [])
-    : null;
-  let method = 'meshopt';
-  // If meshopt could not get below 70%, the authored mesh is open enough that
-  // welding it onto a progressively coarser grid is the better tool.
-  if (!simplified || cityMeshTriangles(simplified) > sourceTriangles * 0.7) {
-    source.computeBoundingBox();
-    const size = source.boundingBox.getSize(new THREE.Vector3());
-    const maxDimension = Math.max(size.x, size.y, size.z);
-    for (const factor of [0.03, 0.07, 0.14]) {
-      const decimated = decimateGeometryByGrid(source, Math.max(maxDimension * factor, 0.02));
-      if (decimated === source) continue;
-      if (!simplified || cityMeshTriangles(decimated) < cityMeshTriangles(simplified)) {
-        simplified = decimated;
-        method = 'grid';
-      }
-      if (cityMeshTriangles(simplified) <= sourceTriangles * 0.4) break;
-    }
-  }
-  if (!simplified) return false;
-  mesh.userData.cityFlightLod = { original: geometry, simplified, method };
-  return true;
-}
-
-function prepareCityFlightLod(budgetMs = 3) {
-  if (!cityFlightLodQueue.length) return;
-  // Prefer meshopt, which is fetched asynchronously at startup: hold the queue
-  // briefly rather than falling back to grid welding for every building.
-  if (!meshoptSimplifier && performance.now() - cityFlightLodQueuedAt < 6000) return;
-  const started = performance.now();
-  while (cityFlightLodQueue.length && performance.now() - started < budgetMs) {
-    buildCityFlightLodFor(cityFlightLodQueue.shift());
-  }
-}
-
-function applyCityFlightLod(active) {
-  if (active === cityFlightLodActive) return;
-  cityFlightLodActive = active;
-  const applyToMesh = (mesh, streamed) => {
-    const lod = mesh.userData.cityFlightLod;
-    if (active) {
-      if (lod) mesh.geometry = lod.simplified;
-      else if (cityMeshTriangles(mesh.geometry) < CITY_FLIGHT_LOD_HIDE_TRIS) {
-        mesh.userData.flightLodHidden = true;
-        mesh.visible = false;
-      }
-    } else {
-      if (mesh.userData.flightLodHidden) {
-        mesh.userData.flightLodHidden = false;
-        mesh.visible = streamed;
-      }
-      if (lod) mesh.geometry = lod.original;
-    }
-  };
-  // Only streamed city tiles take part in the flight LOD. The open ocean world
-  // (island bases, trees, landmarks, runway markings, edge lights, windsocks,
-  // clouds) is never in that list, so every island mesh stays visible at altitude.
-  for (const tile of cityRenderTiles) {
-    for (const mesh of tile.meshes) applyToMesh(mesh, tile.loaded);
-  }
-}
-
-function updateCityFlightLod() {
-  if (cityFlightLodOverride !== null) { applyCityFlightLod(cityFlightLodOverride); return; }
-  if (!flightModeActive) { applyCityFlightLod(false); return; }
-  const aboveGround = planeAltitude - (cityAirport?.spawn.y ?? CITY_SEA_LEVEL);
-  // Hysteresis keeps the swap from flickering on a bumpy approach.
-  const threshold = cityFlightLodActive ? 140 : 260;
-  applyCityFlightLod(!planeGrounded && aboveGround > threshold);
 }
 
 function updateCityVegetation(dt) {
@@ -7957,7 +8308,6 @@ let cityFootStuckTimer=0;
 function updateOpenCity(dt,stats) {
   cityRespawnCooldown=Math.max(0,cityRespawnCooldown-dt);
   updateCityVegetation(dt);
-  updateCityRenderTiles(dt);
   updateCityPhoneSystems(dt);
   // Keep the room alive while walking: the parked aircraft is still published,
   // so the other pilots keep seeing it where you left it.
@@ -8278,13 +8628,14 @@ photo.resize();
 function animate() {
 requestAnimationFrame(animate);
 window.__cityFrames=(window.__cityFrames||0)+1;
+renderer.info.reset();
 const now=performance.now();
 adaptRenderQuality(now);
-prepareCityFlightLod();
 const frameDt = Math.min(clock.getDelta(), 0.04);
 update(frameDt);
 updateCityBirds(frameDt);
 updateShadowAnchor();
+updateStaticRegionCulling();
 updateSunGlare();
 // The dome is a camera-centred backdrop, not a world object.
  skyDome.position.copy(camera.position);
@@ -9813,7 +10164,9 @@ function buildIslandLandmark(spec, island) {
     const merged = mergeGeometries(parts, false);
     for (const part of parts) part.dispose();
     if (merged) {
-      const mesh = new THREE.Mesh(merged, getIslandSceneryMaterial());
+      const detail = lowDetailGeometry(merged, 1200);
+      if (detail !== merged) merged.dispose();
+      const mesh = new THREE.Mesh(detail, getIslandSceneryMaterial());
       mesh.name = 'island_landmark';
       mesh.userData.graphicsShadowCaster = true;
       island.group.add(mesh);
@@ -9884,7 +10237,9 @@ function buildIslandVegetation(spec, island) {
     const merged = mergeGeometries(parts, false);
     for (const part of parts) part.dispose();
     if (merged) {
-      const mesh = new THREE.Mesh(merged, getIslandSceneryMaterial());
+      const detail = lowDetailGeometry(merged, 900);
+      if (detail !== merged) merged.dispose();
+      const mesh = new THREE.Mesh(detail, getIslandSceneryMaterial());
       mesh.name = 'island_vegetation';
       mesh.userData.graphicsShadowCaster = true;
       island.group.add(mesh);
@@ -9897,6 +10252,8 @@ function buildIslandDetails(spec, island) {
   island.detailsBuilt = true;
   try { buildIslandLandmark(spec, island); } catch (error) { console.warn('Island landmark failed:', spec.name, error); }
   try { buildIslandVegetation(spec, island); } catch (error) { console.warn('Island trees failed:', spec.name, error); }
+  flagStaticGroup(island.group, island.regionKey);
+  collapseStaticWorld();
 }
 // The supplied island is the land. Its flat sea disc is dropped, because the game
 // already draws one sea at one level, and the model is turned so the strip runs
@@ -9931,10 +10288,15 @@ function loadCityIslandLand(spec, island) {
   const entry = ISLAND_LANDFORMS[spec.name];
   if (!entry) { buildIslandDetails(spec, island); return; }
   const generation = cityWorldGeneration;
-  loadIslandLandfile(entry.file).then((source) => {
+  Promise.all([loadIslandLandfile(entry.file), meshoptReady]).then(([source]) => {
     if (generation !== cityWorldGeneration || !cityIslands.includes(island)) return;
+    adaptSuspendUntil = performance.now() + 2000;
     const model = source.clone(true);
     model.name = 'island_land_glb';
+    // The landform models reach 60k triangles; 1800 per part keeps the
+    // silhouette and the beach line while cutting about 60% of the triangles.
+    simplifyModelGeometry(model, 1000);
+    flagStaticModel(model, island.regionKey, true);
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
     if (box.isEmpty()) return;
@@ -9957,12 +10319,14 @@ function loadCityIslandLand(spec, island) {
     pivot.rotation.y = island.index * 1.37;
     pivot.add(model);
     island.group.add(pivot);
+    staticRegions.get(island.regionKey)?.objects.add(pivot);
     island.group.updateWorldMatrix(true, true);
     const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
     if (field) cityLandFields.push(field);
     cityGroundHeightCache.clear();
     if (!cityIslandLandformsLoaded.includes(entry.file)) cityIslandLandformsLoaded.push(entry.file);
     buildIslandDetails(spec, island);
+    collapseStaticWorld();
     console.info('Island land supplied by the model pack:', spec.name, entry.file);
   }).catch((error) => {
     if (generation !== cityWorldGeneration) return;
@@ -10164,6 +10528,7 @@ function buildCitySea() {
       uShallow: { value: new THREE.Color(0x28a8a8) },
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
+      uCheap: { value: graphicsQuality === 'low' ? 1 : 0 },
       uFogColor: { value: new THREE.Color(0xb9d4e1) },
       uFogNear: { value: 320 },
       uFogFar: { value: 1500 },
@@ -10188,6 +10553,7 @@ function buildCitySea() {
       uniform vec3 uShallow;
       uniform vec3 uFoam;
       uniform float uNight;
+      uniform float uCheap;
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
@@ -10202,11 +10568,15 @@ function buildCitySea() {
         vec2 g = vec2(0.0);
         g += vec2(0.055, 0.032) * (0.95 * cos(dot(p, vec2(0.055, 0.032)) + t * 0.75));
         g += vec2(-0.038, 0.071) * (0.55 * cos(dot(p, vec2(-0.038, 0.071)) + t * 0.95));
-        g += vec2(0.140, -0.100) * (0.22 * cos(dot(p, vec2(0.140, -0.100)) + t * 1.40));
-        g += vec2(-0.220, -0.160) * (0.085 * cos(dot(p, vec2(-0.220, -0.160)) + t * 1.80));
-        g += vec2(0.390, 0.240) * (0.032 * cos(dot(p, vec2(0.390, 0.240)) + t * 2.30));
-        g += vec2(-0.580, 0.660) * (0.014 * cos(dot(p, vec2(-0.580, 0.660)) + t * 2.90));
-        g += vec2(1.050, -0.820) * (0.006 * cos(dot(p, vec2(1.050, -0.820)) + t * 3.60));
+        // LOW keeps only the two long swells: five finer wave trains are below
+        // a pixel at low resolution and cost a cosine each on every sea pixel.
+        if (uCheap < 0.5) {
+          g += vec2(0.140, -0.100) * (0.22 * cos(dot(p, vec2(0.140, -0.100)) + t * 1.40));
+          g += vec2(-0.220, -0.160) * (0.085 * cos(dot(p, vec2(-0.220, -0.160)) + t * 1.80));
+          g += vec2(0.390, 0.240) * (0.032 * cos(dot(p, vec2(0.390, 0.240)) + t * 2.30));
+          g += vec2(-0.580, 0.660) * (0.014 * cos(dot(p, vec2(-0.580, 0.660)) + t * 2.90));
+          g += vec2(1.050, -0.820) * (0.006 * cos(dot(p, vec2(1.050, -0.820)) + t * 3.60));
+        }
         // Distant ripples shrink below a pixel and would shimmer into stripes;
         // calm the normal with distance so the far sea reflects as a clean sheet.
         float calm = mix(0.03, 1.0, 1.0 / (1.0 + camDist * 0.004));
@@ -10217,23 +10587,41 @@ function buildCitySea() {
         // Shallow water and a lapping foam ring around every island.
         float shore = 0.0;
         float foam = 0.0;
-        for (int i = 0; i < 24; i++) {
-          vec4 isl = uIslands[i];
-          if (isl.z > 1.0) {
-            vec2 dv = vWorldPos.xz - isl.xy;
-            float dd = length(dv);
-            float ang = atan(dv.y, dv.x);
-            // A gently wobbling shoreline keeps the lagoon from reading as a
-            // perfect circle stamped around each island.
-            float wobble = 1.0 + 0.055 * sin(ang * 3.0 + isl.z * 0.07) + 0.028 * sin(ang * 7.0 - isl.z * 0.13);
-            float rel = dd / (isl.z * wobble);
-            shore = max(shore, 1.0 - smoothstep(0.86, 1.9, rel));
-            // A thin, broken line of foam right at the beach instead of a wide
-            // white slab around the whole island.
-            float band = smoothstep(0.982, 1.02, rel) * (1.0 - smoothstep(1.045, 1.16, rel));
-            float ripple = 0.5 + 0.5 * sin(rel * 46.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
-            float breakup = 0.62 + 0.38 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
-            foam = max(foam, band * smoothstep(0.5, 0.9, ripple * breakup + shore * 0.12));
+        // Only islands close to this fragment are evaluated: the shoreline
+        // wobble needs an atan and three sines per slot, so open-water pixels
+        // and far-away slots skip the whole calculation.
+        if (camDist < 2600.0) {
+          for (int i = 0; i < 24; i++) {
+            vec4 isl = uIslands[i];
+            if (isl.z > 1.0) {
+              vec2 dv = vWorldPos.xz - isl.xy;
+              float reach = isl.z * 2.4;
+              float dd2 = dot(dv, dv);
+              if (dd2 < reach * reach) {
+                float dd = sqrt(dd2);
+                if (uCheap > 0.5) {
+                  // LOW: a clean circular lagoon and foam band without the
+                  // per-slot atan and four sines of the broken shoreline.
+                  float relCheap = dd / isl.z;
+                  shore = max(shore, 1.0 - smoothstep(0.86, 1.9, relCheap));
+                  float bandCheap = smoothstep(0.982, 1.02, relCheap) * (1.0 - smoothstep(1.045, 1.16, relCheap));
+                  foam = max(foam, bandCheap * 0.8);
+                } else {
+                  float ang = atan(dv.y, dv.x);
+                  // A gently wobbling shoreline keeps the lagoon from reading as a
+                  // perfect circle stamped around each island.
+                  float wobble = 1.0 + 0.055 * sin(ang * 3.0 + isl.z * 0.07) + 0.028 * sin(ang * 7.0 - isl.z * 0.13);
+                  float rel = dd / (isl.z * wobble);
+                  shore = max(shore, 1.0 - smoothstep(0.86, 1.9, rel));
+                  // A thin, broken line of foam right at the beach instead of a wide
+                  // white slab around the whole island.
+                  float band = smoothstep(0.982, 1.02, rel) * (1.0 - smoothstep(1.045, 1.16, rel));
+                  float ripple = 0.5 + 0.5 * sin(rel * 46.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
+                  float breakup = 0.62 + 0.38 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
+                  foam = max(foam, band * smoothstep(0.5, 0.9, ripple * breakup + shore * 0.12));
+                }
+              }
+            }
           }
         }
         float ndv = max(dot(N, V), 0.0);
@@ -10255,7 +10643,8 @@ function buildCitySea() {
         vec3 col = mix(body, skyRefl, fresnel);
         vec3 H = normalize(V + sunDir);
         float nh = max(dot(N, H), 0.0);
-        float spec = pow(nh, 300.0) * 3.6 + pow(nh, 56.0) * 0.32;
+        float spec = pow(nh, 56.0) * 0.32;
+        if (uCheap < 0.5) spec += pow(nh, 300.0) * 3.6;
         col += uSunColor * spec * uSunPower * (1.0 - farSea * 0.7);
         col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.56 * (0.35 + 0.65 * dim));
         float fogF = smoothstep(uFogNear, uFogFar, camDist);
@@ -10800,6 +11189,9 @@ function buildCityIsland(spec, index) {
   // in world space, and the supplied models need that same space.
   cityRoot.add(group);
   group.updateWorldMatrix(true, true);
+  const region = getStaticRegion('island_' + index, spec.x, spec.z, spec.radius * 2.7);
+  region.objects.add(group);
+  group.userData.collapseRegion = region.key;
   const palette = islandPalette(spec.theme);
   const { concrete, dark, strip, sock, edgeLight: edgeLightMaterial } = palette;
   const stripWidth = islandStripWidth(spec);
@@ -10856,7 +11248,7 @@ function buildCityIsland(spec, index) {
     heading: spec.heading, length: spec.strip, width: stripWidth
   };
   cityLandingSites.push(site);
-  const island = { ...spec, index, topY, group, site, stripWidth };
+  const island = { ...spec, index, topY, group, site, stripWidth, regionKey: region.key };
   cityIslands.push(island);
   // Sand-and-grass island base first: the landform model, the trees and the
   // landmark sit on it, and the water test has real land from the first frame.
@@ -10878,9 +11270,11 @@ function buildCityIsland(spec, index) {
       x: spec.x + localX * Math.cos(spec.heading) + localZ * Math.sin(spec.heading),
       z: spec.z - localX * Math.sin(spec.heading) + localZ * Math.cos(spec.heading),
       radius: isletRadius,
-      spin: index * 0.9 + isletIndex * 1.7
+      spin: index * 0.9 + isletIndex * 1.7,
+      islandKey: index
     });
   }
+  flagStaticGroup(group, region.key);
   return group;
 }
 // Vegetation follows each island's theme: palms on the tropical keys, pines on
@@ -10916,11 +11310,13 @@ function buildCityIsletModels() {
     return;
   }
   const generation = cityWorldGeneration;
-  loadIslandLandfile('rocky-islet.glb').then((source) => {
+  Promise.all([loadIslandLandfile('rocky-islet.glb'), meshoptReady]).then(([source]) => {
     if (generation !== cityWorldGeneration) return;
     for (const islet of cityIsletRequests) {
       const model = source.clone(true);
       model.name = 'island_islet_glb';
+      // 250 triangles per material part: about 1,250 for a whole rock islet.
+      simplifyModelGeometry(model, 250);
       model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       const span = Math.max(1, Math.max(box.max.x - box.min.x, box.max.z - box.min.z));
@@ -10934,12 +11330,15 @@ function buildCityIsletModels() {
       pivot.position.set(islet.x, 0, islet.z);
       pivot.rotation.y = islet.spin;
       pivot.add(model);
+      flagStaticModel(model, 'island_' + islet.islandKey);
       cityRoot.add(pivot);
+      staticRegions.get('island_' + islet.islandKey)?.objects.add(pivot);
       cityRoot.updateWorldMatrix(true, true);
       const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
       if (field) cityLandFields.push(field);
       cityIslets.push({ x: islet.x, z: islet.z, radius: islet.radius });
     }
+    collapseStaticWorld();
     cityGroundHeightCache.clear();
     updateSeaIslandRings();
     console.info('Islets supplied by the model pack: rocky-islet.glb');
@@ -11382,7 +11781,7 @@ function createStaticAirliner(paint = 0xeef2f4) {
 function mountSuppliedParkedAirliner(rig) {
   if (!rig || rig.userData.suppliedModel || !modelPack.airliner || !rig.userData.standIn) return null;
   const bounds = new THREE.Box3().setFromObject(rig.userData.standIn);
-  const model = fitSuppliedModel(modelPack.airliner, bounds, 'z');
+  const model = fitSuppliedModel(modelPack.airliner, bounds, 'z', true, false, null, 250);
   if (!model) return null;
   // The model file points its nose the other way down the fuselage axis.
   model.rotation.y += Math.PI;
@@ -11390,6 +11789,7 @@ function mountSuppliedParkedAirliner(rig) {
   rig.userData.standIn.visible = false;
   rig.add(model);
   rig.userData.suppliedModel = model;
+  flagStaticModel(model);
   console.info('Parked airliner supplied by the model pack:', modelPack.files.airliner);
   return model;
 }
@@ -11618,7 +12018,11 @@ function buildCityInternationalAirport(spec, index) {
     towerCluster, towerBeacon: towerCluster.userData.beacon, hangarCluster
   };
   cityIntlAirports.push(airport);
+  const region = getStaticRegion('intl_' + index, spec.x, spec.z, Math.hypot(spec.runway * 0.5 + 100, 320));
+  region.objects.add(group);
+  group.userData.collapseRegion = region.key;
   mountSuppliedAirportBuildings(airport);
+  flagStaticGroup(group, region.key);
   return group;
 }
 function buildCityInternationalAirports() {
@@ -12011,7 +12415,11 @@ function buildCityAirport() {
     spawn: { x: start.x + Math.sin(heading) * 62, y: deckY + 0.2, z: start.z + Math.cos(heading) * 62, heading }
   };
   registerCityAirportSite();
+  const region = getStaticRegion('main_airport', cityAirport.center.x, cityAirport.center.z, 430);
+  region.objects.add(group);
+  group.userData.collapseRegion = region.key;
   mountSuppliedAirportBuildings(cityAirport);
+  flagStaticGroup(group, region.key);
   if (cityPlaneRig) {
     // Park the plane on the new threshold instead of on a random street.
     cityPlaneRig.position.set(cityAirport.spawn.x, cityAirport.spawn.y, cityAirport.spawn.z);
@@ -13966,6 +14374,17 @@ function updateAircraftWalkPrompt(dt) {
 // The war lives in warfare.js so the flight model stays readable. The module
 // reads the live aircraft state and calls back for damage, hints and sound.
 let warfare = null;
+// The warship and fighter files are 20k to 100k triangles each and four of each
+// fly at once, so their shared geometry gets the same low-detail pass as the
+// world models. They are seen from a cockpit at range, not from a hangar.
+function simplifyWarfareModel(model, key) {
+  const budget = key === 'carrier' ? 1800 : key === 'destroyer' ? 1100 : 500;
+  model.traverse((node) => {
+    if (!node.isMesh || !node.geometry || Array.isArray(node.material)) return;
+    node.geometry = lowDetailGeometry(node.geometry, budget);
+  });
+  return model;
+}
 function ensureWarfare() {
   if (warfare) return warfare;
   if (!cityPlaneRig) return null;
@@ -13991,6 +14410,7 @@ function ensureWarfare() {
       showCityHint('PATROL COMPLETE \u00B7 FLEET SUNK \u00B7 \u25C6 2,500 BONUS', 7000);
     },
     playTone,
+    simplifyModel: simplifyWarfareModel,
     // Arena hooks: the rival aircraft are drawn by the multiplayer code, so the
     // game hands their groups to the war module and reports every shot fired.
     getArenaTargets: () => (arenaModeActive ? [...multiplayerRigs.values()] : []),
@@ -14416,6 +14836,9 @@ function enterFlightSim() {
   if (cityCrimeHud) cityCrimeHud.style.display = 'none';
   if (cityChaseReasonHud) cityChaseReasonHud.style.display = 'none';
   resetAircraftToRunway();
+  if (cityPlaneRig) attachAircraftLandingBeam(cityPlaneRig);
+  // Every sortie begins in daylight; the clock still moves through the day.
+  if (dayPhase > 0.5 || dayPhase < 0.01) dayPhase = 0.09;
   // An arena match already holds its own room: reconnecting here would drop
   // every opponent the moment the flight starts. A room that is already open
   // for this flight stays open.
@@ -14448,8 +14871,6 @@ function leaveFlightSim() {
   applyCityMinimapSize();
   passengerPeerId = null;
   if (tutorialActive || tutorialRequested) endTutorial(null);
-  // Never leave the simplified skyline geometry in place for the street view.
-  applyCityFlightLod(false);
   closeFlightChart();
   document.body.classList.remove('flight-mode');
   if (flightHud) flightHud.classList.add('hidden');
@@ -15694,7 +16115,6 @@ function updateCityAircraft(dt, stats) {
   for (const beacon of cityIslandBeacons) {
     beacon.light.visible = Math.floor((beaconNow + beacon.phase * 500) / 700) % 2 === 0;
   }
-  updateCityFlightLod();
   updateCityClouds(dt);
   updatePapiLights();
   updateCityWindsocks();
@@ -16622,6 +17042,17 @@ window.__cityVisible = (name, visible = true) => {
   });
   return count;
 };
+// Toggle any named object in the whole scene (not only the world root), so a
+// render-cost test can hide one layer at a time.
+window.__cityToggleName = (text, visible = true) => {
+  let count = 0;
+  scene.traverse((object) => {
+    if (!object.name || !object.name.includes(text)) return;
+    object.visible = !!visible;
+    count++;
+  });
+  return count;
+};
 window.__cityFreeze = (frozen = true) => {
   paused = !!frozen;
   if (paused) Object.keys(keys).forEach((key) => { keys[key] = false; });
@@ -16667,30 +17098,32 @@ window.__cityPapiAnchor = () => papiUnit ? {
   position: papiUnit.group.position.toArray().map((value) => +value.toFixed(1)),
   colors: papiUnit.lights.map((light) => '#' + light.material.color.getHexString())
 } : null;
-window.__cityFlightLod = (force = 'auto') => {
-  cityFlightLodOverride = force === 'auto' ? null : !!force;
-  if (cityFlightLodOverride !== null) applyCityFlightLod(cityFlightLodOverride);
-  let prepared = 0, originalTris = 0, simplifiedTris = 0, viaMeshopt = 0, viaGrid = 0;
-  let big = 0, interleaved = 0, multiGroup = 0, noIndex = 0, arrayMaterial = 0;
-  for (const tile of cityRenderTiles) {
-    for (const mesh of tile.meshes) {
-      if (cityMeshTriangles(mesh.geometry) >= CITY_FLIGHT_LOD_MIN_TRIS) {
-        big++;
-        if (mesh.geometry.attributes.position?.isInterleavedBufferAttribute) interleaved++;
-        if ((mesh.geometry.groups?.length || 0) > 1) multiGroup++;
-        if (!mesh.geometry.index) noIndex++;
-        if (Array.isArray(mesh.material)) arrayMaterial++;
-      }
-      const lod = mesh.userData.cityFlightLod;
-      if (!lod) continue;
-      prepared++;
-      if (lod.method === 'grid') viaGrid++; else viaMeshopt++;
-      originalTris += cityMeshTriangles(lod.original);
-      simplifiedTris += cityMeshTriangles(lod.simplified);
-    }
-  }
-  return { override: cityFlightLodOverride, active: cityFlightLodActive, queued: cityFlightLodQueue.length, prepared, meshopt: !!meshoptSimplifier, viaMeshopt, viaGrid, originalTris: Math.round(originalTris), simplifiedTris: Math.round(simplifiedTris), format: { big, interleaved, multiGroup, noIndex, arrayMaterial } };
+// Static merge telemetry: what the collapsed world models cost in triangles.
+window.__cityStaticReport = () => {
+  const merged = [];
+  let hiddenSources = 0;
+  cityRoot?.traverse((node) => {
+    if (!node.isMesh) return;
+    if (node.name === 'static_merged') {
+      merged.push({
+        tris: Math.round(cityMeshTriangles(node.geometry)),
+        material: node.material?.name || '',
+        color: node.material?.color ? '#' + node.material.color.getHexString() : '',
+        vertices: node.geometry.attributes.position?.count || 0,
+        map: !!node.material?.map,
+        vertexColors: !!node.material?.vertexColors,
+        region: node.userData.collapseRegion || '',
+        size: node.geometry.boundingSphere ? Math.round(node.geometry.boundingSphere.radius) : 0
+      });
+    } else if (node.userData.staticCollapsed && !node.visible) hiddenSources++;
+  });
+  merged.sort((a, b) => b.tris - a.tris);
+  return { hiddenSources, total: merged.reduce((sum, entry) => sum + entry.tris, 0), merged };
 };
+window.__cityRegionInfo = () => [...staticRegions.values()].map((region) => ({
+  key: region.key, visible: region.visible, objects: region.objects.size,
+  radius: Math.round(region.radius)
+}));
 window.__cityRenderInfo = () => {
   const info = renderer.info;
   let cityMeshes = 0, cityVisible = 0;
