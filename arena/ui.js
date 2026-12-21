@@ -250,7 +250,7 @@ function buildHome(screen) {
   body.append(modeGrid);
 
   const quick = el('div', 'arena-quick');
-  const freeBtn = quickButton('FREE FLIGHT', 'Solo patrol over the islands', () => freeFlight());
+  const serversBtn = quickButton('SERVERS', 'Online rooms and private rooms', () => enginePage('servers'));
   const hangarBtn = quickButton('HANGAR', 'Change aircraft', () => enginePage('hangar'));
   const missionsBtn = quickButton('MISSIONS', 'Contract board', () => enginePage('missions'));
   const friendsBtn = quickButton('FRIENDS', 'Add pilots', () => showScreen('friends'));
@@ -258,7 +258,7 @@ function buildHome(screen) {
   friendsBtn.append(friendsBadge);
   refs.friendsBadge = friendsBadge;
   const settingsBtn = quickButton('SETTINGS', 'Graphics and sound', () => enginePage('settings'));
-  quick.append(freeBtn, hangarBtn, missionsBtn, friendsBtn, settingsBtn);
+  quick.append(serversBtn, hangarBtn, missionsBtn, friendsBtn, settingsBtn);
   body.append(quick);
 
   const statsStrip = el('div', 'arena-stats');
