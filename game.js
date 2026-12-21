@@ -7,7 +7,7 @@ import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMo
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=26';
 import { createWarfare } from './warfare.js?v=15';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=6';
+import { createPhotographicPipeline } from './photographic.js?v=7';
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -24,6 +24,13 @@ import('./vendor/meshoptimizer/meshopt-simplifier.js')
   .catch((error) => console.warn('Mesh simplifier unavailable; using fallback decimation.', error));
 
 const $ = (id) => document.getElementById(id);
+// Browser Cache API buckets. Bumping a version retires the old copies.
+const MODEL_CACHE_NAME = 'open-sky-models-v2';
+const ASSET_CACHE_NAME = 'open-sky-assets-v2';
+// The Cache API is only present in a secure context (https or localhost).
+function assetCacheAvailable() {
+  return typeof caches !== 'undefined' && window.isSecureContext;
+}
 const VEHICLE_SIZE_SCALE = 0.3584;
 const VEHICLE_SPEED_SCALE = 0.4;
 const CITY_MAX_DRIVABLE_STEP = 0.65;
@@ -1149,7 +1156,7 @@ const SURFACE_PHOTOS = [
 const tiledTextureClones = [];
 const surfacePhotoLoader = new THREE.TextureLoader();
 for (const photo of SURFACE_PHOTOS) {
-  surfacePhotoLoader.load(photo.url, (loaded) => {
+  loadCachedImage(photo.url).then((loaded) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 1024;
     canvas.getContext('2d').drawImage(loaded.image, 0, 0, 1024, 1024);
@@ -1161,7 +1168,7 @@ for (const photo of SURFACE_PHOTOS) {
       clone.needsUpdate = true;
     }
     loaded.dispose();
-  }, undefined, (error) => console.warn('Surface photo unavailable:', photo.url, error));
+  }).catch((error) => console.warn('Surface photo unavailable:', photo.url, error));
 }
 // --- pavement wear -----------------------------------------------------------
 // A photograph never shows one clean sheen across a runway. This grunge map is
@@ -1313,7 +1320,7 @@ function installSkyHdri() {
   // HIGH and MAX phones load it, so reflections match the desktop look.
   if (deviceProfile.mobile && graphicsQuality !== 'high' && graphicsQuality !== 'max') return;
   skyHdriLoading = true;
-  new HDRLoader().load(SKY_HDRI_URL, (texture) => {
+  loadCachedHdrTexture(SKY_HDRI_URL).then((texture) => {
     skyHdriLoading = false;
     texture.mapping = THREE.EquirectangularReflectionMapping;
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -1339,7 +1346,7 @@ function installSkyHdri() {
     }
     pmrem.dispose();
     console.info('Sky supplied by the HDR panorama:', SKY_HDRI_URL);
-  }, undefined, (error) => {
+  }).catch((error) => {
     skyHdriLoading = false;
     console.warn('HDR sky unavailable; keeping the painted dome.', error);
   });
@@ -1643,13 +1650,20 @@ gltfLoader.setDRACOLoader(dracoLoader);
 gltfLoader.register((parser) => new SpecularGlossinessExtension(parser));
 
 // --- supplied model pack -----------------------------------------------------
-// Realistic aircraft and the control tower are CC0 1.0 models from 3dassets.dev
-// (no credit required) and mint.gg; the older Sketchfab packs stay credited below:
+// The five flyable aircraft are textured CC0 1.0 models from mint.gg (no credit
+// required), each with 2K base colour, normal and metal-roughness textures:
+//   skyhawk    plane-prop.glb       https://mint.gg/free-3d-models/high-wing-bush-plane
+//   corsair    plane-turboprop.glb  https://mint.gg/free-3d-models/single-engine-turboprop-plane
+//   meridian   plane-bizjet.glb     https://mint.gg/free-3d-models/private-business-jet
+//   airliner   plane-airliner.glb   https://mint.gg/free-3d-models/commercial-passenger-airliner
+//   freighter  plane-freighter.glb  https://mint.gg/free-3d-models/cargo-transport-plane
+// The control tower is a CC0 1.0 model from 3dassets.dev:
+//   control tower     https://3dassets.dev/assets/aircraft-fleet-and-airfield-control-tower-1516b0e8
+// Earlier CC0 aircraft replaced on 2026-12-21 (untextured 3dassets.dev models):
 //   single turboprop  https://3dassets.dev/assets/aircraft-fleet-and-airfield-single-turboprop-0024e97e
 //   light bizjet      https://3dassets.dev/assets/aircraft-fleet-and-airfield-light-business-jet-4cb0858d
 //   regional jet      https://3dassets.dev/assets/aircraft-fleet-and-airfield-regional-jet-cbdafd5d
 //   freighter jet     https://3dassets.dev/assets/aircraft-fleet-and-airfield-freighter-conversion-6c986288
-//   control tower     https://3dassets.dev/assets/aircraft-fleet-and-airfield-control-tower-1516b0e8
 //   aerobatic prop    https://mint.gg/free-3d-models/aerobatic-stunt-plane
 // The two earlier Sketchfab packs are CC BY 4.0:
 //   airport  https://sketchfab.com/3d-models/airport-d074ebbb587c4d919707a26e9fb14da9
@@ -1743,9 +1757,10 @@ function loadModelManifest() {
       const downloads = new Map();
       const add = (file, store, key) => {
         if (typeof file !== 'string' || !file) return;
-        if (!downloads.has(file)) downloads.set(file, gltfLoader.loadAsync(MODEL_DIRECTORY + file));
+        if (!downloads.has(file)) downloads.set(file, loadModelFile(MODEL_DIRECTORY + file));
         jobs.push(downloads.get(file).then((gltf) => {
           if (deviceProfile.mobile) shrinkModelTextures(gltf.scene);
+          sharpenModelTextures(gltf.scene);
           store[key] = gltf.scene;
           modelPack.files[key] = file;
         }).catch((error) => console.warn('Supplied model could not be loaded:', file, error)));
@@ -2094,7 +2109,12 @@ function mountSuppliedModels() {
   for (const rig of parkedAirlinerRigs) mountSuppliedParkedAirliner(rig);
   flushSuppliedPlacements();
 }
-loadModelManifest().then(mountSuppliedModels);
+loadModelManifest().then(() => {
+  mountSuppliedModels();
+  // Models can land after the world is built, so give their textures the same
+  // anisotropic sharpness as the tarmac.
+  applySurfaceAnisotropy(true);
+});
 
 // GitHub Pages serves Git LFS pointers for these GLBs, so the real objects must
 // come from an LFS-aware host. Try each known mirror in turn. A file copied into
@@ -2234,14 +2254,14 @@ function finishLoadingScreen() {
   // painted so its 5 MB download never delays the city map. A later switch to
   // HIGH or MAX on a phone can still start it from applyGraphicsQuality.
   skyHdriUnlocked = true;
-  setTimeout(() => { try { installSkyHdri(); } catch { /* the painted sky stays */ } }, 1200);
+  setTimeout(() => { try { installSkyHdri(); } catch { /* the painted sky stays */ } }, 300);
   probeProxyNetwork();
 }
-// glTF models are cached once (18 MB city + vehicles), so a repeat visit parses
-// them from disk instead of re-downloading them over the network.
-const MODEL_CACHE_NAME = 'open-sky-models-v1';
-async function fetchModelBuffer(url, onProgress) {
-  const cache = await caches.open(MODEL_CACHE_NAME);
+// Every model file (planes, islands, airports, ships), the surface photos and
+// the sky panorama are kept in the browser Cache API after the first visit, so
+// a repeat visit reads them from disk with no network wait.
+async function fetchModelBuffer(url, onProgress, cacheName = MODEL_CACHE_NAME, contentType = 'model/gltf-binary') {
+  const cache = await caches.open(cacheName);
   const hit = await cache.match(url);
   if (hit) {
     const buffer = await hit.arrayBuffer();
@@ -2254,7 +2274,7 @@ async function fetchModelBuffer(url, onProgress) {
   const reader = response.body?.getReader();
   if (!reader) {
     const buffer = await response.arrayBuffer();
-    await cache.put(url, new Response(buffer, { headers: { 'content-type': 'model/gltf-binary' } }));
+    await cache.put(url, new Response(buffer, { headers: { 'content-type': contentType } }));
     return buffer;
   }
   const chunks = [];
@@ -2269,20 +2289,43 @@ async function fetchModelBuffer(url, onProgress) {
   const bytes = new Uint8Array(loaded);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  await cache.put(url, new Response(bytes.buffer, { headers: { 'content-type': 'model/gltf-binary' } }));
+  await cache.put(url, new Response(bytes.buffer, { headers: { 'content-type': contentType } }));
   return bytes.buffer;
 }
-function loadGlbCached(url, loader, onLoad, onProgress, onError) {
-  if (!('caches' in window) || !/^https:/i.test(url)) {
-    loader.load(url, onLoad, onProgress, onError);
-    return;
+// Fetch a GLB through the cache and parse it. Without the Cache API (plain
+// http, private mode) the ordinary loader is used.
+function loadModelFile(url, onProgress) {
+  if (!assetCacheAvailable()) return gltfLoader.loadAsync(url, onProgress);
+  return fetchModelBuffer(url, onProgress, MODEL_CACHE_NAME).then((buffer) => gltfLoader.parseAsync(buffer, ''));
+}
+// Read a blob URL from the cache (or network) without keeping it for ever.
+async function cachedBlobUrl(url, contentType) {
+  const cache = await caches.open(ASSET_CACHE_NAME);
+  let response = await cache.match(url);
+  if (!response) {
+    response = await fetch(url);
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    await cache.put(url, new Response(response.clone().body, { headers: { 'content-type': contentType } }));
   }
-  fetchModelBuffer(url, onProgress)
-    .then((buffer) => loader.parse(buffer, '', onLoad, onError))
-    .catch((error) => {
-      console.warn('Cached model fetch failed, falling back to the network:', url, error);
-      loader.load(url, onLoad, onProgress, onError);
-    });
+  return URL.createObjectURL(await response.blob());
+}
+async function loadCachedHdrTexture(url) {
+  if (!assetCacheAvailable()) return new HDRLoader().loadAsync(url);
+  const blobUrl = await cachedBlobUrl(url, 'application/octet-stream');
+  try {
+    return await new HDRLoader().loadAsync(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+async function loadCachedImage(url) {
+  if (!assetCacheAvailable()) return surfacePhotoLoader.loadAsync(url);
+  const blobUrl = await cachedBlobUrl(url, 'image/jpeg');
+  try {
+    return await surfacePhotoLoader.loadAsync(blobUrl);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
 }
 function loadStarterModel() {
   if (!starterModelPromise) {
@@ -3587,8 +3630,31 @@ syncMultiplayerSettings();
 // costs a few extra texture samples and nothing in geometry, which is exactly
 // the kind of detail medium quality can afford.
 let appliedSurfaceAnisotropy = -1;
+function textureAnisotropyTarget() {
+  return Math.max(1, Math.min(GRAPHICS_QUALITY_PRESETS[graphicsQuality].anisotropy, renderer.capabilities.getMaxAnisotropy()));
+}
+// Give one imported model the same sharp filtering as the tarmac. Called as
+// each model lands, because cached and late models can arrive after the last
+// quality pass over the scene.
+function sharpenModelTextures(root) {
+  if (!root) return;
+  const target = textureAnisotropyTarget();
+  root.traverse((node) => {
+    if (!node.isMesh) return;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    for (const material of materials) {
+      if (!material) continue;
+      for (const key of ['map','normalMap','roughnessMap','metalnessMap','aoMap','emissiveMap','alphaMap']) {
+        const texture = material[key];
+        if (!texture || !texture.isTexture || texture.anisotropy === target) continue;
+        texture.anisotropy = target;
+        texture.needsUpdate = true;
+      }
+    }
+  });
+}
 function applySurfaceAnisotropy(force = false) {
-  const target = Math.max(1, Math.min(GRAPHICS_QUALITY_PRESETS[graphicsQuality].anisotropy, renderer.capabilities.getMaxAnisotropy()));
+  const target = textureAnisotropyTarget();
   if (!force && target === appliedSurfaceAnisotropy) return;
   appliedSurfaceAnisotropy = target;
   const seen = new Set();
@@ -9837,7 +9903,7 @@ function buildIslandDetails(spec, island) {
 // along its coast with the island rising behind the runway.
 function loadIslandLandfile(file) {
   if (!islandLandfileCache.has(file)) {
-    islandLandfileCache.set(file, gltfLoader.loadAsync('./assets/models/' + file).then((gltf) => {
+    islandLandfileCache.set(file, loadModelFile('./assets/models/' + file).then((gltf) => {
       const source = gltf.scene;
       const seaNodes = [];
       source.traverse((node) => {
@@ -9852,6 +9918,7 @@ function loadIslandLandfile(file) {
         }
       });
       for (const node of seaNodes) node.removeFromParent();
+      sharpenModelTextures(source);
       return source;
     }));
   }
