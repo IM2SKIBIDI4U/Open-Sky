@@ -70,7 +70,12 @@ const EMIT_MS = 250;                  // the UI redraws at most four times a sec
 
 // Combat. The cone is generous because the opponent is drawn from a 12 Hz feed.
 const GUN_DAMAGE = 14;
-const MISSILE_DAMAGE = 38;
+// A missile takes a fifth of the shield: 20 of 100. A slow device or a slow
+// link can send the same hit report more than once (new random id, same
+// shot), so the victim counts a second missile from one shooter only after a
+// short gap. 20 x 4 = 80, 20 x 5 = 100: five clean missile hits still win.
+const MISSILE_DAMAGE = 20;
+const MISSILE_GAP_MS = 1200;
 const GUN_RANGE = 700;
 const MISSILE_RANGE = 1400;
 const GUN_CONE = Math.cos(4.5 * Math.PI / 180);
@@ -298,6 +303,8 @@ let friendRequestSentTo = '';
 // Ids already counted, so a repeated a-down cannot score twice.
 const seenDowns = new Set();
 const seenHits = new Set();
+// shooter id -> time of the last missile hit that counted, in this match.
+const lastMissileHitAt = new Map();
 let finishGuard = false;
 let roomWanted = ROOM_CODE;
 let chatAllowed = true;
@@ -914,6 +921,7 @@ function onStartMessage(id, data) {
 function beginMatch({ id, mode, roster, host, team, spawnIndex }) {
   clearTimeout(pendingStart?.timer);
   pendingStart = null;
+  lastMissileHitAt.clear();
   const teamSize = mode === '2v2' ? 2 : 1;
   arena.mode = mode;
   arena.status = 'live';
@@ -1207,6 +1215,11 @@ function onHitMessage(from, data, now) {
   if (!shooter) return; // only pilots in this match may report a hit
   if (shooter.team === arena.me.team) return; // no friendly fire
   const kind = text(data.k, 10) === 'missile' ? 'missile' : 'gun';
+  if (kind === 'missile') {
+    const last = lastMissileHitAt.get(from) || 0;
+    if (now - last < MISSILE_GAP_MS) return;
+    lastMissileHitAt.set(from, now);
+  }
   const damage = kind === 'missile' ? MISSILE_DAMAGE : GUN_DAMAGE;
   arena.me.shield = clamp(arena.me.shield - damage, 0, MAX_SHIELD);
   const row = arena.roster.find((entry) => entry.isMe);
