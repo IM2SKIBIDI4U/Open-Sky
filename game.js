@@ -13447,11 +13447,126 @@ async function scanMultiplayerServers() {
   updateServersStatus();
 }
 
+// --- joining a server --------------------------------------------------------
+// Joining a room while the network is still opening must not drop the pilot
+// into the cockpit alone: a connecting screen waits for the room, then flies.
+let connectingWatch = null;
+
+function roomConnectionReady(spec = multiplayerRoom) {
+  return net.status === 'online' && net.kind === spec.kind && net.code === spec.code &&
+    (spec.kind !== 'private' || net.hash === String(spec.hash || '').slice(0, 16));
+}
+
+function closeConnectingScreen() {
+  if (!connectingWatch) return;
+  clearInterval(connectingWatch.timer);
+  window.removeEventListener('online', connectingWatch.onNetwork);
+  window.removeEventListener('offline', connectingWatch.onNetwork);
+  connectingWatch = null;
+}
+
+function updateConnectingScreen() {
+  if (!connectingWatch) return;
+  if (net.status === 'online') {
+    closeConnectingScreen();
+    startGame();
+    return;
+  }
+  const { message, detail, retry, card, label, started } = connectingWatch;
+  const offline = navigator.onLine === false;
+  const elapsed = performance.now() - started;
+  if (card) card.classList.toggle('is-error', net.status === 'error');
+  if (net.status === 'error') {
+    if (message) message.textContent = 'Cannot reach ' + label + '.';
+    if (detail) {
+      detail.classList.add('is-bad');
+      detail.textContent = (net.error || 'CONNECTION FAILED') +
+        (offline ? ' · YOU ARE OFFLINE' : '') + ' · TRY AGAIN OR PICK ANOTHER ROOM.';
+    }
+    if (retry) retry.classList.remove('is-hidden');
+    return;
+  }
+  if (message) message.textContent = 'Joining ' + label + '…';
+  if (retry) retry.classList.add('is-hidden');
+  if (!detail) return;
+  if (offline) {
+    detail.classList.add('is-bad');
+    detail.textContent = 'YOU ARE OFFLINE · CHECK YOUR INTERNET CONNECTION · WAITING FOR THE NETWORK';
+  } else if (elapsed > 7000) {
+    detail.classList.remove('is-bad');
+    detail.textContent = 'Still opening the room… A slow network can take up to 20 seconds.';
+  } else {
+    detail.classList.remove('is-bad');
+    detail.textContent = 'Opening the room. This can take a few seconds on a slow network.';
+  }
+}
+
+function showConnectingScreen() {
+  closeConnectingScreen();
+  if (!$('connecting-page')) { startGame(); return; }
+  const label = multiplayerRoomLabel();
+  const message = $('connecting-message');
+  const detail = $('connecting-detail');
+  const retry = $('connecting-retry');
+  const card = $('connecting-card');
+  if (message) message.textContent = 'Joining ' + label + '…';
+  if (detail) {
+    detail.classList.remove('is-bad');
+    detail.textContent = navigator.onLine === false
+      ? 'You are offline. Check your internet connection.'
+      : 'Opening the room. This can take a few seconds on a slow network.';
+  }
+  if (retry) retry.classList.add('is-hidden');
+  if (card) card.classList.remove('is-error');
+  showPage('connecting-page');
+  connectingWatch = {
+    label, message, detail, retry, card, started: performance.now(),
+    timer: setInterval(updateConnectingScreen, 120),
+    onNetwork() {
+      if (!connectingWatch) return;
+      // The network returned while the screen is up: open the room again now.
+      if (navigator.onLine !== false && net.status !== 'connecting' && net.status !== 'online') {
+        ensureMultiplayerConnection();
+        connectingWatch.started = performance.now();
+      }
+      updateConnectingScreen();
+    }
+  };
+  window.addEventListener('online', connectingWatch.onNetwork);
+  window.addEventListener('offline', connectingWatch.onNetwork);
+  updateConnectingScreen();
+}
+
+function retryConnecting() {
+  if (!connectingWatch) return;
+  ensureMultiplayerConnection();
+  connectingWatch.started = performance.now();
+  syncMultiplayerSettings();
+  updateConnectingScreen();
+}
+
+function cancelConnecting() {
+  if (!connectingWatch) return;
+  closeConnectingScreen();
+  showServersPage();
+}
+
+// Open the chosen room (or use the room already open), then fly. When the
+// room is not online yet, the connecting screen waits for it first.
+function connectServerAndFly() {
+  if (roomConnectionReady()) { startGame(); return; }
+  const sameRoom = net.kind === multiplayerRoom.kind && net.code === multiplayerRoom.code &&
+    (multiplayerRoom.kind !== 'private' || net.hash === String(multiplayerRoom.hash || '').slice(0, 16));
+  if (!sameRoom || (net.status !== 'connecting' && net.status !== 'online')) ensureMultiplayerConnection();
+  syncMultiplayerSettings();
+  showConnectingScreen();
+}
+
 function joinPublicServer(code, startFlight) {
   multiplayerRoom = { kind: 'public', code: sanitizeCode(code), hash: '' };
   saveMultiplayerRoom();
   multiplayerFallbackSteps = 0;
-  if (startFlight) startGame();
+  if (startFlight) connectServerAndFly();
   else { ensureMultiplayerConnection(); syncMultiplayerSettings(); }
 }
 
@@ -13467,7 +13582,7 @@ async function createPrivateRoom() {
   multiplayerFallbackSteps = 0;
   if (codeInput) codeInput.value = code.toUpperCase();
   if (passInput) passInput.value = '';
-  startGame();
+  connectServerAndFly();
 }
 
 async function joinPrivateRoom() {
@@ -13481,7 +13596,7 @@ async function joinPrivateRoom() {
   saveMultiplayerRoom();
   multiplayerFallbackSteps = 0;
   if (passInput) passInput.value = '';
-  startGame();
+  connectServerAndFly();
 }
 
 function showServersPage() {
@@ -14191,8 +14306,9 @@ function enterFlightSim() {
   if (cityChaseReasonHud) cityChaseReasonHud.style.display = 'none';
   resetAircraftToRunway();
   // An arena match already holds its own room: reconnecting here would drop
-  // every opponent the moment the flight starts.
-  if (!arenaModeActive) ensureMultiplayerConnection();
+  // every opponent the moment the flight starts. A room that is already open
+  // for this flight stays open.
+  if (!arenaModeActive && !roomConnectionReady()) ensureMultiplayerConnection();
   // The driving camera is clipped at 220 m; from the air the city has to stay
   // visible, so flight mode opens the far plane and the fog with it.
   camera.far = 3400;
@@ -15536,9 +15652,11 @@ $('multiplayer-name')?.addEventListener('change', (event) => {
 });
 $('menu-servers')?.addEventListener('click', showServersPage);
 $('settings-servers')?.addEventListener('click', showServersPage);
-$('servers-fly')?.addEventListener('click', () => startGame());
+$('servers-fly')?.addEventListener('click', connectServerAndFly);
 $('room-create')?.addEventListener('click', createPrivateRoom);
 $('room-join')?.addEventListener('click', joinPrivateRoom);
+$('connecting-cancel')?.addEventListener('click', cancelConnecting);
+$('connecting-retry')?.addEventListener('click', retryConnecting);
 syncMultiplayerSettings();
 $('graphics-quality').addEventListener('change',(event)=>applyGraphicsQuality(event.target.value));
 $('adaptive-toggle')?.addEventListener('click', () => {

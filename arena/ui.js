@@ -498,7 +498,8 @@ function buildQueue(screen) {
   for (let i = 0; i < 5; i++) bars.append(el('i'));
   search.append(bars);
   refs.queueClock = el('b', 'arena-search-clock', '0:00');
-  search.append(el('span', 'arena-muted', 'SEARCHING'), refs.queueClock);
+  refs.queueSearchLabel = el('span', 'arena-muted', 'SEARCHING');
+  search.append(refs.queueSearchLabel, refs.queueClock);
   wrap.append(search);
 
   refs.queueRosterLabel = el('p', 'arena-eyebrow', 'PILOTS READY');
@@ -533,9 +534,20 @@ function renderQueue() {
       ? 'Four pilots, two flights. Teams are set when the match starts.'
       : 'Two pilots. One winner.';
   }
+  // Joining a server from a link while the network is not up yet: say so
+  // instead of showing an empty search clock.
+  const connecting = String(arena?.status || '') === 'connecting' || String(arena?.netStatus || '') === 'connecting';
+  if (refs.queueSearchLabel) refs.queueSearchLabel.textContent = connecting ? 'CONNECTING TO THE ROOM' : 'SEARCHING';
   if (refs.queueNotice) {
-    refs.queueNotice.textContent = state.queueNotice || '';
-    refs.queueNotice.classList.toggle('is-visible', Boolean(state.queueNotice));
+    let notice = state.queueNotice || '';
+    if (!notice && connecting) {
+      notice = navigator.onLine === false
+        ? 'You are offline. Check your internet connection. The room opens by itself when the network returns.'
+        : 'Connecting to the server. This can take a few seconds on a slow network.';
+    }
+    refs.queueNotice.textContent = notice;
+    refs.queueNotice.classList.toggle('is-visible', Boolean(notice));
+    refs.queueNotice.classList.toggle('is-bad', Boolean(state.queueNotice) || (connecting && navigator.onLine === false));
   }
   if (refs.partyLine) {
     const party = arena?.party === true;

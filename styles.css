@@ -541,7 +541,7 @@ body.touch-device .phone-note{display:block}
   body.touch-device #flight-hud .fh-dial-right{right:158px;transform-origin:bottom right}
   body.touch-device.flight-mode #city-vehicle-hint{top:100px!important;left:8px!important;max-width:42vw!important;max-height:70px;font-size:9px!important;padding:6px 9px!important}
   /* Fire buttons sit under the MAP button, clear of the right dial. */
-  body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:8px;bottom:auto}
+  body.touch-device.flight-mode #war-hud .war-touch{top:auto;right:8px;bottom:232px}
   /* The job hint already names the touch buttons at takeoff, and the full
      banner would sit on top of it in a short screen. */
   body.touch-device #war-hud .war-banner{display:none}
@@ -570,7 +570,7 @@ body.touch-device .phone-note{display:block}
 @media(min-height:561px){
   body.touch-device #flight-hud .fh-dial{display:flex}
   body.touch-device #flight-hud .fh-dial-left{left:16px;right:auto;bottom:auto;top:36%;transform:scale(.82);transform-origin:left top}
-  body.touch-device #flight-hud .fh-dial-right{right:16px;left:auto;bottom:auto;top:50%;transform:scale(.82);transform-origin:right top}
+  body.touch-device #flight-hud .fh-dial-right{right:16px;left:auto;bottom:auto;top:36%;transform:scale(.82);transform-origin:right top}
 }
 
 /* --- flight joystick and phone reset --------------------------------------- */
@@ -590,10 +590,11 @@ body.touch-device .flight-stick-knob{width:50px;height:50px;margin:-25px 0 0 -25
 body.touch-device #flight-touch{align-items:flex-end;gap:10px;padding:0 10px}
 body.touch-device .flight-touch-pad{width:140px;height:140px;border:2px solid rgba(150,235,255,.82);background:radial-gradient(circle,rgba(6,22,36,.76) 0 40%,rgba(6,22,36,.38) 40% 100%);box-shadow:0 0 30px #2bb6ff55}
 body.touch-device .flight-stick-knob{width:60px;height:60px;margin:-30px 0 0 -30px}
-body.touch-device .flight-touch-config{display:grid;grid-template-columns:1fr;gap:8px;width:auto;margin:0 0 0 6px;left:auto;right:auto;transform:none}
+body.touch-device .flight-touch-config{position:absolute;right:10px;bottom:118px;display:grid;grid-template-columns:1fr;gap:8px;width:84px;margin:0;left:auto;top:auto;transform:none}
 body.touch-device .flight-touch-config .flight-touch-pair{display:none}
 body.touch-device .flight-touch-config .ft-button{width:84px;height:46px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff}
 body.touch-device #ft-brake{border-color:#ffb86aaa;color:#ffe3c2}
+body.touch-device #ft-pause{position:fixed;left:10px;bottom:156px;width:84px;height:40px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff;pointer-events:auto}
 body.touch-device .flight-touch-throttle{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 body.touch-device .flight-touch-throttle [data-control="nitro"],
 body.touch-device .flight-touch-throttle [data-control="drift"]{display:none}
@@ -607,19 +608,29 @@ body.touch-device .flight-touch-throttle #ft-reset{display:block;grid-column:1/-
   body.touch-device .flight-stick-knob{width:54px;height:54px;margin:-27px 0 0 -27px}
   body.touch-device .flight-touch-throttle .ft-button{width:56px}
 }
-body.touch-device.flight-mode #war-hud .war-touch{gap:8px;right:10px;bottom:166px;top:auto;flex-direction:row}
+body.touch-device.flight-mode #war-hud .war-touch{gap:8px;right:10px;bottom:236px;top:auto;flex-direction:row}
 /* A touch tablet that is not tall enough for the portrait dials to clear the
    bottom row and the MAP button keeps both at the top right instead. */
 @media(min-width:722px) and (max-height:700px){
   body.touch-device #flight-hud .fh-chart-button{top:6px;right:8px;bottom:auto}
-  body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:10px;bottom:auto}
 }
 body.touch-device.flight-mode #war-hud .war-touch button{width:62px;height:54px;border:2px solid #9bd9ff88;border-radius:14px;background:#07141df2;font:800 12px 'DM Sans',sans-serif;letter-spacing:.06em;color:#eafcff;box-shadow:0 6px 18px #0008}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-gun{border-color:#ff7d6acc;color:#ffd9d2}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-msl{border-color:#ffd166cc;color:#ffeab5}
 body.touch-device.flight-mode #war-hud .war-touch #war-touch-flr{border-color:#75e4efcc;color:#d8fbff}
 @media(max-height:560px){
-  body.touch-device.flight-mode #war-hud .war-touch{top:56px;right:8px;bottom:auto}
+  body.touch-device.flight-mode #war-hud .war-touch{top:auto;right:8px;bottom:232px}
+  body.touch-device .flight-touch-config{right:8px;bottom:118px}
+  body.touch-device #ft-pause{left:8px}
+}
+
+/* Phone layout: the small ground buttons sit on the right edge above the
+   throttle, the fire buttons stack above them, PAUSE sits above the stick, and
+   the map button stays in the top-right corner above the minimap. The centre
+   of the screen stays clear of controls. */
+body.touch-device #flight-hud .fh-chart-button{top:6px;right:8px;left:auto;bottom:auto;padding:0 11px}
+@media(max-width:721px) and (max-height:600px){
+  body.touch-device #flight-hud .fh-dial{display:none}
 }
 
 /* --- finger taps on a phone ------------------------------------------------
@@ -658,3 +669,12 @@ body.touch-device .ft-button,body.touch-device .war-touch button,body.touch-devi
   .primary-button:hover,.secondary-button:hover,.arena-btn:hover,.arena-mode-card:hover{filter:none;transform:none}
 }
 input,textarea,select{-webkit-user-select:text;user-select:text}
+
+/* --- joining a server ------------------------------------------------------ */
+.connecting-card .loading-spinner{margin:24px auto 6px}
+.connecting-card.is-error .loading-spinner{display:none}
+.connecting-detail{max-width:340px;margin:0 auto 4px;color:#9fc4d4;font:600 11px 'DM Sans',sans-serif;letter-spacing:.05em;line-height:1.6}
+.connecting-detail.is-bad{color:#ffb19b}
+.connecting-actions{display:flex;gap:9px;margin-top:18px}
+.connecting-actions button{flex:1 1 0;width:auto;margin:0}
+@media(max-width:480px){.connecting-actions{flex-direction:column-reverse}}
