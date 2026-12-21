@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=28';
-import { createWarfare } from './warfare.js?v=16';
+import { createWarfare } from './warfare.js?v=17';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=9';
 
@@ -8801,17 +8801,19 @@ if (key === ' ') setControl('drift', false);
 if (key === 'r') setControl('reverse', false);
 });
 window.addEventListener('blur', () => Object.keys(keys).forEach((key) => { keys[key] = false; }));
+const controlButtons = [];
 document.querySelectorAll('[data-control]').forEach((button) => {
 const key = button.dataset.control;
 // Each finger has its own pointer id. The button stays pressed while at least
 // one finger is on it, so two buttons held by two fingers work together and a
 // quick second tap is never cancelled by the first finger lifting.
 const pointers = new Set();
+let lastMoveAt = performance.now();
 const setActive = (on) => { setControl(key, on); button.classList.toggle('active', on); };
 const press = (event) => {
 event.preventDefault();
 pointers.add(event.pointerId);
-button.setPointerCapture?.(event.pointerId);
+try { button.setPointerCapture?.(event.pointerId); } catch { /* the button still works */ }
 setActive(true);
 };
 const release = (event) => {
@@ -8823,21 +8825,52 @@ button.addEventListener('pointerdown', press);
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 button.addEventListener(type, release);
 }
+// Same lost-release guard as the flight stick below: a held throttle button
+// on an old iPad must not stay pressed when its pointerup is dropped.
+const staleCheck = () => {
+  if (pointers.size && performance.now() - lastMoveAt > 450) {
+    pointers.clear();
+    setActive(false);
+  }
+};
+const markMove = (event) => {
+  lastMoveAt = performance.now();
+  // A move with no button down is the lift, even if pointerup was lost.
+  if (event.pointerType !== 'mouse' && event.buttons === 0) {
+    pointers.delete(event.pointerId);
+    if (pointers.size === 0) setActive(false);
+  }
+};
+button.addEventListener('pointermove', markMove);
+button.__staleCheck = staleCheck;
+controlButtons.push(button);
 });
 // Flight joystick: one round stick on the left of the touch controls. Push it
 // up or down to pitch, left or right to bank. Let go and it re-centres.
 const flightStickState = { x: 0, y: 0, nx: 0, ny: 0, active: false, controls: { left: false, right: false, pitchUp: false, pitchDown: false } };
+// Set by the stick block below: called each frame to drop a finger that left
+// the screen without a pointerup (older iPads do this on slow frames).
+let flightStickMaintain = null;
 (() => {
   const stick = document.getElementById('flight-stick');
   const knob = document.getElementById('flight-stick-knob');
   if (!stick) return;
   let pointerId = null;
+  // Last pen/touch time and the last finger seen on the screen. Older iPads
+  // sometimes drop the pointerup of a finger that was lifted while the game
+  // ran slowly, and the stick stayed pushed over. A short missing-finger
+  // check finds a lifted finger even when the browser sends no release event.
+  let lastTouchAt = -1e9;
+  let lastTouchCount = 0;
+  let lastPointerMoveAt = 0;
+  let lastPointerDownAt = 0;
   const active = flightStickState.controls;
   // The flight model reads the smooth amounts (nx, ny) directly, so the stick
   // no longer presses the on/off steering keys. The flags stay for checks.
   const setStickControl = (name, value) => { active[name] = value; };
   const releaseStick = () => {
     pointerId = null;
+    lastPointerDownAt = 0;
     flightStickState.x = 0;
     flightStickState.y = 0;
     flightStickState.nx = 0;
@@ -8877,17 +8910,35 @@ const flightStickState = { x: 0, y: 0, nx: 0, ny: 0, active: false, controls: { 
     setStickControl('pitchDown', ny < -0.05);
     setStickControl('pitchUp', ny > 0.05);
   };
+  const noteTouch = (event) => {
+    lastTouchAt = performance.now();
+    lastTouchCount = event.touches ? event.touches.length : 0;
+  };
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    window.addEventListener(type, noteTouch, { passive: true, capture: true });
+  }
   stick.addEventListener('pointerdown', (event) => {
     event.preventDefault();
+    lastTouchAt = performance.now();
+    lastPointerMoveAt = performance.now();
+    lastPointerDownAt = performance.now();
+    // A real touch starts (or joins) a finger on the screen. The browser
+    // raises pointerdown first, so the touch counter can still say zero here.
+    if (event.pointerType !== 'mouse') lastTouchCount = Math.max(1, lastTouchCount);
     if (pointerId !== null) return;
     pointerId = event.pointerId;
     flightStickState.active = true;
-    stick.setPointerCapture?.(event.pointerId);
+    try { stick.setPointerCapture?.(event.pointerId); } catch { /* the stick still follows the finger */ }
     stick.classList.add('is-active');
     moveStick(event.clientX, event.clientY);
   });
   stick.addEventListener('pointermove', (event) => {
     if (pointerId !== event.pointerId) return;
+    lastPointerMoveAt = performance.now();
+    // A finger that is no longer down has no buttons set. Some old iPads
+    // report a move after the lift with buttons = 0 and no pointerup.
+    if (event.pointerType !== 'mouse' && event.buttons === 0) { releaseStick(); return; }
+    if (event.pointerType !== 'mouse') { lastTouchCount = Math.max(1, lastTouchCount); lastTouchAt = performance.now(); }
     event.preventDefault();
     moveStick(event.clientX, event.clientY);
   });
@@ -8898,6 +8949,22 @@ const flightStickState = { x: 0, y: 0, nx: 0, ny: 0, active: false, controls: { 
     });
   }
   window.addEventListener('blur', () => { if (pointerId !== null) releaseStick(); });
+  window.addEventListener('pagehide', () => { if (pointerId !== null) releaseStick(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && pointerId !== null) releaseStick(); });
+  // Called once per frame. A finger on the glass sends a touch or pointer move
+  // every frame, so a finger the game has not heard from for a while is gone,
+  // even when the browser lost the pointerup.
+  flightStickMaintain = () => {
+    for (const button of controlButtons) button.__staleCheck?.();
+    if (pointerId === null) return;
+    const now = performance.now();
+    // Every touch event says how many fingers are on the glass. Zero for a
+    // moment, after the down event has had time to be followed by its own
+    // touchstart, means the finger is gone.
+    const settled = now - lastPointerDownAt > 250;
+    if (settled && lastTouchAt > 0 && lastTouchCount === 0 && now - lastTouchAt > 40) { releaseStick(); return; }
+    if (now - Math.max(lastTouchAt, lastPointerMoveAt) > 450) releaseStick();
+  };
 })();
 // Read-only joystick state for automated checks.
 window.__flightStickDebug = () => ({ x: flightStickState.x, y: flightStickState.y, nx: flightStickState.nx, ny: flightStickState.ny, active: flightStickState.active, controls: { ...flightStickState.controls } });
@@ -15711,6 +15778,7 @@ function updateCityAircraft(dt, stats) {
   // While the pilot is tumbling, the aircraft is a stationary wreck: nothing on
   // the flight controls answers until the body comes to rest.
   if (flightCrashRagdoll) { updateFlightCrashRagdoll(dt); return; }
+  flightStickMaintain?.();
   if (hitCooldown > 0) hitCooldown -= dt;
   // Keyboard keys are full deflection; the phone stick is analog, so a small
   // push gives a small input and the aircraft does not snap left and right.

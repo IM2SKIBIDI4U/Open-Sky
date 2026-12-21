@@ -709,6 +709,9 @@ export function createWarfare(options) {
   // --- HUD --------------------------------------------------------------------
   let hud = null;
   let hudFields = {};
+  // Set by ensureHud: stops the touch GUN button when its finger went away
+  // without a pointerup (older iPads do this on slow frames).
+  let releaseIfStale = null;
   function ensureHud() {
     if (hud) return;
     hud = document.createElement('div');
@@ -753,17 +756,49 @@ export function createWarfare(options) {
     const flrButton = hud.querySelector('#war-touch-flr');
     // Each button captures its own finger, so holding GUN while tapping MSL
     // with a second finger keeps the guns going until the GUN finger lifts.
-    const hold = (element, value) => {
-      element.addEventListener('pointerdown', (event) => {
+    let heldId = null;
+    let heldAt = 0;
+    const letGo = () => { heldId = null; state.gunHeld = false; };
+    if (gunButton) {
+      gunButton.addEventListener('pointerdown', (event) => {
         event.preventDefault();
-        element.setPointerCapture?.(event.pointerId);
-        state.gunHeld = value;
+        heldId = event.pointerId;
+        heldAt = performance.now();
+        try { gunButton.setPointerCapture?.(event.pointerId); } catch { /* the button still works */ }
+        state.gunHeld = true;
       });
-      element.addEventListener('pointerup', (event) => { event.preventDefault(); if (value) state.gunHeld = false; });
-      element.addEventListener('pointercancel', () => { if (value) state.gunHeld = false; });
-      element.addEventListener('lostpointercapture', () => { if (value) state.gunHeld = false; });
+      // The other fire buttons fire once per tap, so they must never repeat
+      // fire while held on a slow device.
+      for (const button of [mslButton, flrButton]) {
+        if (!button) continue;
+        let tapId = null;
+        button.addEventListener('pointerdown', (event) => { tapId = event.pointerId; });
+        for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) {
+          button.addEventListener(type, (event) => {
+            if (tapId !== null && event.pointerId !== tapId) return;
+            if (type === 'pointermove' && event.buttons !== 0) return;
+            tapId = null;
+          });
+        }
+      }
+      const release = (event) => {
+        event?.preventDefault?.();
+        if (heldId !== null && event.pointerId !== heldId) return;
+        heldAt = performance.now();
+        // A finger on the glass sends a move every frame while it is down.
+        // A move with no buttons set is the lift, even if pointerup was lost.
+        if (event.type === 'pointermove' && event.buttons !== 0) return;
+        letGo();
+      };
+      for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) {
+        gunButton.addEventListener(type, release);
+      }
+    }
+    // Called once per frame from updateHud. When no move has been heard for a
+    // while, the release event was lost on a slow device: stop the guns.
+    releaseIfStale = () => {
+      if (heldId !== null && performance.now() - heldAt > 450) letGo();
     };
-    if (gunButton) hold(gunButton, true);
     if (mslButton) mslButton.addEventListener('pointerdown', (event) => { event.preventDefault(); fireMissile(); });
     if (flrButton) flrButton.addEventListener('pointerdown', (event) => { event.preventDefault(); deployFlares(); });
   }
@@ -773,6 +808,7 @@ export function createWarfare(options) {
   }
 
   function updateHud(dt) {
+    releaseIfStale?.();
     if (!hud) return;
     const player = getPlayer();
     const active = !!player && isActive();
