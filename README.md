@@ -89,4 +89,4 @@ Large model textures are still redrawn smaller on phones at LOW. Phones skip the
 
 Dm me at im2skibidi4u on discord for update requests.
 
-## https://im2skibidi4u.github.io/Traffic-Racer-2.o/
+## https://im2skibidi4u.github.io/Open-Sky/
