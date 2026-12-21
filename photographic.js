@@ -3,19 +3,17 @@
 // to the screen: the world goes into a half-float buffer with a depth texture,
 // then one full-screen pass turns it into a raw-looking photograph. Everything
 // here is a screen effect, so the scene geometry and the frame rate stay the
-// same. The preset table keeps MEDIUM cheap: no MSAA, quarter-res bloom, six
-// blur taps. HIGH and MAX add samples and a wider aperture blur.
+// same. LOW does not use this pipeline at all: it draws straight to the canvas
+// with the cheap shaders. MEDIUM runs FXAA with no MSAA, no depth-of-field
+// blur, no grain and no fringing, and adds bloom and a light focus falloff.
+// HIGH and MAX add 4x MSAA, more blur taps and a wider aperture.
 import * as THREE from 'three';
 
-// The grain, the fringing and the wide-open aperture were strong enough to read
-// as a noisy, broken image on a normal screen. They are now a light touch: the
-// world stays sharp and the film look only adds a little texture. Anti-aliasing
-// goes up instead, because jagged edges are what most people call pixelation.
 const QUALITY = Object.freeze({
-  low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.008, handheld: 0.45, ca: 0.0005, vignette: 0.36, bloomStrength: 0.00, sharpen: 0.30, saturation: 1.02 },
-  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.35, aperture: 0.28, grain: 0.006, handheld: 0.60, ca: 0.0008, vignette: 0.46, bloomStrength: 0.28, sharpen: 0.52, saturation: 1.10 },
-  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.6, aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.48, bloomStrength: 0.34, sharpen: 0.58, saturation: 1.14 },
-  max: { samples: 4, bloom: true, taps: 10, maxBlur: 1.75, aperture: 0.32, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.50, bloomStrength: 0.40, sharpen: 0.62, saturation: 1.16 }
+  low:    { samples: 0, fxaa: false, bloom: false, taps: 4,  maxBlur: 0.0,  aperture: 0.0,  grain: 0.0,   handheld: 0.25, ca: 0.0,    vignette: 0.24, bloomStrength: 0.0,  sharpen: 0.0,  saturation: 1.04 },
+  medium: { samples: 0, fxaa: true,  bloom: true,  taps: 4,  maxBlur: 0.55, aperture: 0.16, grain: 0.003, handheld: 0.45, ca: 0.0,    vignette: 0.36, bloomStrength: 0.22, sharpen: 0.46, saturation: 1.08 },
+  high:   { samples: 4, fxaa: false, bloom: true,  taps: 8,  maxBlur: 1.25, aperture: 0.26, grain: 0.004, handheld: 0.55, ca: 0.0005, vignette: 0.44, bloomStrength: 0.30, sharpen: 0.55, saturation: 1.12 },
+  max:    { samples: 4, fxaa: false, bloom: true,  taps: 10, maxBlur: 1.5,  aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0006, vignette: 0.46, bloomStrength: 0.36, sharpen: 0.60, saturation: 1.15 }
 });
 
 const QUAD_VERTEX = `
@@ -82,10 +80,41 @@ const COMPOSITE_FRAGMENT = `
   uniform float uBloomStrength;
   uniform float uSaturation;
   uniform float uSharpen;
+  uniform float uFxaa;
   varying vec2 vUv;
+
+  const vec3 LUMA = vec3(0.299, 0.587, 0.114);
 
   float hash(vec2 p) {
     return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453123);
+  }
+
+  vec3 sampleRaw(vec2 p) {
+    return texture2D(tScene, p).rgb;
+  }
+
+  // FXAA: find the local edge direction from the four diagonal luminances and
+  // blend three taps along it. LOW and MEDIUM use this instead of MSAA, which
+  // keeps thin masts and runway edges smooth at a fraction of the memory.
+  vec3 sampleScene(vec2 p) {
+    if (uFxaa < 0.5) return sampleRaw(p);
+    vec3 here = sampleRaw(p);
+    float lumaM = dot(here, LUMA);
+    float lumaNW = dot(sampleRaw(p + vec2(-1.0, -1.0) * uTexel), LUMA);
+    float lumaNE = dot(sampleRaw(p + vec2( 1.0, -1.0) * uTexel), LUMA);
+    float lumaSW = dot(sampleRaw(p + vec2(-1.0,  1.0) * uTexel), LUMA);
+    float lumaSE = dot(sampleRaw(p + vec2( 1.0,  1.0) * uTexel), LUMA);
+    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    if (lumaMax - lumaMin < max(0.04, lumaMax * 0.125)) return here;
+    vec2 dir = vec2(-((lumaNW + lumaNE) - (lumaSW + lumaSE)), ((lumaNW + lumaSW) - (lumaNE + lumaSE)));
+    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 / 8.0), 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uTexel;
+    vec3 rgbA = 0.5 * (sampleRaw(p + dir * (1.0 / 3.0 - 0.5)) + sampleRaw(p + dir * (2.0 / 3.0 - 0.5)));
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (sampleRaw(p + dir * -0.5) + sampleRaw(p + dir * 0.5));
+    float lumaB = dot(rgbB, LUMA);
+    return (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
   }
 
   float viewDistance(vec2 uv) {
@@ -103,9 +132,9 @@ const COMPOSITE_FRAGMENT = `
       * uMaxBlur * (uResolution.y / 1080.0);
   }
 
-  vec3 discBlur(vec2 uv, float radius, float spin) {
-    if (radius < 0.35) return texture2D(tScene, uv).rgb;
-    vec3 sum = texture2D(tScene, uv).rgb;
+  vec3 discBlur(vec2 uv, float radius, float spin, vec3 base) {
+    if (radius < 0.35) return base;
+    vec3 sum = base;
     float weight = 1.0;
     for (int i = 0; i < TAPS; i++) {
       float fi = float(i);
@@ -147,28 +176,38 @@ const COMPOSITE_FRAGMENT = `
     vec2 lens = uv - 0.5;
     uv = 0.5 + lens * (1.0 + 0.010 * dot(lens, lens));
 
+    vec3 base = sampleScene(uv);
     float radius = confusion(uv);
-    float spin = hash(vec2(floor(t * 24.0), 7.0)) * 6.2831853;
-    vec3 color = discBlur(uv, radius, spin);
+    vec3 color = base;
+    if (radius > 0.35) {
+      float spin = hash(vec2(floor(t * 24.0), 7.0)) * 6.2831853;
+      color = discBlur(uv, radius, spin, base);
+    }
 
     // Chromatic aberration grows toward the corners and with the blur, the way
     // a real lens leaves coloured fringes on high-contrast edges.
-    vec2 fringe = uv - 0.5;
-    float fringing = uChroma * (0.35 + 2.2 * dot(fringe, fringe)) * (1.0 + radius * 0.35);
-    color.r = texture2D(tScene, uv + fringe * fringing).r;
-    color.b = texture2D(tScene, uv - fringe * fringing).b;
+    if (uChroma > 0.000001) {
+      vec2 fringe = uv - 0.5;
+      float fringing = uChroma * (0.35 + 2.2 * dot(fringe, fringe)) * (1.0 + radius * 0.35);
+      color.r = sampleScene(uv + fringe * fringing).r;
+      color.b = sampleScene(uv - fringe * fringing).b;
+    }
 
     // A light unsharp mask puts the fine detail back that the lens blur and the
     // tone curve take out, so the world reads sharp instead of soft.
-    vec3 here = texture2D(tScene, uv).rgb;
-    vec3 around = (texture2D(tScene, uv + vec2(uTexel.x, 0.0)).rgb + texture2D(tScene, uv - vec2(uTexel.x, 0.0)).rgb
-      + texture2D(tScene, uv + vec2(0.0, uTexel.y)).rgb + texture2D(tScene, uv - vec2(0.0, uTexel.y)).rgb) * 0.25;
-    color += (here - around) * uSharpen;
+    if (uSharpen > 0.001) {
+      vec3 around = (texture2D(tScene, uv + vec2(uTexel.x, 0.0)).rgb + texture2D(tScene, uv - vec2(uTexel.x, 0.0)).rgb
+        + texture2D(tScene, uv + vec2(0.0, uTexel.y)).rgb + texture2D(tScene, uv - vec2(0.0, uTexel.y)).rgb) * 0.25;
+      color += (base - around) * uSharpen;
+    }
 
-    vec3 bloom = uBloomStrength > 0.0 ? texture2D(tBloom, uv).rgb * uBloomStrength : vec3(0.0);
-    // Dust and a fingerprint on the front element bloom with the highlights.
-    vec3 dirt = texture2D(tDirt, uv * vec2(uResolution.x / uResolution.y, 1.0) * 0.5 + 0.5).rgb;
-    bloom += dirt * (0.012 + bloom * 0.5);
+    vec3 bloom = vec3(0.0);
+    if (uBloomStrength > 0.0) {
+      bloom = texture2D(tBloom, uv).rgb * uBloomStrength;
+      // Dust and a fingerprint on the front element bloom with the highlights.
+      vec3 dirt = texture2D(tDirt, uv * vec2(uResolution.x / uResolution.y, 1.0) * 0.5 + 0.5).rgb;
+      bloom += dirt * (0.012 + bloom * 0.5);
+    }
 
     // Auto exposure hunting, like a camera meter that keeps re-reading the sky.
     float flicker = 1.0 + 0.008 * sin(t * 1.9) + 0.004 * sin(t * 6.3 + 1.2);
@@ -198,13 +237,15 @@ const COMPOSITE_FRAGMENT = `
     color *= 1.0 - uVignette * smoothstep(0.22, 0.92, vr) * side;
 
     // ISO grain. It lives in the shadows, as sensor noise does at a high ISO.
-    vec2 grainSeed = gl_FragCoord.xy + vec2(t * 137.0, t * 71.0);
-    float noiseA = hash(grainSeed) - 0.5;
-    float noiseB = hash(gl_FragCoord.xy * 0.73 + t * 41.0) - 0.5;
-    float grain = (noiseA * 0.72 + noiseB * 0.28) * uGrain * (0.55 + 1.35 * (1.0 - luma));
-    color.r += grain * 1.06;
-    color.g += grain;
-    color.b += grain * 0.94;
+    if (uGrain > 0.0001) {
+      vec2 grainSeed = gl_FragCoord.xy + vec2(t * 137.0, t * 71.0);
+      float noiseA = hash(grainSeed) - 0.5;
+      float noiseB = hash(gl_FragCoord.xy * 0.73 + t * 41.0) - 0.5;
+      float grain = (noiseA * 0.72 + noiseB * 0.28) * uGrain * (0.55 + 1.35 * (1.0 - luma));
+      color.r += grain * 1.06;
+      color.g += grain;
+      color.b += grain * 0.94;
+    }
 
     gl_FragColor = vec4(max(color, 0.0), 1.0);
     #include <colorspace_fragment>
@@ -308,7 +349,8 @@ export function createPhotographicPipeline(renderer, options = {}) {
       uHandheld: { value: 1 },
       uBloomStrength: { value: 0.26 },
       uSaturation: { value: 0.9 },
-      uSharpen: { value: 0.3 }
+      uSharpen: { value: 0.3 },
+      uFxaa: { value: 1 }
     },
     vertexShader: COMPOSITE_VERTEX,
     fragmentShader: COMPOSITE_FRAGMENT,
@@ -340,6 +382,7 @@ export function createPhotographicPipeline(renderer, options = {}) {
     compositeMaterial.uniforms.uBloomStrength.value = q.bloomStrength;
     compositeMaterial.uniforms.uSharpen.value = q.sharpen;
     compositeMaterial.uniforms.uSaturation.value = q.saturation;
+    compositeMaterial.uniforms.uFxaa.value = q.fxaa ? 1 : 0;
     compositeMaterial.needsUpdate = true;
     resize(true);
   }
@@ -439,7 +482,7 @@ export function createPhotographicPipeline(renderer, options = {}) {
     renderer.clear();
     renderer.render(scene, camera);
 
-    if (preset().bloom && (state.quality !== 'low')) {
+    if (preset().bloom) {
       brightMaterial.uniforms.tScene.value = sceneTarget.texture;
       brightMaterial.uniforms.uThreshold.value = halfFloat ? 1.55 : 0.8;
       renderPass(brightMaterial, bloomA);
@@ -489,10 +532,11 @@ export function createPhotographicPipeline(renderer, options = {}) {
       return {
         quality: state.quality,
         samples: preset().samples,
+        fxaa: Boolean(preset().fxaa),
         width: state.width,
         height: state.height,
         halfFloat,
-        bloom: Boolean(preset().bloom && state.quality !== 'low')
+        bloom: Boolean(preset().bloom)
       };
     },
     dispose() {
