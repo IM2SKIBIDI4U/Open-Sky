@@ -414,8 +414,9 @@ scene.add(sunGlare);
 // --- sky ---------------------------------------------------------------------
 // A flat background colour reads as a wall from the air, so the sky is a real
 // dome: a zenith-to-horizon gradient with a soft sun disc and a haze band that
-// the fog colour matches. It is drawn first with depth testing off, so it can
-// sit inside the short driving-mode far plane without clipping the world.
+// the fog colour matches. It sits at the far plane and is drawn after the
+// opaque world with depth testing on, so covered sky pixels are never shaded and
+// it can still sit inside the short driving-mode far plane.
 const skyUniforms = {
   uTop: { value: new THREE.Color(0x2f6fae) },
   uHorizon: { value: new THREE.Color(0xb9d4e1) },
@@ -2751,8 +2752,12 @@ function setStaticRegionsVisible() {
 }
 function updateStaticRegionCulling() {
   if (!staticRegions.size || !camera) return;
-  // A little beyond the fog line, so nothing pops into view.
-  const cullDistance = flightModeActive ? scene.fog.far + 350 : scene.fog.far + 80;
+  // A little beyond the fog line, so nothing pops into view. LOW uses its short
+  // flight fog line, so the far islands and the international airports cost
+  // nothing until the camera comes closer.
+  const cullDistance = flightModeActive
+    ? scene.fog.far + (graphicsQuality === 'low' ? 0 : 350)
+    : scene.fog.far + 80;
   const cx = camera.position.x, cz = camera.position.z;
   for (const region of staticRegions.values()) {
     const visible = Math.hypot(cx - region.x, cz - region.z) - region.radius <= cullDistance;
@@ -4306,6 +4311,7 @@ function applyActiveGraphicsQuality() {
   cityVegetationCullTimer=0;
   applySurfaceAnisotropy(true);
   applyQualityToSceneObjects();
+  if(flightModeActive) { scene.fog.near = cheap ? 420 : 900; scene.fog.far = cheap ? 800 : 3400; }
   if(dynamicLighting) applyDynamicLighting();
   if(skyHdriUnlocked) installSkyHdri();
   syncSettings();
@@ -4891,7 +4897,7 @@ skyUniforms.uSunColor.value.set(0xfff1d6);
 if (player?.userData.headlamp) player.userData.headlamp.intensity = 0;
 const fogScale=GRAPHICS_QUALITY_PRESETS[graphicsQuality].fogScale;
 // Flight needs the long view; the low driving fog would swallow the islands.
-if (flightModeActive) { scene.fog.near = 900; scene.fog.far = 3400; }
+if (flightModeActive) { scene.fog.near = graphicsQuality === 'low' ? 420 : 900; scene.fog.far = graphicsQuality === 'low' ? 800 : 3400; }
 else { scene.fog.near=140*fogScale; scene.fog.far=340*fogScale; }
 roadMat.roughness = 0.94;
 roadMat.metalness = 0.02;
@@ -14936,8 +14942,8 @@ function enterFlightSim() {
   camera.updateProjectionMatrix();
   // Keep the next islands readable from the runway and let only the far chain
   // melt into the horizon haze.
-  scene.fog.near = 900;
-  scene.fog.far = 3400;
+  scene.fog.near = graphicsQuality === 'low' ? 420 : 900;
+  scene.fog.far = graphicsQuality === 'low' ? 800 : 3400;
   ensurePilotContract();
   pilotContractCooldown = 0;
   pilotBoost = 0;

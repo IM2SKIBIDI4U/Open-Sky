@@ -16,7 +16,7 @@ function hostedOnCrazyGames() {
 }
 
 function start() {
-  import('./game.js?v=345');
+  import('./game.js?v=346');
   import('./arena/ui.js?v=41');
 }
 
