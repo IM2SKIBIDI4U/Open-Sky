@@ -13,9 +13,9 @@ import * as THREE from 'three';
 // goes up instead, because jagged edges are what most people call pixelation.
 const QUALITY = Object.freeze({
   low: { samples: 0, bloom: false, taps: 4, maxBlur: 0.9, aperture: 0.22, grain: 0.008, handheld: 0.45, ca: 0.0005, vignette: 0.36, bloomStrength: 0.00, sharpen: 0.30, saturation: 1.02 },
-  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.35, aperture: 0.28, grain: 0.006, handheld: 0.60, ca: 0.0008, vignette: 0.46, bloomStrength: 0.26, sharpen: 0.46, saturation: 1.08 },
-  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.6, aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.48, bloomStrength: 0.32, sharpen: 0.52, saturation: 1.11 },
-  max: { samples: 4, bloom: true, taps: 10, maxBlur: 1.75, aperture: 0.32, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.50, bloomStrength: 0.38, sharpen: 0.56, saturation: 1.13 }
+  medium: { samples: 4, bloom: true, taps: 6, maxBlur: 1.35, aperture: 0.28, grain: 0.006, handheld: 0.60, ca: 0.0008, vignette: 0.46, bloomStrength: 0.28, sharpen: 0.52, saturation: 1.10 },
+  high: { samples: 4, bloom: true, taps: 8, maxBlur: 1.6, aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.48, bloomStrength: 0.34, sharpen: 0.58, saturation: 1.14 },
+  max: { samples: 4, bloom: true, taps: 10, maxBlur: 1.75, aperture: 0.32, grain: 0.005, handheld: 0.60, ca: 0.0007, vignette: 0.50, bloomStrength: 0.40, sharpen: 0.62, saturation: 1.16 }
 });
 
 const QUAD_VERTEX = `
