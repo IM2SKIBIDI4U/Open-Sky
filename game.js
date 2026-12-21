@@ -4,7 +4,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=1';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
-import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=26';
+import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=28';
 import { createWarfare } from './warfare.js?v=15';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=7';
@@ -13220,6 +13220,7 @@ function multiplayerLabel(name) {
 }
 
 function createMultiplayerRig(peer) {
+  if (!peer?.hasPose) return null;
   if (multiplayerRigs.has(peer.id)) return multiplayerRigs.get(peer.id);
   const spec = PLANES.find((plane) => plane.id === peer.planeId) || PLANES[0];
   const rig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery });
@@ -13437,8 +13438,10 @@ function ensureMultiplayerConnection() {
     capacity: MULTIPLAYER_CAPACITY,
     handlers: {
       peer(peer) {
-        createMultiplayerRig(peer);
-        if (flightModeActive) showCityHint(peer.name + ' JOINED · ' + multiplayerRoomLabel(), 2400);
+        // Seats from a hello with no pose yet get their aircraft on the first
+        // real pose, in the frame loop; never at the map origin.
+        if (peer.hasPose && !peer.walking) createMultiplayerRig(peer);
+        if (flightModeActive && peer.hasPose) showCityHint(peer.name + ' JOINED · ' + multiplayerRoomLabel(), 2400);
         syncMultiplayerSettings();
       },
       gone(peer) {
@@ -13535,16 +13538,19 @@ function closeConnectingScreen() {
 function updateConnectingScreen() {
   if (!connectingWatch) return;
   if (net.status === 'online') {
+    const purpose = connectingWatch.purpose;
     closeConnectingScreen();
-    startGame();
+    if (purpose === 'servers') openServersPage();
+    else startGame();
     return;
   }
-  const { message, detail, retry, card, label, started } = connectingWatch;
+  const { message, detail, retry, card, label, started, purpose } = connectingWatch;
+  const servers = purpose === 'servers';
   const offline = navigator.onLine === false;
   const elapsed = performance.now() - started;
   if (card) card.classList.toggle('is-error', net.status === 'error');
   if (net.status === 'error') {
-    if (message) message.textContent = 'Cannot reach ' + label + '.';
+    if (message) message.textContent = 'Cannot reach ' + (servers ? 'the servers' : label) + '.';
     if (detail) {
       detail.classList.add('is-bad');
       detail.textContent = (net.error || 'CONNECTION FAILED') +
@@ -13553,7 +13559,7 @@ function updateConnectingScreen() {
     if (retry) retry.classList.remove('is-hidden');
     return;
   }
-  if (message) message.textContent = 'Joining ' + label + '…';
+  if (message) message.textContent = servers ? 'Connecting to the servers…' : 'Joining ' + label + '…';
   if (retry) retry.classList.add('is-hidden');
   if (!detail) return;
   if (offline) {
@@ -13564,30 +13570,39 @@ function updateConnectingScreen() {
     detail.textContent = 'Still opening the room… A slow network can take up to 20 seconds.';
   } else {
     detail.classList.remove('is-bad');
-    detail.textContent = 'Opening the room. This can take a few seconds on a slow network.';
+    detail.textContent = servers
+      ? 'Checking the room network. This can take a few seconds on a slow network.'
+      : 'Opening the room. This can take a few seconds on a slow network.';
   }
 }
 
-function showConnectingScreen() {
+function showConnectingScreen(purpose = 'join') {
   closeConnectingScreen();
-  if (!$('connecting-page')) { startGame(); return; }
+  if (!$('connecting-page')) {
+    if (purpose === 'servers') openServersPage();
+    else startGame();
+    return;
+  }
+  const servers = purpose === 'servers';
   const label = multiplayerRoomLabel();
   const message = $('connecting-message');
   const detail = $('connecting-detail');
   const retry = $('connecting-retry');
   const card = $('connecting-card');
-  if (message) message.textContent = 'Joining ' + label + '…';
+  if (message) message.textContent = servers ? 'Connecting to the servers…' : 'Joining ' + label + '…';
   if (detail) {
     detail.classList.remove('is-bad');
     detail.textContent = navigator.onLine === false
       ? 'You are offline. Check your internet connection.'
-      : 'Opening the room. This can take a few seconds on a slow network.';
+      : servers
+        ? 'Checking the room network. This can take a few seconds on a slow network.'
+        : 'Opening the room. This can take a few seconds on a slow network.';
   }
   if (retry) retry.classList.add('is-hidden');
   if (card) card.classList.remove('is-error');
   showPage('connecting-page');
   connectingWatch = {
-    label, message, detail, retry, card, started: performance.now(),
+    purpose, label, message, detail, retry, card, started: performance.now(),
     timer: setInterval(updateConnectingScreen, 120),
     onNetwork() {
       if (!connectingWatch) return;
@@ -13614,8 +13629,12 @@ function retryConnecting() {
 
 function cancelConnecting() {
   if (!connectingWatch) return;
+  const purpose = connectingWatch.purpose;
   closeConnectingScreen();
-  showServersPage();
+  // Cancelling the servers connect goes back to the main menu; cancelling a
+  // room join returns to the room list.
+  if (purpose === 'servers') showMenu();
+  else openServersPage();
 }
 
 // Open the chosen room (or use the room already open), then fly. When the
@@ -13626,7 +13645,7 @@ function connectServerAndFly() {
     (multiplayerRoom.kind !== 'private' || net.hash === String(multiplayerRoom.hash || '').slice(0, 16));
   if (!sameRoom || (net.status !== 'connecting' && net.status !== 'online')) ensureMultiplayerConnection();
   syncMultiplayerSettings();
-  showConnectingScreen();
+  showConnectingScreen('join');
 }
 
 function joinPublicServer(code, startFlight) {
@@ -13666,7 +13685,8 @@ async function joinPrivateRoom() {
   connectServerAndFly();
 }
 
-function showServersPage() {
+// The room list itself. It is only shown with a live room connection.
+function openServersPage() {
   if (running) { running = false; paused = false; }
   updateHealthHudVisibility();
   renderServerList();
@@ -13675,7 +13695,18 @@ function showServersPage() {
   scanMultiplayerServers();
   // Opening the room list is the player's own choice, so the room connects here
   // and the status line is live. The page load itself opens no socket.
-  ensureMultiplayerConnection();
+  if (!roomConnectionReady()) ensureMultiplayerConnection();
+}
+
+// Not online yet: a connecting screen waits for the servers first, so the pilot
+// does not try to join a room while the network is still down.
+function showServersPage() {
+  if (net.status === 'online') { openServersPage(); return; }
+  if (running) { running = false; paused = false; }
+  updateHealthHudVisibility();
+  if (net.status !== 'connecting') ensureMultiplayerConnection();
+  syncMultiplayerSettings();
+  showConnectingScreen('servers');
 }
 
 function updateMultiplayer(dt) {
@@ -13714,7 +13745,8 @@ function updateMultiplayer(dt) {
   // every frame: every pilot in the room gets an aircraft model, and every
   // pilot who left loses it. Rivals are visible in arena matches again.
   for (const [id, peer] of net.peers) {
-    if (peer.walking) continue;
+    // A peer without a pose is only a seat in the room, not an aircraft.
+    if (peer.walking || !peer.hasPose) continue;
     if (!multiplayerRigs.has(id)) createMultiplayerRig(peer);
   }
   for (const id of [...multiplayerRigs.keys()]) {
@@ -13725,12 +13757,12 @@ function updateMultiplayer(dt) {
   const blend = 1 - Math.exp(-7 * dt);
   const attitudeBlend = 1 - Math.exp(-9 * dt);
   for (const [id, rig] of multiplayerRigs) {
-    rig.visible = flightModeActive;
     const peer = net.peers.get(id);
+    rig.visible = flightModeActive && Boolean(peer?.hasPose) && !peer?.walking;
     if (!peer) continue;
     // A pilot on foot leaves the aircraft where it is parked: the walker below
     // moves instead, so the empty aircraft must not chase the person.
-    if (peer.walking) continue;
+    if (peer.walking || !peer.hasPose) continue;
     const dx = peer.x - rig.position.x;
     const dz = peer.z - rig.position.z;
     if (dx * dx + dz * dz > 160000) {
@@ -13749,6 +13781,10 @@ function updateMultiplayer(dt) {
     let walker = multiplayerWalkers.get(id);
     if (!peer.walking) {
       if (walker) removePeerWalker(id);
+      continue;
+    }
+    if (!peer.hasPose) {
+      if (walker) walker.visible = false;
       continue;
     }
     if (!walker) {
@@ -13770,7 +13806,7 @@ function updateMultiplayer(dt) {
   }
   // Pilots riding in my aircraft sit beside me with their callsign above them.
   for (const [id, peer] of net.peers) {
-    const ridingWithMe = peer.riding && peer.riding === net.id && cityPlaneRig;
+    const ridingWithMe = peer.hasPose && peer.riding && peer.riding === net.id && cityPlaneRig;
     if (ridingWithMe) {
       if (!multiplayerRiders.has(id)) {
         const rider = createPeerRider(peer);
@@ -13812,7 +13848,7 @@ function nearestParkedPeer(maxDistance = PASSENGER_BOARD_RANGE) {
   let best = null;
   for (const [id, rig] of multiplayerRigs) {
     const peer = net.peers.get(id);
-    if (!peer || !peer.grounded) continue;
+    if (!peer || !peer.hasPose || !peer.grounded) continue;
     const distance = cityAvatar.position.distanceTo(rig.position);
     if (distance > maxDistance) continue;
     if (!best || distance < best.distance) best = { id, rig, peer, distance };
@@ -14349,7 +14385,15 @@ window.__openSky = {
     training: () => showTraining(),
     settings: () => showSettings(),
     servers: () => showServersPage()
-  }
+  },
+  // Live room server state for the arena home status line.
+  serverStatus: () => ({
+    status: net.status,
+    error: net.error || '',
+    room: multiplayerRoomLabel(),
+    seated: Math.min(MULTIPLAYER_CAPACITY, net.peers.size + 1),
+    capacity: MULTIPLAYER_CAPACITY
+  })
 };
 
 function enterFlightSim() {
@@ -16430,7 +16474,7 @@ window.__openSkyNet = () => ({
   broker: net.broker,
   name: multiplayerName,
   peers: [...net.peers.values()].map((peer) => ({
-    id: peer.id, name: peer.name, plane: peer.planeId,
+    id: peer.id, name: peer.name, plane: peer.planeId, hasPose: peer.hasPose === true,
     x: Math.round(peer.x), y: Math.round(peer.y), z: Math.round(peer.z)
   })),
   rigs: multiplayerRigs.size

@@ -388,11 +388,20 @@ function handleMessage(client, topic, payload) {
   const peer = net.peers.get(id) || { id };
   peer.name = String(data.n || 'PILOT').toUpperCase().slice(0, 20);
   peer.planeId = String(data.p || 'skyhawk').slice(0, 16);
-  // Everything that ends up as a transform is clamped: a remote client can
-  // send any number, and an infinite or absurd value must not move the world.
-  peer.x = Number.isFinite(data.x) ? Math.max(-9000, Math.min(9000, data.x)) : 0;
-  peer.y = Number.isFinite(data.y) ? Math.max(-400, Math.min(4000, data.y)) : 0;
-  peer.z = Number.isFinite(data.z) ? Math.max(-9000, Math.min(9000, data.z)) : 0;
+  // A pilot that only said hello has no position yet. Keep the seat in the
+  // peer table, but do not draw an aircraft for it at the map origin.
+  const hasPosition = Number.isFinite(data.x) && Number.isFinite(data.y) && Number.isFinite(data.z);
+  if (hasPosition) {
+    // Everything that ends up as a transform is clamped: a remote client can
+    // send any number, and an infinite or absurd value must not move the world.
+    peer.x = Math.max(-9000, Math.min(9000, data.x));
+    peer.y = Math.max(-400, Math.min(4000, data.y));
+    peer.z = Math.max(-9000, Math.min(9000, data.z));
+    peer.hasPose = true;
+  } else if (!peer.hasPose) {
+    peer.x = 0; peer.y = 0; peer.z = 0;
+    peer.hasPose = false;
+  }
   peer.h = Number.isFinite(data.h) ? data.h : 0;
   peer.pitch = Number.isFinite(data.pi) ? Math.max(-1.2, Math.min(1.2, data.pi)) : 0;
   peer.roll = Number.isFinite(data.ro) ? Math.max(-1.6, Math.min(1.6, data.ro)) : 0;
@@ -427,9 +436,23 @@ function handleTikronPilots(pilots, now) {
     const peer = net.peers.get(id) || { id };
     peer.name = String(pilot.n || 'PILOT').toUpperCase().slice(0, 20);
     peer.planeId = String(pilot.p || 'skyhawk').slice(0, 16);
-    peer.x = Number.isFinite(pilot.x) ? pilot.x : 0;
-    peer.y = Number.isFinite(pilot.y) ? pilot.y : 0;
-    peer.z = Number.isFinite(pilot.z) ? pilot.z : 0;
+    // Seat lists can name a pilot that has not sent a pose yet (for example a
+    // page still on the menu, or a tab that just left). Such a seat sits at
+    // 0, 0, 0 in the room state, which is open water. Draw no aircraft until a
+    // real pose arrives. Newer rooms set has: true on the first pose; an older
+    // room has no such field, so an all-zero pose also means "not posed yet".
+    const finitePose = Number.isFinite(pilot.x) && Number.isFinite(pilot.y) && Number.isFinite(pilot.z);
+    const zeroPose = finitePose && pilot.x === 0 && pilot.y === 0 && pilot.z === 0;
+    const hasPosition = pilot.has === true || (pilot.has !== false && finitePose && !zeroPose);
+    if (hasPosition) {
+      peer.x = Math.max(-9000, Math.min(9000, pilot.x));
+      peer.y = Math.max(-400, Math.min(4000, pilot.y));
+      peer.z = Math.max(-9000, Math.min(9000, pilot.z));
+      peer.hasPose = true;
+    } else if (!peer.hasPose) {
+      peer.x = 0; peer.y = 0; peer.z = 0;
+      peer.hasPose = false;
+    }
     peer.h = Number.isFinite(pilot.h) ? pilot.h : 0;
     peer.pitch = Number.isFinite(pilot.pi) ? pilot.pi : 0;
     peer.roll = Number.isFinite(pilot.ro) ? pilot.ro : 0;

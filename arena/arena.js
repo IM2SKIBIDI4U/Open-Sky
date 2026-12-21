@@ -30,7 +30,7 @@
 //   a-invite {mode, to}                 invite a friend to the queue
 //   a-friend {kind, a, c, code, target} friend request / acceptance
 //   a-chat   {text}                     short lobby chat
-import { net, netConnect, netDisconnect, netRaw, sanitizeCode } from '../multiplayer.js?v=26';
+import { net, netConnect, netDisconnect, netRaw, sanitizeCode } from '../multiplayer.js?v=28';
 import {
   currentAccount, ensureLocalPilot, accountCode, listFriends, acceptFriend, setFriendOnline, recordMatch,
   receiveFriendRequest, confirmFriend

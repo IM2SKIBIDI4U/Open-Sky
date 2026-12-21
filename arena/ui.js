@@ -18,7 +18,7 @@ import {
   joinParty, leaveParty, newPartyRoom, partyRoomCode, setChatAllowed, currentRoom, partyMembers,
   syncRoomData as syncArenaRoom, setInviteRoom, portalInviteLink, setSdkGate, sdkGateOpen, openSdkGate, sdkGateShut,
   openSdkGateQuiet, queueJoin, runJoins, dropJoins
-} from './arena.js?v=23';
+} from './arena.js?v=24';
 import {
   cgIsInstant, cgInviteParams, cgOnJoinRoom, cgOnRoomState,
   cgOnRoomChange, cgChatDisabled, cgWhenReady, cgIsReady,
@@ -54,6 +54,7 @@ let hud = null;
 let mounted = false;
 let booted = false;
 let queueTicker = 0;
+let homeTicker = 0;
 let hudTicker = 0;
 let rivalTicker = 0;
 
@@ -441,14 +442,20 @@ function updateHomeLive() {
     refs.friendsBadge.textContent = String(online);
     refs.friendsBadge.classList.toggle('is-hidden', online === 0);
   }
-  const code = arena?.roomCode || 'arena-hub';
-  const status = String(arena?.netStatus || arena?.status || 'offline').toUpperCase();
+  // The line reports the real room server connection from the engine, not the
+  // arena matchmaking socket, so ONLINE means the pilot can join a room now.
+  const server = call(window.__openSky?.serverStatus) || null;
+  const rawServer = server ? String(server.status || 'offline').toUpperCase() : '';
+  const code = server ? String(server.room || 'arena-hub') : arena?.roomCode || 'arena-hub';
+  const status = server
+    ? (rawServer === 'ONLINE' ? 'ONLINE' : rawServer === 'CONNECTING' ? 'CONNECTING' : 'OFFLINE')
+    : String(arena?.netStatus || arena?.status || 'offline').toUpperCase();
   refs.statusLine.replaceChildren();
   refs.statusLine.append(el('i', 'arena-dot ' + (status === 'ONLINE' || status === 'HUB' || status === 'LIVE' ? 'is-live' : '')));
   refs.statusLine.append(document.createTextNode('ROOM ' + code.toUpperCase() + ' · ' + status));
   // A blocked network is named on the home screen too, not only in the queue.
-  if (status === 'ERROR' && arena?.error) {
-    refs.statusLine.append(document.createTextNode(' · ' + arena.error));
+  if (server ? rawServer === 'ERROR' && server.error : status === 'ERROR' && arena?.error) {
+    refs.statusLine.append(document.createTextNode(' · ' + (server ? server.error : arena.error)));
   }
 }
 
@@ -1246,12 +1253,17 @@ function showScreen(name) {
   if (name === 'queue' && !queueTicker) {
     queueTicker = setInterval(() => { if (state.active === 'queue') updateQueueClock(); }, 500);
   }
+  if (name !== 'home' && homeTicker) { clearInterval(homeTicker); homeTicker = 0; }
+  if (name === 'home' && !homeTicker) {
+    homeTicker = setInterval(() => { if (state.active === 'home') updateHomeLive(); }, 1000);
+  }
 }
 
 function hideScreens() {
   state.active = '';
   for (const node of Object.values(screens)) node.classList.remove('is-active');
   if (ui) ui.classList.add('is-hidden');
+  if (homeTicker) { clearInterval(homeTicker); homeTicker = 0; }
 }
 
 function syncStatus() {
