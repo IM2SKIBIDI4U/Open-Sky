@@ -24,6 +24,7 @@ export interface Pilot {
   g: number;            // 1 = on the ground
   w: number;            // 1 = walking
   m: string;            // pilot id being ridden with, or empty
+  has: boolean;         // true after the first pose: x, y, z are real
   seen: number;         // server time of the last hello or pose
 }
 
@@ -82,6 +83,7 @@ export class ArenaRoomImpl extends CasualRealtimeRoom<ArenaState> {
         g: before?.g ?? 0,
         w: before?.w ?? 0,
         m: before?.m ?? "",
+        has: before?.has ?? false,
         seen: Date.now(),
       };
       this.markStateChanged();
@@ -100,6 +102,7 @@ export class ArenaRoomImpl extends CasualRealtimeRoom<ArenaState> {
       me.g = payload.g === 1 ? 1 : 0;
       me.w = payload.w === 1 ? 1 : 0;
       me.m = cleanId(payload.m, 16);
+      me.has = true;
       me.seen = Date.now();
       this.markStateChanged();
     });

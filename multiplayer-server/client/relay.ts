@@ -17,6 +17,7 @@ export interface RelayPilot {
   g: number;
   w: number;
   m: string;
+  has?: boolean;
   seen: number;
 }
 
