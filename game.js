@@ -8,7 +8,7 @@ import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeC
 import { createWarfare } from './warfare.js?v=17';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=9';
-import { initPlaneDamage } from './plane-damage.js?v=13';
+import { initPlaneDamage } from './plane-damage.js?v=16';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
 // crash results and slow-motion replay). It is attached at the end of this

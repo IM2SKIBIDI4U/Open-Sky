@@ -7,8 +7,9 @@ A browser crash sandbox in the style of Roblox “Real Plane Damage”, built on
 - **Destructible downtown.** A city slab north of the main airport holds 22 buildings (skyscrapers, office towers and houses), a park with trees, three wind turbines, a suspension bridge and promenade trees. Each target has hit points and a cash reward. Destroyed targets break into physics chunks, raise dust and smoke, and the city crew rebuilds them after 45 seconds.
 - **Soft-body parts.** Every aircraft is split into fuselage, nose, left wing, right wing, tail, engines and landing gear. Damaged parts droop, sag and bend; at zero health they tear off as debris with sparks and smoke, and the flight model loses lift, thrust and control authority. Over-G bends the wings.
 - **Failures menu.** Press `H` (or FAILURES) for engine fire, engine cut-out, engine fall-off, all engines out, heavy controls, left/right wing snap, left/right fuel leak, tail snap and landing gear jam. It also has SURPRISE ME and FIX ALL.
-- **Weather.** Clear, rain, storm with lightning, a moving tornado, snow, blizzard and night. Set it from the menu or in flight with `T` (WEATHER). The tornado throws aircraft around and adds strong wind.
-- **Crash results and slow-motion replay.** Every crash slows down, breaks the aircraft apart, orbits the wreck and opens a crash report with payout, targets down, top speed and airframe damage. REPLAY CRASH opens a free-camera replay of the last seconds in flight and the impact: drag to orbit, wheel or pinch to zoom, scrub the timeline, change speed, rewind 2 seconds, play or pause.
+- **Weather.** Clear, rain, storm with lightning, a moving tornado, snow, blizzard and night. Set it from the menu or in flight with `T` (WEATHER), or cycle it from the replay screen. The tornado throws aircraft around and adds strong wind.
+- **RPD-style HUD.** A top-centre dial cluster shows speed (km/h), altitude (m), power (%) and gear (UP/DOWN with bars). A PvP switch and cash chip sit top right, a control hint list sits on the left on desktop, the airframe and part bars sit top right, and a circular minimap sits on the right.
+- **Crash results and slow-motion replay.** Every crash slows down, breaks the aircraft apart, orbits the wreck and opens a crash overlay: a left card lists each part as intact or LOST, plus payout, buildings down, top speed (km/h), airframe damage and run total; cash with a green `+$` payout shows top right; HANGAR, REPLAY and the blue FLY AGAIN buttons sit bottom right. REPLAY opens a free-camera replay of the last seconds in flight and the impact: `Replay m:ss.s / m:ss.s` timer, timeline with a red crash marker, speeds 0.1× to 2×, TO THE CRASH, WEATHER (cycles), RESPAWN and CLOSE, drag to orbit, wheel or pinch to zoom, Space play or pause.
 - **Hangar.** 29 RPD-named aircraft (26 free, 2 premium, 1 limited event FROST 57), liveries and smoke-trail colours saved per aircraft, and five-level engine, wings and airframe upgrades. Cash is shared with the existing Credits wallet.
 - **Setup.** CASUAL SANDBOX or PVP DOGFIGHT (adds the arena missile rules), airborne approach or runway takeoff, and weather. Progress and preferences use the existing save system.
 
@@ -25,7 +26,7 @@ A browser crash sandbox in the style of Roblox “Real Plane Damage”, built on
 | Failures menu | H |
 | Weather menu | T |
 | Pause | Esc |
-| Replay | Drag orbit, wheel/pinch zoom, Space play/pause, ←/→ step, Esc exit |
+| Replay | Drag orbit, wheel/pinch zoom, Space play/pause, ←/→ step, TO THE CRASH, 0.1×–2× speed, WEATHER cycle, RESPAWN, Esc close |
 | Touch devices | Existing flight stick and pedals stay; HUD buttons give Failures, Weather, Gear and Pause |
 
 ---

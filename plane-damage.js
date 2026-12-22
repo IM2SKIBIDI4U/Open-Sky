@@ -114,6 +114,8 @@ export function initPlaneDamage(engine) {
   let crashT = 0;
   let crashWallStart = 0;
   let crashElapsed = 0;
+  let hudFps = 60;
+  let hudFpsLast = 0;
   let resultsShown = false;
   let holdCrash = false;
   let wreck = null;
@@ -1882,10 +1884,17 @@ export function initPlaneDamage(engine) {
   function updateReplayTimeText() {
     const timeEl = $id('rpd-replay-time');
     if (!timeEl) return;
-    const show = (t) => (t >= 0 ? '+' : '') + t.toFixed(2);
-    const rel = replay.t - replay.start;
-    const total = replay.end - replay.start;
-    timeEl.textContent = show(rel) + ' / ' + total.toFixed(2) + 's';
+    const fmt = (t) => {
+      const v = Math.max(0, t);
+      const m = Math.floor(v / 60);
+      const s = v - m * 60;
+      return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1);
+    };
+    timeEl.textContent = fmt(replay.t - replay.start) + ' / ' + fmt(replay.end - replay.start);
+  }
+  function updateReplayWeatherLabel() {
+    const btn = $id('rpd-replay-weather');
+    if (btn) btn.textContent = '☁ ' + weatherLabel();
   }
   function updateReplayPlayLabel() {
     const btn = $id('rpd-replay-play');
@@ -1929,16 +1938,23 @@ export function initPlaneDamage(engine) {
     replay.end = replay.frames[replay.frames.length - 1].t;
     replay.t = replay.start;
     replay.playing = true;
-    replay.speed = 0.5;
+    replay.speed = 1;
+    replay.chase = false;
     replay.theta = crashOrbit.theta + 0.45;
-    replay.phi = 0.34;
-    replay.dist = 29;
+    replay.phi = 0.3;
+    replay.dist = 18;
     if (crashInfo) replay.target.set(crashInfo.x, crashInfo.y + 1, crashInfo.z);
     replay.focus.copy(replay.target);
     replay.pinch = 0;
     const range = $id('rpd-replay-range');
     if (range) { range.max = String(Math.max(1, Math.round((replay.end - replay.start) * 1000))); range.value = '0'; }
     document.querySelectorAll('#rpd-replay [data-speed]').forEach((b) => b.classList.toggle('active', Number(b.dataset.speed) === replay.speed));
+    const mark = $id('rpd-replay-mark');
+    if (mark) {
+      const frac = typeof replay.crashAt === 'number' ? clamp((replay.crashAt - replay.start) / Math.max(0.001, replay.end - replay.start), 0, 1) : 1;
+      mark.style.left = (frac * 100).toFixed(2) + '%';
+      mark.classList.toggle('hidden', frac <= 0.015);
+    }
     $id('rpd-results')?.classList.add('hidden');
     $id('rpd-replay')?.classList.remove('hidden');
     document.body.classList.add('rpd-replay-active');
@@ -1946,6 +1962,7 @@ export function initPlaneDamage(engine) {
     setHudVisible(false);
     updateReplayPlayLabel();
     updateReplayTimeText();
+    updateReplayWeatherLabel();
     applyReplayFrame(replay.t);
     camera.far = 3400; camera.near = 0.25; camera.fov = baseFov; camera.updateProjectionMatrix();
     updateReplayCamera();
@@ -2054,7 +2071,7 @@ export function initPlaneDamage(engine) {
     if (uiMode !== 'flight' || crashed) return false;
     crashed = true;
     crashReason = String(reason || 'CRASH').toUpperCase();
-    crashT = clock; crashWallStart = performance.now(); crashElapsed = 0; resultsShown = false;
+    crashT = clock; replay.crashAt = clock; crashWallStart = performance.now(); crashElapsed = 0; resultsShown = false;
     const info = engine.freezeFlight();
     info.reason = crashReason;
     crashInfo = info;
@@ -2256,23 +2273,26 @@ export function initPlaneDamage(engine) {
     const set = (id, text) => { const e = $id(id); if (e) e.textContent = text; };
     set('rpd-res-cash', '+$' + crashPay.toLocaleString());
     set('rpd-res-buildings', String(flightStats.buildings));
-    set('rpd-res-speed', Math.round(flightStats.topSpeed || Math.abs(info.speed * 1.94 || 0)) + ' KT');
+    set('rpd-res-speed', Math.round(flightStats.topSpeed || Math.abs((info.speed || 0) * 3.6)) + ' km/h');
     set('rpd-res-damage', hullPct + '%');
     set('rpd-res-total', '$' + flightStats.cash.toLocaleString());
     set('rpd-res-reason', crashReason);
+    set('rpd-res-cashchip', '$' + engine.getCredits().toLocaleString());
+    set('rpd-res-pop', '+$' + crashPay.toLocaleString());
+    $id('rpd-res-pvp')?.classList.toggle('on', prefs.mode === 'pvp');
     const partsEl = $id('rpd-res-part');
     if (partsEl) {
       const rows = [
-        ['FUSELAGE', detached.has('fuselage') ? 0 : parts.fuselage.hp],
-        ['LEFT WING', detached.has('wingL') ? 0 : parts.wingL.hp],
-        ['RIGHT WING', detached.has('wingR') ? 0 : parts.wingR.hp],
-        ['TAIL', detached.has('tail') ? 0 : parts.tail.hp],
-        ['ENGINES', averageEngineHealth()],
-        ['GEAR', failures.gearLost ? 0 : parts.gear.hp]
+        ['Airframe', detached.has('fuselage') ? 0 : parts.fuselage.hp],
+        ['Left wing', detached.has('wingL') ? 0 : parts.wingL.hp],
+        ['Right wing', detached.has('wingR') ? 0 : parts.wingR.hp],
+        ['Tail', detached.has('tail') ? 0 : parts.tail.hp],
+        ['Engines', averageEngineHealth()],
+        ['Landing gear', failures.gearLost ? 0 : parts.gear.hp]
       ];
       partsEl.innerHTML = rows.map(([label, hp]) => {
         const dead = hp <= 0.5;
-        return '<span class="' + (dead ? 'dead' : hp < 55 ? 'hurt' : 'ok') + '">' + label + ' · ' + (dead ? 'LOST' : Math.round(hp) + '%') + '</span>';
+        return '<span class="' + (dead ? 'dead' : hp < 55 ? 'hurt' : 'ok') + '"><i>✈</i><b>' + label + '</b><em>' + (dead ? 'LOST' : Math.round(hp) + '%') + '</em></span>';
       }).join('');
     }
     const replayBtn = $id('rpd-res-replay');
@@ -2314,25 +2334,60 @@ export function initPlaneDamage(engine) {
       '  <footer class="rpd-menu-foot">W/S PITCH · A/D ROLL · Q/E YAW · SHIFT/CTRL POWER · 0-9 THROTTLE · G GEAR · H FAILURES · T WEATHER · F RESET · ESC PAUSE · PVP: J CANNON · K MISSILE · V FLARES</footer>',
       '</section>',
       '<div id="rpd-hud" class="rpd-layer hidden">',
-      '  <div class="rpd-hud-tl"><div class="rpd-hud-gauge"><b id="rpd-hud-kt">0</b><small>KT</small></div><div class="rpd-hud-gauge small"><b id="rpd-hud-ft">0</b><small>FT ALT</small></div><canvas id="rpd-minimap" width="360" height="360"></canvas></div>',
-      '  <div class="rpd-hud-tr"><div class="rpd-hud-chip"><small>WEATHER</small><b id="rpd-hud-weather">CLEAR</b></div><div class="rpd-hud-chip"><small>CASH</small><b id="rpd-hud-cash">$0</b></div><div class="rpd-hud-chip"><small>FLIGHT</small><b id="rpd-hud-mode">CASUAL</b></div></div>',
-      '  <div class="rpd-hud-top"><div class="rpd-gear-badge" id="rpd-hud-gear">GEAR DOWN</div><div class="rpd-power"><small>POWER</small><div class="rpd-power-bar"><i id="rpd-hud-power-fill"></i></div><b id="rpd-hud-power-txt">65%</b></div></div>',
+      '  <div class="rpd-hud-fps"><span id="rpd-hud-fps">60 FPS</span><i>·</i><span id="rpd-hud-weather">CLEAR</span></div>',
+      '  <div class="rpd-hud-tr"><div class="rpd-pvp-pill" id="rpd-hud-pvp"><small>PVP</small><i class="rpd-switch"></i></div><div class="rpd-hud-chip cash"><b id="rpd-hud-cash">$0</b><span class="rpd-plus">+</span></div></div>',
+      '  <div class="rpd-hud-top"><div class="rpd-cluster">',
+      '    <div class="rpd-dial" id="rpd-dial-speed"><b id="rpd-hud-kt">0</b><small>SPEED <em>km/h</em></small></div>',
+      '    <div class="rpd-dial" id="rpd-dial-alt"><b id="rpd-hud-ft">0</b><small>ALT <em>m</em></small></div>',
+      '    <div class="rpd-dial power" id="rpd-power-dial"><b id="rpd-hud-power-txt">65</b><small>POWER <em>%</em></small></div>',
+      '    <div class="rpd-dial gear" id="rpd-hud-gear-dial"><b id="rpd-hud-gear">DOWN</b><small>GEAR</small><div class="rpd-gear-bars"><u></u><u></u><u></u></div></div>',
+      '  </div><div class="rpd-compass"><span id="rpd-hud-mode">CASUAL</span></div></div>',
+      '  <canvas id="rpd-minimap" width="360" height="360"></canvas>',
+      '  <div class="rpd-hud-left">',
+      '    <div class="rpd-hints">',
+      '      <div><kbd>W</kbd><kbd>S</kbd><span>Pitch</span></div>',
+      '      <div><kbd>A</kbd><kbd>D</kbd><span>Roll</span></div>',
+      '      <div><kbd>Q</kbd><kbd>E</kbd><span>Yaw</span></div>',
+      '      <div><kbd>SHIFT</kbd><kbd>CTRL</kbd><span>Power</span></div>',
+      '      <div><kbd>0-9</kbd><span>Throttle</span></div>',
+      '      <div><kbd>G</kbd><span>Gear</span></div>',
+      '      <div><kbd>H</kbd><span>Failures</span></div>',
+      '      <div><kbd>T</kbd><span>Weather</span></div>',
+      '      <div><kbd>ESC</kbd><span>Menu</span></div>',
+      '    </div>',
+      '  </div>',
+      '  <div class="rpd-hud-actions"><button class="rpd-act danger" data-action="failures"><kbd>H</kbd>FAILURES</button><button class="rpd-act" data-action="weather"><kbd>T</kbd>WEATHER</button><button class="rpd-act" data-action="gear"><kbd>G</kbd>GEAR</button><button class="rpd-act" data-action="pause"><kbd>ESC</kbd>PAUSE</button></div>',
       '  <div class="rpd-hud-damage"><div class="rpd-dmg-head"><span>AIRFRAME</span><b id="rpd-hull-val">100%</b></div><div class="rpd-hull-bar"><i id="rpd-hull-fill"></i></div><div id="rpd-parts"></div></div>',
       '  <div id="rpd-feed"></div>',
-      '  <div class="rpd-hud-actions"><button class="rpd-act danger" data-action="failures"><kbd>H</kbd>FAILURES</button><button class="rpd-act" data-action="weather"><kbd>T</kbd>WEATHER</button><button class="rpd-act" data-action="gear"><kbd>G</kbd>GEAR</button><button class="rpd-act" data-action="pause"><kbd>ESC</kbd>PAUSE</button></div>',
       '</div>',
       '<div id="rpd-toast"></div>',
       '<div id="rpd-crash-banner"><b>CRASH</b><span id="rpd-crash-reason"></span><small>IMPACT · BREAKUP · SLOW-MOTION REPLAY</small></div>',
       '<div id="rpd-modal" class="rpd-layer hidden"><div class="rpd-modal-card"><button class="rpd-modal-x" data-action="close-modal" aria-label="Close">✕</button><h3 id="rpd-modal-title"></h3><div id="rpd-modal-body"></div></div></div>',
       '<div id="rpd-pause" class="rpd-layer hidden"><div class="rpd-modal-card rpd-pause-card"><small>FLIGHT PAUSED</small><h3>HOLD IT TOGETHER</h3><p>Weather keeps moving. The city crew keeps rebuilding. Your aircraft is waiting.</p><div class="rpd-pause-btns"><button class="rpd-btn primary" data-action="resume">RESUME</button><button class="rpd-btn" data-action="restart">RESTART FLIGHT</button><button class="rpd-btn" data-action="hangar">HANGAR</button></div></div></div>',
-      '<div id="rpd-results" class="rpd-layer hidden"><div class="rpd-results-card"><small id="rpd-res-reason">CRASH</small><h2>CRASH REPORT</h2><div class="rpd-res-grid">',
-      '  <div><small>CRASH PAYOUT</small><b id="rpd-res-cash">+$0</b></div><div><small>CITY TARGETS DOWN</small><b id="rpd-res-buildings">0</b></div><div><small>TOP SPEED</small><b id="rpd-res-speed">0 KT</b></div><div><small>AIRFRAME DAMAGE</small><b id="rpd-res-damage">0%</b></div></div>',
-      '  <div id="rpd-res-part" class="rpd-res-parts"></div><div class="rpd-res-total"><span>RUN TOTAL</span><b id="rpd-res-total">$0</b></div>',
-      '  <div class="rpd-res-btns"><button id="rpd-res-replay" class="rpd-btn primary big">▶ REPLAY CRASH</button><button id="rpd-res-again" class="rpd-btn big">FLY AGAIN</button><button id="rpd-res-hangar" class="rpd-btn big">HANGAR</button></div></div></div>',
-      '<div id="rpd-replay" class="rpd-layer hidden"><div id="rpd-replay-stage"></div><div class="rpd-replay-hint">DRAG TO ORBIT · WHEEL / PINCH TO ZOOM · SPACE PLAY / PAUSE · ←/→ STEP · ESC EXIT</div><div class="rpd-replay-panel">',
-      '  <button id="rpd-replay-close" class="rpd-btn">◀ EXIT</button><button id="rpd-replay-play" class="rpd-btn primary">❚❚ PAUSE</button><button id="rpd-replay-back" class="rpd-btn">− 2s</button>',
-      '  <div class="rpd-replay-speeds"><button data-speed="0.25">0.25×</button><button data-speed="0.5" class="active">0.5×</button><button data-speed="1">1×</button></div>',
-      '  <input id="rpd-replay-range" type="range" min="0" max="1000" step="1" value="0" aria-label="Replay timeline"><b id="rpd-replay-time">0.00 / 0.00s</b></div></div>'
+      '<div id="rpd-results" class="rpd-layer hidden">',
+      '  <div class="rpd-res-top"><div class="rpd-pvp-pill" id="rpd-res-pvp"><small>PVP</small><i class="rpd-switch"></i></div><div class="rpd-hud-chip cash"><b id="rpd-res-cashchip">$0</b><span class="rpd-plus">+</span></div><em class="rpd-res-pop" id="rpd-res-pop">+$0</em></div>',
+      '  <div class="rpd-results-wrap">',
+      '    <div class="rpd-results-left"><small id="rpd-res-reason">CRASH</small><h2>CRASH REPORT</h2>',
+      '      <div class="rpd-res-listhead">PARTS</div><div id="rpd-res-part" class="rpd-res-list"></div>',
+      '      <div class="rpd-res-grid"><div><small>CRASH PAYOUT</small><b id="rpd-res-cash">+$0</b></div><div><small>BUILDINGS DOWN</small><b id="rpd-res-buildings">0</b></div><div><small>TOP SPEED</small><b id="rpd-res-speed">0 km/h</b></div><div><small>AIRFRAME DAMAGE</small><b id="rpd-res-damage">0%</b></div></div>',
+      '      <div class="rpd-res-total"><span>RUN TOTAL</span><b id="rpd-res-total">$0</b></div>',
+      '    </div>',
+      '    <div class="rpd-res-btns"><button id="rpd-res-hangar" class="rpd-btn big ghost">HANGAR</button><button id="rpd-res-replay" class="rpd-btn big ghost">⟳ REPLAY</button><button id="rpd-res-again" class="rpd-btn primary big">✈ FLY AGAIN</button></div>',
+      '  </div>',
+      '</div>',
+      '<div id="rpd-replay" class="rpd-layer hidden"><div id="rpd-replay-stage"></div>',
+      '  <div class="rpd-replay-head"><b>Replay</b><span id="rpd-replay-time">0:00.0 / 0:00.0</span></div>',
+      '  <div class="rpd-replay-top"><button id="rpd-replay-weather" class="rpd-btn ghost" title="Cycle weather">☁ WEATHER</button><button id="rpd-replay-respawn" class="rpd-btn ghost">⟳ RESPAWN</button><button id="rpd-replay-close" class="rpd-btn ghost">✕ CLOSE</button></div>',
+      '  <div class="rpd-replay-foot">',
+      '    <div class="rpd-replay-track"><div class="rpd-replay-ticks"><i id="rpd-replay-mark" class="hidden"></i></div><input id="rpd-replay-range" type="range" min="0" max="1000" step="1" value="0" aria-label="Replay timeline"></div>',
+      '    <div class="rpd-replay-row">',
+      '      <button id="rpd-replay-play" class="rpd-btn primary">❚❚ PAUSE</button>',
+      '      <div class="rpd-replay-speeds"><button data-speed="0.1">0.1×</button><button data-speed="0.25">1/4×</button><button data-speed="0.5" class="active">1/2×</button><button data-speed="1">1×</button><button data-speed="2">2×</button></div>',
+      '      <button id="rpd-replay-tocrash" class="rpd-btn ghost">⏭ TO THE CRASH</button>',
+      '    </div>',
+      '    <div class="rpd-replay-hint">DRAG ORBIT · WHEEL/PINCH ZOOM · SPACE PLAY/PAUSE · ←/→ STEP · ESC CLOSE</div>',
+      '  </div>',
+      '</div>'
     ].join('');
   }
 
@@ -2632,20 +2687,34 @@ export function initPlaneDamage(engine) {
     if (uiMode !== 'flight' || !currentRig) return;
     const st = stateNow();
     const set = (id, text) => { const e = $id(id); if (e) e.textContent = text; };
-    set('rpd-hud-kt', String(Math.round(Math.abs(st.speedKt) || 0)));
-    set('rpd-hud-ft', String(Math.round((st.altFt || 0) / 10) * 10));
+    const speedKmh = Math.abs(st.speedKt || 0) * 1.852;
+    const altM = (st.altFt || 0) * 0.3048;
+    set('rpd-hud-kt', String(Math.round(speedKmh)));
+    set('rpd-hud-ft', String(Math.round(altM)));
     set('rpd-hud-cash', '$' + engine.getCredits().toLocaleString());
     set('rpd-hud-weather', weatherLabel());
     set('rpd-hud-mode', prefs.mode === 'pvp' ? 'PVP DOGFIGHT' : prefs.start === 'runway' ? 'RUNWAY' : 'CASUAL');
+    $id('rpd-hud-pvp')?.classList.toggle('on', prefs.mode === 'pvp');
+    const nowMs = performance.now();
+    if (hudFpsLast) {
+      hudFps = clamp(hudFps * 0.8 + (1000 / Math.max(1, nowMs - hudFpsLast)) * 0.2, 1, 240);
+      set('rpd-hud-fps', Math.round(hudFps) + ' FPS');
+    }
+    hudFpsLast = nowMs;
+    const setDial = (id, v) => $id(id)?.style.setProperty('--fill', String(Math.round(clamp(v, 0, 100))));
     const gearEl = $id('rpd-hud-gear');
-    if (gearEl) {
-      gearEl.textContent = failures.gearJammed ? 'GEAR JAMMED UP' : failures.gearLost ? 'GEAR LOST' : st.grounded ? 'GEAR DOWN · GROUND' : st.gearDown ? 'GEAR DOWN' : 'GEAR UP';
-      gearEl.classList.toggle('warn', failures.gearJammed || failures.gearLost);
+    const gearDial = $id('rpd-hud-gear-dial');
+    const gearDownNow = !failures.gearJammed && !failures.gearLost && (st.grounded || !!st.gearDown);
+    if (gearEl) gearEl.textContent = failures.gearJammed ? 'JAM' : failures.gearLost ? 'LOST' : gearDownNow ? 'DOWN' : 'UP';
+    if (gearDial) {
+      gearDial.classList.toggle('warn', failures.gearJammed || failures.gearLost);
+      gearDial.classList.toggle('down', gearDownNow);
     }
     const pwr = clamp(Number(st.throttlePct) || 0, 0, 100);
-    const fill = $id('rpd-hud-power-fill');
-    if (fill) fill.style.width = pwr + '%';
-    set('rpd-hud-power-txt', Math.round(pwr) + '%');
+    set('rpd-hud-power-txt', String(Math.round(pwr)));
+    setDial('rpd-power-dial', pwr);
+    setDial('rpd-dial-speed', speedKmh / 850 * 100);
+    setDial('rpd-dial-alt', altM / 1000 * 100);
     const hull = hullHealth();
     const hullVal = $id('rpd-hull-val');
     if (hullVal) hullVal.textContent = Math.round(hull) + '%';
@@ -2817,7 +2886,22 @@ export function initPlaneDamage(engine) {
     $id('rpd-res-hangar')?.addEventListener('click', () => engine.showMenu());
     $id('rpd-replay-close')?.addEventListener('click', closeReplay);
     $id('rpd-replay-play')?.addEventListener('click', toggleReplayPlay);
-    $id('rpd-replay-back')?.addEventListener('click', () => seekReplay(replay.t - 2));
+    $id('rpd-replay-tocrash')?.addEventListener('click', () => { replay.playing = false; seekReplay(replay.end - 0.01); updateReplayPlayLabel(); });
+    $id('rpd-replay-weather')?.addEventListener('click', () => {
+      const ids = WEATHERS.map((w) => w.id);
+      const next = ids[(ids.indexOf(weather.current) + 1) % ids.length];
+      setWeather(next, true);
+      updateReplayWeatherLabel();
+      toast('WEATHER · ' + weatherLabel(), 1400);
+    });
+    $id('rpd-replay-respawn')?.addEventListener('click', () => {
+      if (!replay.active) return;
+      replay.active = false; replay.playing = false;
+      $id('rpd-replay')?.classList.add('hidden');
+      document.body.classList.remove('rpd-replay-active');
+      uiMode = 'results';
+      launchFromMenu();
+    });
     const range = $id('rpd-replay-range');
     if (range) {
       range.addEventListener('pointerdown', () => { replay.scrubbing = true; });
@@ -2959,7 +3043,7 @@ export function initPlaneDamage(engine) {
 
   function launchFromMenu() {
     if (!booted) return;
-    if (uiMode !== 'menu' && uiMode !== 'results' && uiMode !== 'flight') return;
+    if (uiMode !== 'menu' && uiMode !== 'results' && uiMode !== 'flight' && uiMode !== 'replay') return;
     modal = null; pausedForModal = false; closePausePanel();
     cleanupFlightScene();
     resetFlightState();
