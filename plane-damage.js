@@ -149,7 +149,6 @@ export function initPlaneDamage(engine) {
   let fxNormalPool = [];
   let fxAddPool = [];
   let fireLight = null;
-  let crashColumnAcc = 0;
   let afterburners = {};
   const burningSites = [];
   const cityGroundMats = [];
@@ -596,7 +595,6 @@ export function initPlaneDamage(engine) {
 
   function resetCity() {
     burningSites.length = 0;
-    crashColumnAcc = 0;
     for (const t of targets) {
       t.destroyed = false; t.hp = t.maxHp; t.cooldownUntil = 0; t.rebuildAt = 0;
       t.group.visible = true;
@@ -621,8 +619,11 @@ export function initPlaneDamage(engine) {
       group.add(sprite);
       return { sprite, active: false, life: 0, maxLife: 1, vx: 0, vy: 0, vz: 0, s0: 1, s1: 3, color: 0xffffff, opacity: 1, gravity: 0, drag: 1 };
     };
-    for (let i = 0; i < 88; i++) { const e = makeSprite(false); fxNormalPool.push(e); effects.push(e); }
-    for (let i = 0; i < 48; i++) { const e = makeSprite(true); fxAddPool.push(e); effects.push(e); }
+    const tier = fxTier();
+    const normalCount = tier === 'low' ? 56 : tier === 'medium' ? 72 : 88;
+    const addCount = tier === 'low' ? 26 : tier === 'medium' ? 36 : 48;
+    for (let i = 0; i < normalCount; i++) { const e = makeSprite(false); fxNormalPool.push(e); effects.push(e); }
+    for (let i = 0; i < addCount; i++) { const e = makeSprite(true); fxAddPool.push(e); effects.push(e); }
     fireLight = new T.PointLight(0xff7a2a, 0, 90, 1.6);
     fireLight.position.set(0, 0, 0);
     scene.add(fireLight);
@@ -688,15 +689,24 @@ export function initPlaneDamage(engine) {
     }
     if (opts.embers && Math.random() < 0.5) spawnEffect('spark', x, y + 1.0, z, { size: 0.6 });
   }
+  // Effect density follows the chosen graphics quality, so LOW sends fewer
+  // smoke and fire sprites than HIGH or MAX.
+  function fxTier() {
+    try { return engine.getSettings?.().quality || 'high'; } catch { return 'high'; }
+  }
+  function fxDensity() {
+    const q = fxTier();
+    return q === 'low' ? 1.7 : q === 'medium' ? 1.25 : 1;
+  }
   function emitExplosion(pos, severity = 1) {
+    const d = fxDensity();
     spawnEffect('flash', pos.x, pos.y, pos.z, { size: 1.6 + severity * 1.3 });
     spawnEffect('flash', pos.x, pos.y + 0.6, pos.z, { size: 1.0 + severity });
-    for (let i = 0; i < 24; i++) spawnEffect('fire', pos.x, pos.y, pos.z, { spread: 6 + severity * 4, size: 1.1 + severity * 0.7 });
-    for (let i = 0; i < 20; i++) spawnEffect('dark', pos.x, pos.y, pos.z, { spread: 7, size: 1.0 + severity * 0.6 });
-    for (let i = 0; i < 18; i++) spawnEffect('spark', pos.x, pos.y, pos.z, { size: 0.75 });
-    emitDustCloud(pos, 10, 1.1 + severity * 0.4);
+    for (let i = 0, n = Math.round(24 / d); i < n; i++) spawnEffect('fire', pos.x, pos.y, pos.z, { spread: 6 + severity * 4, size: 1.1 + severity * 0.7 });
+    for (let i = 0, n = Math.round(20 / d); i < n; i++) spawnEffect('dark', pos.x, pos.y, pos.z, { spread: 7, size: 1.0 + severity * 0.6 });
+    for (let i = 0, n = Math.round(18 / d); i < n; i++) spawnEffect('spark', pos.x, pos.y, pos.z, { size: 0.75 });
+    emitDustCloud(pos, Math.round(10 / d), 1.1 + severity * 0.4);
     if (fireLight) { fireLight.position.copy(pos); fireLight.intensity = 110 + severity * 110; fireLight.userData.decay = 1; }
-    crashColumnAcc = 0;
   }
   function emitDustCloud(pos, count, size = 1) {
     for (let i = 0; i < count; i++) spawnEffect('dust', pos.x, pos.y, pos.z, { spread: 10 * size, size });
@@ -728,8 +738,9 @@ export function initPlaneDamage(engine) {
       const site = burningSites[i];
       if (clock > site.until) { burningSites.splice(i, 1); continue; }
       site.acc += dt;
-      while (site.acc >= 0.22) {
-        site.acc -= 0.22;
+      const step = 0.22 * fxDensity();
+      while (site.acc >= step) {
+        site.acc -= step;
         emitSmokeColumn(site.x, site.y, site.z, { fire: true, fireChance: 0.4, size: rand(2.2, 1.3) * site.size, radius: 3.2 });
       }
     }
@@ -963,6 +974,9 @@ export function initPlaneDamage(engine) {
   function updateAfterburners() {
     const keys = Object.keys(afterburners);
     if (!keys.length) return;
+    const tier = fxTier();
+    const glowOn = tier !== 'low';
+    const glowK = tier === 'medium' ? 0.72 : 1;
     const live = uiMode === 'flight' && !crashed;
     const st = live ? stateNow() : null;
     const pwr = st ? clamp((Number(st.throttlePct) || 0) / 100, 0, 1) : 0;
@@ -987,14 +1001,26 @@ export function initPlaneDamage(engine) {
       ab.outer.material.opacity = 0.55 + thr * 0.35;
       ab.inner.scale.set(rad * 0.5, rad * 0.5, len * 0.62);
       ab.inner.material.opacity = 0.55 + thr * 0.4;
-      ab.glow.material.opacity = 0.5 + thr * 0.42 * flick;
-      ab.glow.scale.setScalar(ab.r * (3.6 + thr * 3.4) * flick);
+      ab.glow.visible = glowOn;
+      if (glowOn) {
+        ab.glow.material.opacity = (0.5 + thr * 0.42 * flick) * glowK;
+        ab.glow.scale.setScalar(ab.r * (3.6 + thr * 3.4) * flick);
+      }
     }
+  }
+  function disposeAfterburners() {
+    for (const ab of Object.values(afterburners)) {
+      ab.outer.material.dispose();
+      ab.inner.material.dispose();
+      ab.glow.material.dispose();
+      ab.holder.removeFromParent();
+    }
+    afterburners = {};
   }
 
   function buildDamageRig(rig) {
     if (!rig) return;
-    afterburners = {};
+    disposeAfterburners();
     const supplied = rig.userData.suppliedModel || null;
     const builtModel = rig.userData.rpdBuiltModel || null;
     const sameRig = currentRig === rig && partGroups.fuselage;
@@ -1375,7 +1401,8 @@ export function initPlaneDamage(engine) {
       emitDustCloud(s, target.tall ? 14 : target.kind === 'turbine' || target.kind === 'tower' ? 9 : 6, target.tall ? 1.4 : 0.9);
       for (let i = 0; i < (target.tall ? 6 : 3); i++) spawnEffect('fire', s.x, s.y - 2, s.z, { spread: 8, size: 1.2 });
       for (let i = 0; i < 5; i++) spawnEffect('dark', s.x, s.y, s.z, { spread: 8, size: 1.1 });
-      burningSites.push({ x: s.x, y: s.y - target.h * 0.18, z: s.z, until: clock + (target.tall ? 15 : 9), acc: 0, size: target.tall ? 1.15 : 0.8 });
+      // Anchor the fire to the ground at the ruin, not to the impact height.
+      burningSites.push({ x: target.x, y: CITY.deckY + 1.0, z: target.z, until: clock + (target.tall ? 15 : 9), acc: 0, size: target.tall ? 1.15 : 0.8 });
       if (burningSites.length > 24) burningSites.shift();
     }
     if (target.tall) engine.shake?.(0.95); else engine.shake?.(0.45);
@@ -1654,9 +1681,6 @@ export function initPlaneDamage(engine) {
       }
     }
     if (weatherStrike > 0) weatherStrike = Math.max(0, weatherStrike - dt);
-    if (uiMode === 'flight' || uiMode === 'crash') {
-      if (mode !== 'clear' && mode !== 'night') applyWeatherAtmosphere();
-    }
   }
 
   // --- failures ----------------------------------------------------------------
@@ -2373,7 +2397,7 @@ export function initPlaneDamage(engine) {
     updateDebris(simDt);
     // Burning wreck: a tall black smoke column with fire at its base.
     crashFxAcc += dt;
-    if (rig && crashFxAcc >= 0.1) {
+    if (rig && crashFxAcc >= 0.1 * fxDensity()) {
       crashFxAcc = 0;
       const groundY = Math.max(rig.position.y, engine.groundY(rig.position.x, rig.position.z));
       emitSmokeColumn(rig.position.x, groundY + 0.4, rig.position.z, {
@@ -2514,7 +2538,7 @@ export function initPlaneDamage(engine) {
     resultsTime += dt;
     const dense = resultsTime < 9;
     crashFxAcc += dt;
-    if (rig && crashFxAcc >= (dense ? 0.11 : 0.6)) {
+    if (rig && crashFxAcc >= (dense ? 0.11 : 0.6) * fxDensity()) {
       crashFxAcc = 0;
       const groundY = Math.max(rig.position.y, engine.groundY(rig.position.x, rig.position.z));
       emitSmokeColumn(rig.position.x, groundY + 0.4, rig.position.z, {
@@ -3198,8 +3222,7 @@ export function initPlaneDamage(engine) {
     debris.length = 0;
     wreck = null;
     burningSites.length = 0;
-    crashColumnAcc = 0;
-    afterburners = {};
+    disposeAfterburners();
     for (const e of effects) { e.active = false; e.sprite.visible = false; }
     if (fireLight) fireLight.intensity = 0;
     if (currentRig) {
@@ -3403,7 +3426,12 @@ export function initPlaneDamage(engine) {
         } : null,
         afterburners: Object.fromEntries(Object.entries(afterburners).map(([k, a]) => [k, { visible: a.holder.visible, len: +a.outer.scale.z.toFixed(2), rad: +a.outer.scale.x.toFixed(2) }])),
         burningSites: burningSites.length,
-        fxActive: effects.reduce((n, e) => n + (e.active ? 1 : 0), 0)
+        fxActive: effects.reduce((n, e) => n + (e.active ? 1 : 0), 0),
+        fxPool: fxNormalPool.length + fxAddPool.length,
+        weatherLook: {
+          ground: cityGroundMats.length ? '#' + cityGroundMats[0].mat.color.getHexString() : '',
+          glow: +(Object.values(buildingMaterials)[0]?.emissiveIntensity ?? 0).toFixed(2)
+        }
       };
     },
     getTargets() {
