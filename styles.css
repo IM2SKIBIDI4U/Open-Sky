@@ -594,7 +594,7 @@ body.touch-device .flight-touch-config{position:absolute;right:10px;bottom:118px
 body.touch-device .flight-touch-config .flight-touch-pair{display:none}
 body.touch-device .flight-touch-config .ft-button{width:84px;height:46px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff}
 body.touch-device #ft-brake{border-color:#ffb86aaa;color:#ffe3c2}
-body.touch-device #ft-pause{position:fixed;left:10px;bottom:156px;width:84px;height:40px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff;pointer-events:auto}
+body.touch-device #ft-pause{position:absolute;left:10px;bottom:146px;width:84px;height:40px;border-radius:12px;border:2px solid rgba(150,235,255,.62);background:#07141de0;font:800 12px 'DM Sans',sans-serif;letter-spacing:.08em;color:#eafcff;pointer-events:auto}
 body.touch-device .flight-touch-throttle{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 body.touch-device .flight-touch-throttle [data-control="nitro"],
 body.touch-device .flight-touch-throttle [data-control="drift"]{display:none}

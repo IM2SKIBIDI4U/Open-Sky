@@ -1079,15 +1079,17 @@ export function createWarfare(options) {
     return group;
   }
 
+  // Returns true when a missile left the rail, false when it could not fire
+  // (cooldown, empty rack, no pilot or no lock) so callers can show feedback.
   function fireMissile() {
-    if (state.missileCooldown > 0 || state.missileAmmo <= 0) return;
+    if (state.missileCooldown > 0 || state.missileAmmo <= 0) return false;
     const player = getPlayer();
-    if (!player || !player.rig || !player.alive) return;
+    if (!player || !player.rig || !player.alive) return false;
     refreshLock();
     const target = state.lock;
     if (!target) {
       if (onHint) onHint('NO LOCK · POINT THE NOSE AT A SHIP OR FIGHTER', 2400);
-      return;
+      return false;
     }
     state.missileCooldown = 0.9;
     state.missileAmmo--;
@@ -1110,18 +1112,20 @@ export function createWarfare(options) {
     });
     if (playTone) playTone(520, 0.22, 'sawtooth', 0.04);
     if (onWeaponFire) onWeaponFire('missile');
+    return true;
   }
 
   // Countermeasure: one press throws a burst of hot decoys behind the aircraft.
   // Any incoming guided missile that is not already too close loses the lock.
+  // Returns true when a burst went out.
   function deployFlares() {
-    if (!isActive() || isPaused()) return;
+    if (!isActive() || isPaused()) return false;
     const player = getPlayer();
-    if (!player || !player.rig || !player.alive) return;
-    if (state.flareCooldown > 0) return;
+    if (!player || !player.rig || !player.alive) return false;
+    if (state.flareCooldown > 0) return false;
     if (state.flares <= 0) {
       if (onHint) onHint('NO FLARES LEFT', 1400);
-      return;
+      return false;
     }
     state.flares--;
     state.flareCooldown = 0.8;
@@ -1149,6 +1153,7 @@ export function createWarfare(options) {
     }
     if (playTone) playTone(760, 0.14, 'square', 0.03);
     if (onHint) onHint(decoyed ? 'FLARES · MISSILE DECOYED' : 'FLARES DEPLOYED · ' + state.flares + ' LEFT', 1700);
+    return true;
   }
 
   function hitPlayer(amount) {

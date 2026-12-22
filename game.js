@@ -5,10 +5,10 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
-import { createWarfare } from './warfare.js?v=17';
+import { createWarfare } from './warfare.js?v=18';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=9';
-import { initPlaneDamage } from './plane-damage.js?v=34';
+import { initPlaneDamage } from './plane-damage.js?v=36';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
 // crash results and slow-motion replay). It is attached at the end of this
@@ -431,6 +431,8 @@ const skyUniforms = {
   uSunColor: { value: new THREE.Color(0xfff1d6) },
   uSunPower: { value: 1.0 },
   uNight: { value: 0 },
+  uMoonDir: { value: new THREE.Vector3(0.15, 0.8, -0.35).normalize() },
+  uMoonPower: { value: 0 },
   uTime: { value: 0 },
   // The HDR panorama is mixed into the dome while the sun is high, so the sky
   // has real blue depth and sunlit cumulus rather than a flat gradient.
@@ -442,7 +444,7 @@ const skyUniforms = {
   uHdriAzimuth: { value: 0.598 }
 };
 const skyDome = new THREE.Mesh(
-  new THREE.SphereGeometry(140, 48, 28),
+  new THREE.SphereGeometry(140, 64, 40),
   new THREE.ShaderMaterial({
     uniforms: skyUniforms,
     side: THREE.BackSide,
@@ -468,6 +470,8 @@ const skyDome = new THREE.Mesh(
       uniform vec3 uSunColor;
       uniform float uSunPower;
       uniform float uNight;
+      uniform vec3 uMoonDir;
+      uniform float uMoonPower;
       uniform float uTime;
       uniform sampler2D uHdri;
       uniform samplerCube uHdriCube;
@@ -511,43 +515,80 @@ const skyDome = new THREE.Mesh(
         }
         float h = d.y;
         vec3 col;
-        if (h >= 0.0) col = mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.48));
-        else col = mix(uHorizon, uBottom, pow(clamp(-h, 0.0, 1.0), 0.55));
-        float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+        // Three-stop gradient: a deeper zenith, a saturated mid sky and a warm
+        // pale band right at the horizon.
+        if (h >= 0.0) {
+          float up = clamp(h, 0.0, 1.0);
+          vec3 mid = mix(uHorizon, uTop, 0.55) * 1.06;
+          col = mix(uHorizon, mid, smoothstep(0.0, 0.32, up));
+          col = mix(col, uTop, smoothstep(0.18, 0.95, pow(up, 0.8)));
+        } else {
+          col = mix(uHorizon, uBottom, pow(clamp(-h, 0.0, 1.0), 0.55));
+        }
+        vec3 sunDirN = normalize(uSunDir);
+        float sunDot = max(dot(d, sunDirN), 0.0);
         float disc = smoothstep(0.99972, 0.99992, sunDot);
-        float glow = pow(sunDot, 16.0) * 0.28 + pow(sunDot, 90.0) * 0.35;
+        float glow = pow(sunDot, 16.0) * 0.26 + pow(sunDot, 90.0) * 0.38 + pow(sunDot, 480.0) * 0.55;
         float paintedSun = 1.0 - uHdriMix * 0.95;
-        col += uSunColor * (disc * 1.7 + glow) * uSunPower * paintedSun;
+        col += uSunColor * (disc * 1.8 + glow) * uSunPower * paintedSun;
+        // A low sun throws a warm scattering band along the horizon.
+        float lowSun = (1.0 - smoothstep(0.0, 0.5, sunDirN.y)) * smoothstep(-0.05, 0.02, sunDirN.y);
+        col += uSunColor * pow(sunDot, 2.5) * exp(-abs(h) * 5.0) * 0.22 * lowSun * paintedSun;
         // Haze thickens toward the horizon, the way humid sea air does.
-        col = mix(col, uHorizon * 1.02, exp(-abs(h) * 6.5) * 0.18);
+        col = mix(col, uHorizon * 1.04, exp(-abs(h) * 6.5) * 0.20);
         // Soft cloud deck painted on the dome: two octave sets drift with time,
-        // catching the sun colour at low angles and fading out at night.
-        // The procedural clouds are skipped while the HDR panorama covers the
-        // sky: eight noise octaves per pixel cost real frames for pixels that
-        // are about to be replaced anyway.
+        // catching the sun colour at low angles and fading out at night. The
+        // clouds are skipped while the HDR panorama covers the sky (eight noise
+        // octaves per pixel would shade pixels that are replaced anyway) and
+        // LOW uses two noise lookups instead of eight.
         float cloudCover = 0.0;
-        if (h > 0.0 && uHdriMix < 0.999 && uCheap < 0.5) {
+        if (h > 0.0 && uHdriMix < 0.999) {
           vec2 cp = d.xz / (h + 0.22) * 1.15 + vec2(uTime * 0.011, uTime * 0.0045);
-          float f = skyFbm(cp);
-          float detail = skyFbm(cp * 2.6 + vec2(3.7, 1.3));
-          cloudCover = smoothstep(0.55, 0.80, f + detail * 0.14);
+          if (uCheap < 0.5) {
+            float f = skyFbm(cp);
+            float detail = skyFbm(cp * 2.6 + vec2(3.7, 1.3));
+            cloudCover = smoothstep(0.54, 0.79, f + detail * 0.16);
+          } else {
+            // LOW keeps two noise lookups instead of eight so clouds still
+            // drift over the cheap sky without costing the frame budget.
+            float f = skyNoise(cp * 0.9) * 0.64 + skyNoise(cp * 2.2 + vec2(4.3, 1.7)) * 0.36;
+            cloudCover = smoothstep(0.50, 0.72, f);
+          }
           cloudCover *= smoothstep(0.0, 0.16, h) * (1.0 - smoothstep(0.55, 0.95, h) * 0.35);
-          float lit = clamp(0.46 + 0.54 * smoothstep(0.0, 0.5, h) + pow(sunDot, 3.0) * 0.35, 0.0, 1.0);
-          vec3 cloudCol = mix(uHorizon * 0.96, vec3(1.0, 0.99, 0.97), lit);
-          cloudCol = mix(cloudCol, uSunColor * 1.05, pow(sunDot, 5.0) * 0.45);
-          cloudCol *= mix(1.0, 0.35, uNight) * (1.0 - uNight * 0.55);
-          col = mix(col, cloudCol, cloudCover * 0.72);
+          float lit = clamp(0.42 + 0.58 * smoothstep(0.0, 0.5, h) + pow(sunDot, 3.0) * 0.38, 0.0, 1.0);
+          // Shade the underside of each puff and add a silver lining on the
+          // side that faces the sun.
+          vec3 cloudCol = mix(uHorizon * 0.82, vec3(1.0, 0.99, 0.97), lit);
+          cloudCol = mix(cloudCol, uSunColor * 1.12, pow(sunDot, 6.0) * 0.5);
+          cloudCol *= mix(1.0, 0.32, uNight) * (1.0 - uNight * 0.55);
+          col = mix(col, cloudCol, cloudCover * 0.76);
         }
         // Stars come out at night, only above the horizon haze, and only while
         // the painted dome is the visible sky.
-        if (uHdriMix < 0.999 && uCheap < 0.5) {
-          vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(70.0, 46.0);
+        if (uHdriMix < 0.999) {
+          // Stars: a cheap one-cell lookup per pixel, twinkling slowly with
+          // time. They fade near the horizon haze and behind cloud.
+          vec2 starCell = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * vec2(uCheap > 0.5 ? 48.0 : 70.0, uCheap > 0.5 ? 32.0 : 46.0);
           vec2 starId = floor(starCell);
           vec2 starF = fract(starCell) - 0.5;
           float starRnd = fract(sin(dot(starId, vec2(127.1, 311.7))) * 43758.5453);
           vec2 starOff = vec2(fract(starRnd * 13.57), fract(starRnd * 7.31)) - 0.5;
-          float star = smoothstep(0.16, 0.02, length(starF - starOff * 0.55)) * step(0.90, starRnd);
-          col += vec3(0.86, 0.92, 1.0) * star * uNight * smoothstep(0.02, 0.2, h) * 1.8 * (1.0 - cloudCover * 0.85);
+          float star = smoothstep(0.17, 0.02, length(starF - starOff * 0.55)) * step(0.88, starRnd);
+          float twinkle = 0.72 + 0.28 * sin(uTime * 2.1 + starRnd * 43.0);
+          vec3 starCol = mix(vec3(0.80, 0.88, 1.0), vec3(1.0, 0.92, 0.78), fract(starRnd * 5.7));
+          col += starCol * star * twinkle * uNight * smoothstep(0.02, 0.2, h) * 2.1 * (1.0 - cloudCover * 0.9) * (1.0 - uHdriMix);
+          // Moon: a pale disc with soft craters and a cool halo, only at night.
+          if (uMoonPower > 0.001) {
+            vec3 moonDirN = normalize(uMoonDir);
+            float moonDot = max(dot(d, moonDirN), 0.0);
+            float moonDisc = smoothstep(0.99945, 0.99970, moonDot);
+            float moonHalo = pow(moonDot, 180.0) * 0.30 + pow(moonDot, 22.0) * 0.055;
+            float mare = 0.82 + 0.18 * skyNoise(d.xz * 55.0 + d.y * 31.0) * skyNoise(d.xz * 130.0 - 4.0);
+            vec3 moonCol = vec3(0.90, 0.93, 1.0) * mare;
+            float moonVis = uMoonPower * (1.0 - uHdriMix);
+            col += vec3(0.55, 0.66, 0.92) * moonHalo * moonVis;
+            col = mix(col, moonCol, moonDisc * moonVis * (1.0 - cloudCover * 0.75));
+          }
         }
         if (uHdriMix > 0.001) {
           // Equirectangular sky panorama, turned so its sun sits where the live
@@ -561,6 +602,8 @@ const skyDome = new THREE.Mesh(
           vec3 hdriCol = min(texture2D(uHdri, huv).rgb * 0.86, vec3(4.0));
           float warmBand = (1.0 - smoothstep(0.0, 0.30, abs(h))) * (1.0 - uNight) * 0.10;
           hdriCol = mix(hdriCol, hdriCol * uSunColor * 1.12, warmBand);
+          // Soften the join between the panorama and the sea haze.
+          hdriCol = mix(hdriCol, uHorizon * 1.05, (1.0 - smoothstep(0.0, 0.16, abs(h))) * 0.28);
           col = mix(col, hdriCol, uHdriMix);
         }
         gl_FragColor = vec4(col, 1.0);
@@ -2289,10 +2332,16 @@ function mountSuppliedAircraftModel(rig, planeId) {
   if (!source) return;
   const model = fitSuppliedModel(source, groupChildBounds(rig), 'x', true, true, modelPack.aircraftYaw[planeId]);
   if (!model) return;
-  // The flown aircraft stays sharper than parked copies, but its 19k-triangle
-  // import is cut to about a third: the chase camera is far enough that the
-  // silhouette is unchanged and every frame gets the vertex cost back.
-  simplifyModelGeometry(model, 1800);
+  // The flown aircraft stays sharper than parked copies. The 19k-triangle
+  // import is cut to a budget that keeps the curves, gear and cockpit glass
+  // readable from the chase camera; phones keep a little less than desktops.
+  // Multiplayer peer rigs use a smaller budget: a full 20-pilot server must
+  // stay light on the vertex cost of the planes around the player.
+  const ownAircraft = rig === cityPlaneRig;
+  const budget = ownAircraft
+    ? (deviceProfile?.mobile ? 4200 : 7000)
+    : (deviceProfile?.mobile ? 2000 : 3400);
+  simplifyModelGeometry(model, budget);
   for (const child of rig.children) child.visible = false;
   model.name = 'supplied_aircraft';
   rig.add(model);
@@ -4833,6 +4882,7 @@ function applyDynamicLighting() {
   skyUniforms.uSunColor.value.copy(dynamicSunLow).lerp(dynamicSunNoon, highSun);
   skyUniforms.uSunPower.value = daylight * 1.15;
   skyUniforms.uNight.value = nightK;
+  skyUniforms.uMoonPower.value = nightK * 0.95;
   skyDome.visible = true;
   scene.background = dynamicBackground.copy(skyUniforms.uHorizon.value);
   scene.fog.color.copy(skyUniforms.uHorizon.value);
@@ -4846,6 +4896,8 @@ function applyDynamicLighting() {
     sun.color.copy(dynamicMoonColor);
     sun.intensity = 0.7;
   }
+  // The sky disc follows the same direction the moonlight comes from.
+  skyUniforms.uMoonDir.value.copy(dynamicSunDir);
   blendDynamicColor(hemi.color, dynamicHemiDaySky, dynamicHemiDuskSky, dynamicHemiNightSky, dayK, duskK, nightK);
   blendDynamicColor(hemi.groundColor, dynamicHemiDayGround, dynamicHemiDuskGround, dynamicHemiNightGround, dayK, duskK, nightK);
   // The night floor keeps the ground and the aircraft readable instead of
@@ -4951,6 +5003,7 @@ skyFill.color.set(0x9dbcd8);
 if (groundBounce) groundBounce.intensity = 0;
 renderer.toneMappingExposure = GRAPHICS_QUALITY_PRESETS[graphicsQuality].exposure;
 skyUniforms.uNight.value = 0;
+skyUniforms.uMoonPower.value = 0;
 skyUniforms.uSunPower.value = 1;
 skyUniforms.uSunDir.value.set(-18, 30, 14).normalize();
 skyUniforms.uSunColor.value.set(0xfff1d6);
@@ -8738,6 +8791,8 @@ if (citySeaMaterial && citySeaMaterial.uniforms) {
   su.uSkyTop.value.copy(skyUniforms.uTop.value);
   su.uSkyHorizon.value.copy(skyUniforms.uHorizon.value);
   su.uNight.value = skyUniforms.uNight.value;
+  su.uMoonDir.value.copy(skyUniforms.uMoonDir.value);
+  su.uMoonPower.value = skyUniforms.uMoonPower.value;
   if (scene.fog) {
     su.uFogColor.value.copy(scene.fog.color);
     su.uFogNear.value = scene.fog.near;
@@ -8877,49 +8932,71 @@ if (key === 'control') setControl('brake', false);
 });
 window.addEventListener('blur', () => Object.keys(keys).forEach((key) => { keys[key] = false; }));
 const controlButtons = [];
+// Window-wide finger count for the touch buttons and the flight stick below.
+// A finger that rests still on the glass sends no move events, so a held
+// throttle or a held stick deflection must not time out by itself. These
+// touch events say how many fingers are still down; only an empty glass lets
+// the stale-release guards clear a control whose pointerup was dropped.
+const touchInfo = { at: 0, count: 0 };
+for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+  window.addEventListener(type, (event) => {
+    touchInfo.at = performance.now();
+    touchInfo.count = event.touches ? event.touches.length : 0;
+  }, { passive: true, capture: true });
+}
 document.querySelectorAll('[data-control]').forEach((button) => {
 const key = button.dataset.control;
 // Each finger has its own pointer id. The button stays pressed while at least
 // one finger is on it, so two buttons held by two fingers work together and a
 // quick second tap is never cancelled by the first finger lifting.
 const pointers = new Set();
-let lastMoveAt = performance.now();
+const touchPointers = new Set();
+let pressAt = performance.now();
 const setActive = (on) => { setControl(key, on); button.classList.toggle('active', on); };
 const press = (event) => {
 event.preventDefault();
 pointers.add(event.pointerId);
+if (event.pointerType !== 'mouse') touchPointers.add(event.pointerId);
+pressAt = performance.now();
 try { button.setPointerCapture?.(event.pointerId); } catch { /* the button still works */ }
 setActive(true);
 };
 const release = (event) => {
 event?.preventDefault?.();
-if (event && event.pointerId !== undefined) pointers.delete(event.pointerId);
+if (event && event.pointerId !== undefined) { pointers.delete(event.pointerId); touchPointers.delete(event.pointerId); }
 if (pointers.size === 0) setActive(false);
 };
+const releaseAll = () => { pointers.clear(); touchPointers.clear(); setActive(false); };
 button.addEventListener('pointerdown', press);
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 button.addEventListener(type, release);
 }
 // Same lost-release guard as the flight stick below: a held throttle button
-// on an old iPad must not stay pressed when its pointerup is dropped.
+// on an old iPad must not stay pressed when its pointerup is dropped. It only
+// clears the button once the last finger has left the glass.
 const staleCheck = () => {
-  if (pointers.size && performance.now() - lastMoveAt > 450) {
-    pointers.clear();
-    setActive(false);
+  if (!pointers.size || !touchPointers.size) return;
+  const now = performance.now();
+  if (now - pressAt > 250 && touchInfo.at > 0 && touchInfo.count === 0 && now - touchInfo.at > 40) {
+    for (const id of touchPointers) pointers.delete(id);
+    touchPointers.clear();
+    if (pointers.size === 0) setActive(false);
   }
 };
 const markMove = (event) => {
-  lastMoveAt = performance.now();
   // A move with no button down is the lift, even if pointerup was lost.
   if (event.pointerType !== 'mouse' && event.buttons === 0) {
     pointers.delete(event.pointerId);
+    touchPointers.delete(event.pointerId);
     if (pointers.size === 0) setActive(false);
   }
 };
 button.addEventListener('pointermove', markMove);
 button.__staleCheck = staleCheck;
+button.__releaseAll = releaseAll;
 controlButtons.push(button);
 });
+window.addEventListener('blur', () => { for (const button of controlButtons) button.__releaseAll?.(); });
 // Flight joystick: one round stick on the left of the touch controls. Push it
 // up or down to pitch, left or right to bank. Let go and it re-centres.
 const flightStickState = { x: 0, y: 0, nx: 0, ny: 0, active: false, controls: { left: false, right: false, pitchUp: false, pitchDown: false } };
@@ -8931,6 +9008,7 @@ let flightStickMaintain = null;
   const knob = document.getElementById('flight-stick-knob');
   if (!stick) return;
   let pointerId = null;
+  let pointerIsTouch = false;
   // Last pen/touch time and the last finger seen on the screen. Older iPads
   // sometimes drop the pointerup of a finger that was lifted while the game
   // ran slowly, and the stick stayed pushed over. A short missing-finger
@@ -9002,6 +9080,7 @@ let flightStickMaintain = null;
     if (event.pointerType !== 'mouse') lastTouchCount = Math.max(1, lastTouchCount);
     if (pointerId !== null) return;
     pointerId = event.pointerId;
+    pointerIsTouch = event.pointerType !== 'mouse';
     flightStickState.active = true;
     try { stick.setPointerCapture?.(event.pointerId); } catch { /* the stick still follows the finger */ }
     stick.classList.add('is-active');
@@ -9037,7 +9116,13 @@ let flightStickMaintain = null;
     // moment, after the down event has had time to be followed by its own
     // touchstart, means the finger is gone.
     const settled = now - lastPointerDownAt > 250;
-    if (settled && lastTouchAt > 0 && lastTouchCount === 0 && now - lastTouchAt > 40) { releaseStick(); return; }
+    // A touch finger that rests still sends no moves: keep the deflection
+    // while any finger is still on the glass and only re-centre after the last
+    // lift (or when the browser dropped every release event and went quiet).
+    if (pointerIsTouch) {
+      if (settled && lastTouchAt > 0 && lastTouchCount === 0 && now - lastTouchAt > 40) releaseStick();
+      return;
+    }
     if (now - Math.max(lastTouchAt, lastPointerMoveAt) > 450) releaseStick();
   };
 })();
@@ -9523,6 +9608,179 @@ const AIRCRAFT_SHAPES = Object.freeze({
   }
 });
 
+// --- aircraft skin detail ---------------------------------------------------
+// A flat colour skin reads as a plastic toy, however good the silhouette is.
+// These canvas sets add panel seams, rivet rows, access hatches, vent louvres
+// and soft grime to the procedural fleet and the saucer hull. They are built
+// once and shared by every airframe, so no aircraft pays extra load time.
+let aircraftSkinPaints = null;
+function aircraftSkinCanvases() {
+  if (aircraftSkinPaints) return aircraftSkinPaints;
+  const size = 512;
+  const mk = () => { const c = document.createElement('canvas'); c.width = c.height = size; return c; };
+  const color = mk(), bump = mk(), rough = mk();
+  const g = color.getContext('2d'), bg = bump.getContext('2d'), rg = rough.getContext('2d');
+  let seed = 4242;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  g.fillStyle = '#f5f5f3'; g.fillRect(0, 0, size, size);
+  bg.fillStyle = '#b0b0b0'; bg.fillRect(0, 0, size, size);
+  rg.fillStyle = '#d6d6d6'; rg.fillRect(0, 0, size, size); // glossy paint, rough seams
+  // Subtle paint mottling: large soft patches that catch the light unevenly.
+  for (let i = 0; i < 90; i++) {
+    const tone = 234 + Math.floor(rnd() * 20);
+    g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + (tone - 2) + ',.35)';
+    g.fillRect(rnd() * size, rnd() * size, 30 + rnd() * 120, 18 + rnd() * 70);
+  }
+  // Panel seams on a 4 x 4 grid: dark line, light edge, soft bump groove.
+  for (let j = 1; j < 4; j++) {
+    const y = Math.round(j * size / 4);
+    g.fillStyle = 'rgba(64,72,80,.42)'; g.fillRect(0, y, size, 2);
+    g.fillStyle = 'rgba(255,255,255,.4)'; g.fillRect(0, y + 2, size, 1);
+    bg.fillStyle = '#606060'; bg.fillRect(0, y, size, 3);
+    rg.fillStyle = '#9a9a9a'; rg.fillRect(0, y, size, 4);
+  }
+  for (let i = 1; i < 4; i++) {
+    const x = Math.round(i * size / 4);
+    g.fillStyle = 'rgba(64,72,80,.34)'; g.fillRect(x, 0, 2, size);
+    g.fillStyle = 'rgba(255,255,255,.32)'; g.fillRect(x + 2, 0, 1, size);
+    bg.fillStyle = '#606060'; bg.fillRect(x, 0, 3, size);
+    rg.fillStyle = '#9a9a9a'; rg.fillRect(x, 0, 4, size);
+  }
+  // Rivet lines beside every seam.
+  for (const row of [0.25, 0.5, 0.75]) {
+    const y = Math.round(row * size);
+    for (let x = 10; x < size; x += 16) {
+      for (const dy of [-8, -6, 6, 8]) {
+        g.fillStyle = 'rgba(84,90,96,.5)'; g.fillRect(x, y + dy, 2, 2);
+        bg.fillStyle = '#f0f0f0'; bg.fillRect(x, y + dy, 2, 2);
+      }
+    }
+  }
+  for (const col of [0.25, 0.5, 0.75]) {
+    const x = Math.round(col * size);
+    for (let y = 10; y < size; y += 16) {
+      for (const dx of [-8, -6, 6, 8]) {
+        g.fillStyle = 'rgba(84,90,96,.45)'; g.fillRect(x + dx, y, 2, 2);
+        bg.fillStyle = '#f0f0f0'; bg.fillRect(x + dx, y, 2, 2);
+      }
+    }
+  }
+  // Access hatches and louvred vents break the regular grid.
+  for (let k = 0; k < 6; k++) {
+    const x = 34 + Math.floor(rnd() * 4) * 124, y = 26 + Math.floor(rnd() * 4) * 122;
+    const w = 42 + rnd() * 22, h = 24 + rnd() * 15;
+    g.strokeStyle = 'rgba(60,68,76,.55)'; g.lineWidth = 2; g.strokeRect(x, y, w, h);
+    g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(x + 2, y + 2, w - 4, 2);
+    bg.strokeStyle = '#4e4e4e'; bg.lineWidth = 3; bg.strokeRect(x, y, w, h);
+    rg.strokeStyle = '#909090'; rg.lineWidth = 4; rg.strokeRect(x, y, w, h);
+    if (rnd() < 0.6) {
+      for (let ly = y + 5; ly < y + h - 3; ly += 5) {
+        g.fillStyle = 'rgba(48,56,64,.5)'; g.fillRect(x + 5, ly, w - 10, 2);
+        bg.fillStyle = '#e8e8e8'; bg.fillRect(x + 5, ly, w - 10, 2);
+      }
+    }
+  }
+  // A few thin oil streaks.
+  for (let k = 0; k < 10; k++) {
+    const x = rnd() * size, y = rnd() * size, len = 30 + rnd() * 90;
+    const grad = g.createLinearGradient(x, y, x, y + len);
+    grad.addColorStop(0, 'rgba(44,42,38,.28)'); grad.addColorStop(1, 'rgba(44,42,38,0)');
+    g.fillStyle = grad; g.fillRect(x, y, 2 + rnd() * 4, len);
+    rg.fillStyle = 'rgba(120,120,120,.55)'; rg.fillRect(x, y, 3, len * 0.6);
+  }
+  aircraftSkinPaints = { color, bump, rough };
+  return aircraftSkinPaints;
+}
+const aircraftSkinCache = new Map();
+function aircraftSkinMaps(repeatX, repeatY) {
+  const key = repeatX + 'x' + repeatY;
+  if (aircraftSkinCache.has(key)) return aircraftSkinCache.get(key);
+  const src = aircraftSkinCanvases();
+  const make = (canvas, srgb) => {
+    const t = new THREE.CanvasTexture(canvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    return t;
+  };
+  const maps = { map: make(src.color, true), bumpMap: make(src.bump, false), roughnessMap: make(src.rough, false) };
+  aircraftSkinCache.set(key, maps);
+  return maps;
+}
+let saucerSkinCache = null;
+function saucerHullMaps() {
+  if (saucerSkinCache) return saucerSkinCache;
+  const size = 512, cx = size / 2, cy = size / 2;
+  const mk = () => { const c = document.createElement('canvas'); c.width = c.height = size; return c; };
+  const color = mk(), bump = mk(), rough = mk(), metal = mk();
+  const g = color.getContext('2d'), bg = bump.getContext('2d'), rg = rough.getContext('2d'), mg = metal.getContext('2d');
+  let seed = 90210;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  g.fillStyle = '#eef1f4'; g.fillRect(0, 0, size, size);
+  bg.fillStyle = '#b4b4b4'; bg.fillRect(0, 0, size, size);
+  rg.fillStyle = '#a8a8a8'; rg.fillRect(0, 0, size, size);
+  mg.fillStyle = '#d4d4d4'; mg.fillRect(0, 0, size, size);
+  // Brushed metal grain: faint concentric streaks around the hull centre.
+  for (let r = 6; r < cx; r += 2) {
+    const tone = rnd();
+    g.strokeStyle = tone < 0.5 ? 'rgba(255,255,255,.20)' : 'rgba(70,82,94,.10)';
+    g.lineWidth = 1;
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+    if (r % 6 === 0) {
+      rg.strokeStyle = tone < 0.5 ? 'rgba(130,130,130,.55)' : 'rgba(200,200,200,.55)';
+      rg.beginPath(); rg.arc(cx, cy, r, 0, Math.PI * 2); rg.stroke();
+    }
+  }
+  // Concentric hull plate rings: dark seam, light bevel and a row of rivets.
+  for (const rr of [0.13, 0.24, 0.33, 0.40, 0.465]) {
+    const r = rr * size;
+    g.strokeStyle = 'rgba(46,58,70,.62)'; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, r + 2.5, 0, Math.PI * 2); g.stroke();
+    bg.strokeStyle = '#555555'; bg.lineWidth = 4; bg.beginPath(); bg.arc(cx, cy, r, 0, Math.PI * 2); bg.stroke();
+    rg.strokeStyle = '#8a8a8a'; rg.lineWidth = 5; rg.beginPath(); rg.arc(cx, cy, r, 0, Math.PI * 2); rg.stroke();
+    const rivets = Math.round(2 * Math.PI * r / 14);
+    for (let k = 0; k < rivets; k++) {
+      const a = k / rivets * Math.PI * 2;
+      const x = cx + Math.cos(a) * (r + 7), y = cy + Math.sin(a) * (r + 7);
+      g.fillStyle = 'rgba(76,90,102,.55)'; g.beginPath(); g.arc(x, y, 1.6, 0, Math.PI * 2); g.fill();
+      bg.fillStyle = '#f4f4f4'; bg.beginPath(); bg.arc(x, y, 1.8, 0, Math.PI * 2); bg.fill();
+    }
+  }
+  // Radial seams divide the hull into 12 wedge plates.
+  for (let k = 0; k < 12; k++) {
+    const a = k / 12 * Math.PI * 2 + 0.13;
+    const x0 = cx + Math.cos(a) * size * 0.09, y0 = cy + Math.sin(a) * size * 0.09;
+    const x1 = cx + Math.cos(a) * size * 0.5, y1 = cy + Math.sin(a) * size * 0.5;
+    g.strokeStyle = 'rgba(46,58,70,.5)'; g.lineWidth = 2.5; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    bg.strokeStyle = '#5c5c5c'; bg.lineWidth = 3.5; bg.beginPath(); bg.moveTo(x0, y0); bg.lineTo(x1, y1); bg.stroke();
+    rg.strokeStyle = '#8c8c8c'; rg.lineWidth = 4; rg.beginPath(); rg.moveTo(x0, y0); rg.lineTo(x1, y1); rg.stroke();
+  }
+  // Service panels with vent louvres between the rings.
+  for (let k = 0; k < 18; k++) {
+    const a = rnd() * Math.PI * 2, rr = (0.28 + rnd() * 0.17) * size;
+    const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
+    g.save(); g.translate(x, y); g.rotate(a + Math.PI / 2);
+    g.fillStyle = 'rgba(60,74,86,.16)'; g.fillRect(-18, -8, 36, 16);
+    g.strokeStyle = 'rgba(46,58,70,.6)'; g.lineWidth = 2; g.strokeRect(-18, -8, 36, 16);
+    bg.strokeStyle = '#505050'; bg.lineWidth = 3; bg.strokeRect(-18, -8, 36, 16);
+    for (let l = -4; l <= 4; l += 4) { g.fillStyle = 'rgba(38,48,58,.5)'; g.fillRect(-12, l - 1, 24, 2); }
+    rg.fillStyle = '#c2c2c2'; rg.fillRect(-18, -8, 36, 16);
+    g.restore();
+  }
+  // A thin teal index line near the rim.
+  g.strokeStyle = 'rgba(40,150,160,.5)'; g.lineWidth = 5; g.beginPath(); g.arc(cx, cy, size * 0.445, 0, Math.PI * 2); g.stroke();
+  const make = (canvas, srgb) => {
+    const t = new THREE.CanvasTexture(canvas);
+    t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    return t;
+  };
+  saucerSkinCache = { map: make(color, true), bump: make(bump, false), rough: make(rough, false), metal: make(metal, false) };
+  return saucerSkinCache;
+}
+
 function wingPanelGeometry(span, rootChord, tipChord, thickness, sweep) {
   const shape = new THREE.Shape();
   shape.moveTo(0, -rootChord / 2);
@@ -9545,10 +9803,20 @@ function createAircraftModel(options = {}) {
   group.userData.style = style;
   const bodyColor = options.color ?? 0xf2f4f6;
   // Clear coat over the paint is what makes a plane read as painted metal in
-  // the sun: one hard highlight instead of a flat, matte shell.
-  const paint = material(bodyColor, 0.34, 0.32, { clearcoat: 0.55, clearcoatRoughness: 0.18, envMapIntensity: 1.2 });
-  const accent = material(options.accent ?? 0xd8412f, 0.38, 0.28, { clearcoat: 0.45, clearcoatRoughness: 0.22, envMapIntensity: 1.15 });
-  const wingPaint = material(bodyColor, 0.3, 0.42, { side: THREE.DoubleSide, clearcoat: 0.5, clearcoatRoughness: 0.18, envMapIntensity: 1.2 });
+  // the sun: one hard highlight instead of a flat, matte shell. Panel seams,
+  // rivets and hatches come from the shared skin maps, tiled around the
+  // fuselage and stretched across the wings (their UVs are in metres).
+  const skinFuselage = aircraftSkinMaps(3, 2.5);
+  const skinWing = aircraftSkinMaps(0.24, 0.24);
+  const paint = material(bodyColor, 0.46, 0.32, {
+    clearcoat: 0.55, clearcoatRoughness: 0.18, envMapIntensity: 1.2,
+    map: skinFuselage.map, bumpMap: skinFuselage.bumpMap, bumpScale: 0.5, roughnessMap: skinFuselage.roughnessMap
+  });
+  const accent = material(options.accent ?? 0xd8412f, 0.4, 0.28, { clearcoat: 0.45, clearcoatRoughness: 0.22, envMapIntensity: 1.15 });
+  const wingPaint = material(bodyColor, 0.44, 0.4, {
+    side: THREE.DoubleSide, clearcoat: 0.5, clearcoatRoughness: 0.18, envMapIntensity: 1.2,
+    map: skinWing.map, bumpMap: skinWing.bumpMap, bumpScale: 0.45, roughnessMap: skinWing.roughnessMap
+  });
   const glass = new THREE.MeshPhysicalMaterial({
     color: 0x9fc4d6, roughness: 0.05, metalness: 0.05, transparent: true, opacity: 0.5,
     clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.6, side: THREE.DoubleSide
@@ -9562,12 +9830,38 @@ function createAircraftModel(options = {}) {
   // The Visitor flying saucer has its own silhouette: a wide metal disc, a
   // glass dome and a glowing engine ring.
   if (style === 'saucer') {
-    const hull = material(bodyColor, 0.22, 0.72, { clearcoat: 0.65, clearcoatRoughness: 0.12, envMapIntensity: 1.4 });
+    // Plated metal hull: radial board seams, rivet rings and brushed grain from
+    // a canvas set, plus raised ribs and vents so the disc catches the sun
+    // with real edges instead of one smooth surface.
+    const hullSkin = saucerHullMaps();
+    const hull = material(bodyColor, 0.5, 0.78, {
+      clearcoat: 0.6, clearcoatRoughness: 0.14, envMapIntensity: 1.5,
+      map: hullSkin.map, bumpMap: hullSkin.bump, bumpScale: 0.9,
+      roughnessMap: hullSkin.rough, metalnessMap: hullSkin.metal
+    });
+    const trim = material(0x8794a0, 0.3, 0.85, { envMapIntensity: 1.35 });
     const glow = material(options.accent ?? 0x62ffb0, 0.3, 0.4, { emissive: options.accent ?? 0x62ffb0, emissiveIntensity: 1.7 });
     const glowSoft = material(0x9fffe0, 0.25, 0.2, { emissive: 0x62ffb0, emissiveIntensity: 1.1, transparent: true, opacity: 0.75 });
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 4.7, 0.55, 40), hull);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 4.7, 0.55, 48), hull);
     disc.castShadow = true; disc.receiveShadow = true; disc.userData.rpdPart = 'fuselage';
     group.add(disc);
+    const upperRing = new THREE.Mesh(new THREE.TorusGeometry(3.45, 0.085, 8, 48), trim);
+    upperRing.rotation.x = Math.PI / 2; upperRing.position.y = 0.275; upperRing.userData.rpdPart = 'fuselage'; group.add(upperRing);
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * Math.PI * 2 + Math.PI / 12;
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.07, 1.05), trim);
+      rib.position.set(Math.cos(a) * 2.85, 0.285, Math.sin(a) * 2.85);
+      rib.rotation.y = -a + Math.PI / 2;
+      rib.castShadow = true; rib.userData.rpdPart = 'fuselage'; group.add(rib);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2;
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.14, 0.42), trim);
+      vent.position.set(Math.cos(a) * 3.9, 0.06, Math.sin(a) * 3.9);
+      vent.rotation.y = -a + Math.PI / 2;
+      vent.rotation.x = 0.42;
+      vent.userData.rpdPart = 'fuselage'; group.add(vent);
+    }
     const rim = new THREE.Mesh(new THREE.TorusGeometry(4.28, 0.24, 12, 44), glow);
     rim.rotation.x = Math.PI / 2; rim.position.y = -0.02; rim.userData.rpdPart = 'fuselage';
     group.add(rim);
@@ -10768,6 +11062,8 @@ function buildCitySea() {
       uShallow: { value: new THREE.Color(0x1d8c9c) },
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
+      uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
+      uMoonPower: { value: 0 },
       uCheap: { value: graphicsQuality === 'low' ? 1 : 0 },
       uShoreMap: { value: null },
       uMapOrigin: { value: new THREE.Vector2() },
@@ -10798,6 +11094,8 @@ function buildCitySea() {
       uniform vec3 uShallow;
       uniform vec3 uFoam;
       uniform float uNight;
+      uniform vec3 uMoonDir;
+      uniform float uMoonPower;
       uniform float uCheap;
       uniform sampler2D uShoreMap;
       uniform vec2 uMapOrigin;
@@ -10895,6 +11193,9 @@ function buildCitySea() {
         skyRefl = mix(skyRefl, mix(uSkyHorizon, uSkyTop, 0.22), farSea * 0.85);
         float sunAmt = max(dot(R, sunDir), 0.0);
         skyRefl += uSunColor * (pow(sunAmt, 12.0) * 0.22 + pow(sunAmt, 140.0) * 1.6) * uSunPower * (1.0 - farSea * 0.6);
+        // Moonlight lays a cool glitter path across the swell at night.
+        float moonAmt = max(dot(R, normalize(uMoonDir)), 0.0);
+        skyRefl += vec3(0.62, 0.72, 0.94) * (pow(moonAmt, 10.0) * 0.10 + pow(moonAmt, 120.0) * 1.15) * uMoonPower * (1.0 - farSea * 0.6);
         float dim = 1.0 - uNight * 0.72;
         // Broad depth bands keep open water alive between the islands.
         float swell = 0.5 + 0.5 * sin(p.x * 0.0052 + p.y * 0.0071 + 1.3) * sin(p.y * 0.0034 - p.x * 0.0043);
@@ -17338,6 +17639,11 @@ planeDamage = initPlaneDamage({
   onlineLeave: rpdOnlineLeave,
   onlineSend: rpdOnlineSend,
   setWeaponHook: (fn) => { arenaWeaponHook = typeof fn === 'function' ? fn : null; },
+  // Direct weapon controls for touch screens (RPD fire buttons). They call the
+  // same paths the J (gun), K (missile) and V (flares) keys use.
+  setGunHeld: (held) => { const w = ensureWarfare(); if (!w) return false; w.setGunHeld(!!held); return true; },
+  fireMissile: () => { try { return ensureWarfare()?.fireMissile() === true; } catch { return false; } },
+  fireFlares: () => { try { ensureWarfare()?.deployFlares(); return true; } catch { return false; } },
   scanServers: (codes, ms) => netScanPublicServers(codes || PUBLIC_SERVER_CODES, ms || 2400),
   getPublicServers: () => ({ list: PUBLIC_SERVERS.slice(), capacity: MULTIPLAYER_CAPACITY }),
   rebuildAircraft: () => { applySelectedAircraft(); },

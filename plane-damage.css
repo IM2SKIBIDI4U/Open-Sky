@@ -47,7 +47,10 @@ body.rpd-crash::after, body.rpd-replay-active::after { bottom: 0; }
   --rpd-muted: #9aa9b6;
   --rpd-green: #7ee08a;
   --rpd-red: #ff6a58;
-  position: fixed; inset: 0; z-index: 70; pointer-events: none;
+  /* Fills the game frame (#game-shell), not the browser window: on a tablet
+     the shell is centred with letterbox bands, and the HUD must line up with
+     the canvas and the on-screen flight controls inside it. */
+  position: absolute; inset: 0; z-index: 70; pointer-events: none;
   color: #f2f5f8;
   font-family: "Barlow Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
   font-stretch: condensed; letter-spacing: .02em;
@@ -57,6 +60,11 @@ body.rpd-crash::after, body.rpd-replay-active::after { bottom: 0; }
 #rpd-ui *, #rpd-ui *::before, #rpd-ui *::after { box-sizing: border-box; }
 #rpd-ui .hidden { display: none !important; }
 #rpd-ui .rpd-layer { position: absolute; inset: 0; pointer-events: auto; }
+/* The flight HUD and the respawn banner are read-only overlays. Without this
+   rule they inherit pointer-events:auto from .rpd-layer, sit above the
+   on-screen stick and swallow every touch meant for the throttle or fire
+   buttons. Only their own buttons take input (set below). */
+#rpd-ui #rpd-hud, #rpd-ui #rpd-respawn { pointer-events: none; }
 #rpd-ui button { font-family: inherit; }
 #rpd-ui kbd {
   font-family: inherit; font-size: 10px; font-weight: 800; letter-spacing: .08em;
@@ -613,8 +621,8 @@ body.rpd-crash::after, body.rpd-replay-active::after { bottom: 0; }
   .rpd-cash small { display: none; }
   .rpd-cash b { font-size: 16px; }
   .rpd-icon-btn { width: 34px; height: 34px; font-size: 16px; }
-  .rpd-tabs { padding: 0 6px; }
-  .rpd-tab { padding: 10px 11px; font-size: 12.5px; letter-spacing: .12em; }
+  .rpd-tabs { padding: 0 4px; }
+  .rpd-tab { padding: 10px 8px; font-size: 11.5px; letter-spacing: .07em; }
   .rpd-menu-body { padding: 0 12px 16px; }
   .rpd-menu-foot { display: none; }
   .rpd-hero-copy h1 { font-size: clamp(44px, 14vw, 66px); }
@@ -963,4 +971,101 @@ body.touch-device #rpd-hud-actions-hint { display: none; }
   .rpd-map-card { padding: 8px 10px 6px; gap: 5px; }
   #rpd-map-canvas { max-height: 62vh; }
   #rpd-map-legend { display: none; }
+}
+
+/* --- touch layout: phone and tablet flight ---------------------------------- */
+/* The keyboard hints and key names mean nothing on a touch screen, so touch
+   devices get their own HUD. It shares the bottom edge of the game frame with
+   the stick and throttle: PAUSE hides (the stick's own PAUSE button replaces
+   it), the failure / weather / gear buttons move out of the thumbs' way and
+   GUN / MSL / FLR sit beside the flight controls. #rpd-ui now fills
+   #game-shell, so every offset below is measured inside the game frame, also
+   on a tablet where the shell is centred in the page. */
+body.touch-device #rpd-ui .rpd-hud-left { display: none !important; }
+body.touch-device #rpd-ui .rpd-hud-actions {
+  left: 8px; right: auto; bottom: auto; flex-wrap: nowrap;
+  justify-content: flex-start; max-width: none;
+}
+body.touch-device .rpd-hud-actions .rpd-act { min-width: 0; gap: 5px; }
+body.touch-device .rpd-hud-actions .rpd-act[data-action="pause"] { display: none; }
+.rpd-touch-fire { display: none; }
+body.touch-device .rpd-touch-fire {
+  display: flex; position: absolute; gap: 8px; pointer-events: auto;
+}
+body.touch-device .rpd-touch-fire button {
+  appearance: none; -webkit-appearance: none; width: 62px; height: 54px; padding: 0;
+  border-radius: 14px; border: 2px solid rgba(155, 217, 255, .55); background: rgba(7, 20, 29, .95);
+  color: #eafcff; font: 800 12px "DM Sans", sans-serif; letter-spacing: .06em;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .5); cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+}
+body.touch-device .rpd-touch-fire button.active { background: rgba(60, 140, 170, .62); }
+body.touch-device #rpd-ui #rpd-fire-gun { border-color: rgba(255, 125, 106, .8); color: #ffd9d2; }
+body.touch-device #rpd-ui #rpd-fire-msl { border-color: rgba(255, 209, 102, .8); color: #ffeab5; }
+body.touch-device #rpd-ui #rpd-fire-flr { border-color: rgba(117, 228, 239, .8); color: #d8fbff; }
+body.touch-device #rpd-ui #rpd-hud-pvp { min-height: 34px; padding: 7px 11px 7px 13px; gap: 8px; }
+body.touch-device #rpd-ui #rpd-hud-pvp small { font-size: 11.5px; }
+body.touch-device #rpd-ui #rpd-hud-pvp .rpd-switch { width: 36px; height: 19px; }
+body.touch-device #rpd-ui #rpd-hud-pvp .rpd-switch::after { top: 2px; left: 2px; width: 15px; height: 15px; }
+body.touch-device #rpd-ui #rpd-hud-pvp.on .rpd-switch::after { left: 19px; }
+body.rpd-crash .rpd-touch-fire, body.rpd-replay-active .rpd-touch-fire,
+body.rpd-modal-open .rpd-touch-fire, body.paused .rpd-touch-fire { display: none !important; }
+
+/* Upright phones and tablets: dials at the top centre, a compact airframe
+   panel top left and a small map top right under them, actions down the left
+   edge, GUN / MSL / FLR above the throttle and the feed above the fire row. */
+@media (orientation: portrait) {
+  body.touch-device #rpd-ui .rpd-hud-top { top: 42px; }
+  body.touch-device #rpd-ui .rpd-hud-actions { top: 256px; flex-direction: column; gap: 6px; }
+  body.touch-device .rpd-hud-actions .rpd-act { min-height: 38px; padding: 8px 11px; font-size: 11.5px; }
+  body.touch-device .rpd-touch-fire { right: 10px; bottom: 238px; }
+  body.touch-device #rpd-ui #rpd-feed { right: 8px; bottom: 306px; max-width: 232px; }
+  body.touch-device #rpd-ui #rpd-match-hud { top: 256px; }
+  body.touch-device #rpd-ui #rpd-minimap { width: 96px; height: 96px; top: 112px; right: 8px; margin-top: 0; }
+  body.touch-device #rpd-ui .rpd-hud-damage { left: 8px; right: auto; top: 112px; width: 174px; padding: 6px 8px 5px; }
+  body.touch-device .rpd-dmg-head b { font-size: 14px; }
+  body.touch-device .rpd-part { grid-template-columns: 42px minmax(0, 1fr) 30px; font-size: 8.5px; gap: 4px; margin: 2px 0; }
+}
+
+/* Short upright phones (about 700 px tall and less): the airframe panel and
+   map would crowd the controls, so they make room. Actions and feed move up
+   under the top bar, the match card sits under the actions, and the fire row
+   stays just above REV / BRAKE. */
+@media (orientation: portrait) and (max-height: 700px) {
+  body.touch-device #rpd-ui .rpd-hud-damage,
+  body.touch-device #rpd-ui #rpd-minimap { display: none !important; }
+  body.touch-device #rpd-ui .rpd-hud-actions { top: 118px; }
+  body.touch-device #rpd-ui #rpd-feed { top: 118px; right: 8px; bottom: auto; max-width: 220px; }
+  body.touch-device #rpd-ui #rpd-feed .rpd-feed-row:nth-last-child(n+3) { display: none; }
+  body.touch-device #rpd-ui #rpd-match-hud { top: 250px; }
+}
+@media (orientation: portrait) and (max-height: 640px) {
+  body.touch-device #rpd-ui #rpd-match-hud { display: none !important; }
+}
+
+/* Sideways phones and tablets: the bottom corners belong to the stick and the
+   throttle, so GUN / MSL / FLR sit along the bottom between them, the RPD
+   actions run along the top left, the match card sits under the dials and the
+   small map drops below the cash chip. */
+@media (orientation: landscape) {
+  body.touch-device #rpd-ui .rpd-hud-top { top: 6px; }
+  body.touch-device #rpd-ui .rpd-hud-actions { left: 8px; top: 28px; flex-direction: row; gap: 5px; }
+  body.touch-device .rpd-hud-actions .rpd-act { min-height: 32px; padding: 5px 8px; font-size: 10px; }
+  body.touch-device .rpd-touch-fire { right: 150px; bottom: 10px; gap: 6px; }
+  body.touch-device .rpd-touch-fire button { width: 56px; height: 48px; border-radius: 12px; font-size: 11px; }
+  body.touch-device #rpd-ui #rpd-feed { left: 170px; right: auto; bottom: 62px; align-items: flex-start; max-width: 300px; }
+  body.touch-device #rpd-ui #rpd-feed .rpd-feed-row:nth-last-child(n+3) { display: none; }
+  body.touch-device #rpd-ui #rpd-match-hud { top: 92px; }
+  body.touch-device #rpd-ui #rpd-hud-pvp { min-height: 28px; padding: 4px 9px 4px 10px; }
+  body.touch-device #rpd-ui #rpd-minimap { width: 84px; height: 84px; top: 48px; right: 8px; margin-top: 0; }
+  body.touch-device #rpd-ui .rpd-hud-damage { left: 8px; right: auto; top: 70px; width: 174px; padding: 6px 8px 5px; }
+  body.touch-device .rpd-dmg-head b { font-size: 14px; }
+  body.touch-device .rpd-part { grid-template-columns: 42px minmax(0, 1fr) 30px; font-size: 8.5px; gap: 4px; margin: 2px 0; }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  body.touch-device #rpd-ui .rpd-hud-damage { display: none !important; }
+}
+/* Very short landscape screens: the map would sit on REV, so it steps aside. */
+@media (orientation: landscape) and (max-height: 340px) {
+  body.touch-device #rpd-ui #rpd-minimap { display: none !important; }
 }

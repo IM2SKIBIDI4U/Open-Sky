@@ -114,6 +114,7 @@ export function initPlaneDamage(engine) {
   let tab = prefs.tab || 'play';
   let modal = null;                // failures | weather
   let pausedForModal = false;
+  let releaseTouchWeapons = () => {}; // set by bindUi: clears the touch fire buttons
   let currentRig = null;
   let partGroups = {};
   let partBase = {};
@@ -159,6 +160,7 @@ export function initPlaneDamage(engine) {
   const crownMats = [];
   const washMats = [];
   let roofMaterial = null;
+  let rooftopMetalMat = null;
   let chunkMaterials = new Map();
   let nextTargetId = 1;
 
@@ -193,6 +195,7 @@ export function initPlaneDamage(engine) {
 
   // --- helpers ----------------------------------------------------------------
   function stateNow() { return engine.getState(); }
+  function isTouchUi() { return document.body.classList.contains('touch-device'); }
   function creditsNow() { return engine.getCredits(); }
   function isFlightLive() { return uiMode === 'flight' && !crashed; }
 
@@ -286,9 +289,78 @@ export function initPlaneDamage(engine) {
     mg.fillStyle = 'rgb(' + mWall + ',' + mWall + ',' + mWall + ')'; mg.fillRect(0, 0, W, H);
     eg.fillStyle = '#000000'; eg.fillRect(0, 0, W, H);
     bg.fillStyle = '#b4b4b4'; bg.fillRect(0, 0, W, H);
-    // Wall base, rain streaks and grain.
-    g.fillStyle = styleDef.wall; g.fillRect(0, 0, W, H);
-    for (let i = 0; i < 70; i++) {
+    const top = 8, baseH = 30;
+    const usable = H - top - baseH;
+    const rowH = usable / floors;
+    const glassy = styleDef.kind === 'glass' || styleDef.kind === 'dark';
+    const cols = glassy ? 7 : 5;
+    const colW = W / cols;
+    // Wall base: a soft vertical tone shift, then the material of the wall
+    // itself (brick courses, concrete panels, ribbed steel or spandrel bands).
+    const wallGrad = g.createLinearGradient(0, 0, 0, H);
+    wallGrad.addColorStop(0, shadeHex(styleDef.wall, 1.08));
+    wallGrad.addColorStop(0.55, styleDef.wall);
+    wallGrad.addColorStop(1, shadeHex(styleDef.wall, 0.9));
+    g.fillStyle = wallGrad; g.fillRect(0, 0, W, H);
+    if (styleDef.kind === 'brick') {
+      const bh = 5;
+      for (let y = 0, row = 0; y < H; y += bh, row++) {
+        const off = (row % 2) * 7;
+        g.fillStyle = 'rgba(28,18,14,.20)'; g.fillRect(0, y + bh - 1, W, 1);
+        bg.fillStyle = row % 2 ? '#9a9a9a' : '#a6a6a6'; bg.fillRect(0, y + bh - 1, W, 1);
+        for (let x = -off; x < W; x += 14) {
+          if (rng() < 0.5) {
+            const tone = rng() < 0.5 ? 255 : 0;
+            g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',' + (0.03 + rng() * 0.05).toFixed(2) + ')';
+            g.fillRect(x + 1, y + 1, 12, bh - 2);
+          }
+          g.fillStyle = 'rgba(30,20,16,.14)'; g.fillRect(x, y, 1, bh);
+        }
+      }
+    } else if (styleDef.kind === 'concrete') {
+      // Poured concrete panels with joints, tie holes and rain stains.
+      for (let y = 0; y < H; y += 34) {
+        g.fillStyle = 'rgba(20,18,14,.22)'; g.fillRect(0, y, W, 1.5);
+        g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, y + 1.5, W, 1);
+        bg.fillStyle = '#8c8c8c'; bg.fillRect(0, y, W, 2);
+      }
+      for (let x = 0; x < W; x += 64) {
+        g.fillStyle = 'rgba(20,18,14,.18)'; g.fillRect(x, 0, 1.5, H);
+        bg.fillStyle = '#909090'; bg.fillRect(x, 0, 2, H);
+      }
+      for (let i = 0; i < 26; i++) {
+        const x = 10 + rng() * (W - 20), y = 12 + Math.floor(rng() * 14) * 34 + 6;
+        g.fillStyle = 'rgba(28,26,22,.30)'; g.fillRect(x, y, 2.5, 2.5);
+        bg.fillStyle = '#606060'; bg.fillRect(x, y, 3, 3);
+      }
+      for (let i = 0; i < 34; i++) {
+        const x = rng() * W, y = rng() * H * 0.7, len = 30 + rng() * 150;
+        const sg = g.createLinearGradient(x, y, x, y + len);
+        sg.addColorStop(0, 'rgba(40,36,30,.10)'); sg.addColorStop(1, 'rgba(40,36,30,0)');
+        g.fillStyle = sg; g.fillRect(x, y, 1.5 + rng() * 4, len);
+      }
+    } else if (styleDef.kind === 'steel') {
+      // Ribbed steel cladding: narrow vertical ribs with panel joints.
+      for (let x = 0; x < W; x += 8) {
+        g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(x, 0, 2, H);
+        g.fillStyle = 'rgba(0,0,0,.08)'; g.fillRect(x + 5, 0, 1.5, H);
+        bg.fillStyle = '#c2c2c2'; bg.fillRect(x, 0, 2, H);
+      }
+      for (let y = 0; y < H; y += 44) {
+        g.fillStyle = 'rgba(0,0,0,.20)'; g.fillRect(0, y, W, 1.5);
+        bg.fillStyle = '#7a7a7a'; bg.fillRect(0, y, W, 2);
+      }
+    } else {
+      // Curtain wall: spandrel panels between the floors.
+      for (let r = 0; r < floors; r++) {
+        const y0 = top + r * rowH;
+        g.fillStyle = styleDef.spandrel || shadeHex(styleDef.wall, 0.86);
+        g.fillRect(0, y0, W, rowH * 0.2);
+        g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(0, y0, W, 1.5);
+        g.fillStyle = 'rgba(0,0,0,.24)'; g.fillRect(0, y0 + rowH * 0.2 - 1.5, W, 1.5);
+      }
+    }
+    for (let i = 0; i < 80; i++) {
       const x = rng() * W, w = 1 + rng() * 5, top = rng() * H * 0.5, h = H * (0.2 + rng() * 0.8);
       g.fillStyle = rng() < 0.55 ? 'rgba(0,0,0,' + (0.02 + rng() * 0.05).toFixed(3) + ')' : 'rgba(255,255,255,' + (0.02 + rng() * 0.04).toFixed(3) + ')';
       g.fillRect(x, top, w, h);
@@ -297,30 +369,45 @@ export function initPlaneDamage(engine) {
       g.fillStyle = rng() < 0.5 ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.05)';
       g.fillRect(rng() * W, rng() * H, 1 + rng() * 3, 1 + rng() * 2);
     }
-    const top = 8, baseH = 26;
-    const usable = H - top - baseH;
-    const rowH = usable / floors;
-    const glassy = styleDef.kind === 'glass' || styleDef.kind === 'dark';
-    const cols = glassy ? 7 : 5;
-    const colW = W / cols;
-    const rGlass = Math.round(255 * (glassy ? 0.12 : 0.24));
     // Kept below full metal so the towers stay readable on LOW, where there is
     // no environment map to reflect and a pure metal would go black.
+    const rGlass = Math.round(255 * (glassy ? 0.12 : 0.24));
     const mGlass = Math.round(255 * (glassy ? 0.62 : 0.42));
+    const mullion = styleDef.mullion;
     for (let r = 0; r < floors; r++) {
       const y0 = top + r * rowH;
       // Floor slab: a shadow gap under a thin sunlit edge.
-      g.fillStyle = 'rgba(0,0,0,.30)'; g.fillRect(0, y0 + rowH - Math.max(1, rowH * 0.09), W, Math.max(1, rowH * 0.09));
-      g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(0, y0, W, 1);
+      g.fillStyle = 'rgba(0,0,0,.34)'; g.fillRect(0, y0 + rowH - Math.max(1, rowH * 0.09), W, Math.max(1, rowH * 0.09));
+      g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, y0, W, 1);
       bg.fillStyle = '#d6d6d6'; bg.fillRect(0, y0, W, 1);
+      // Every fourth floor gets a projecting string course.
+      if (r > 0 && r % 4 === 0) {
+        g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(0, y0 - 1, W, 2);
+        g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(0, y0 + 1, W, 1.5);
+        bg.fillStyle = '#e4e4e4'; bg.fillRect(0, y0 - 1, W, 2.5);
+      }
+      // Masonry piers between the window columns.
+      if (!glassy) {
+        for (let c = 0; c <= cols; c++) {
+          const px = c * colW - colW * 0.11;
+          g.fillStyle = 'rgba(255,255,255,.07)'; g.fillRect(px, y0 + rowH * 0.12, colW * 0.22, rowH * 0.7);
+          g.fillStyle = 'rgba(0,0,0,.12)'; g.fillRect(px - 1.2, y0 + rowH * 0.12, 1.2, rowH * 0.7);
+          bg.fillStyle = '#c4c4c4'; bg.fillRect(px, y0 + rowH * 0.12, colW * 0.22, rowH * 0.7);
+        }
+      }
       const wh = Math.max(2, rowH * (glassy ? 0.72 : 0.56));
       const y = y0 + rowH * (glassy ? 0.14 : 0.22);
       for (let c = 0; c < cols; c++) {
         const x0 = c * colW;
         const ww = colW * (glassy ? 0.84 : 0.58);
         const x = x0 + (colW - ww) / 2;
-        g.fillStyle = styleDef.mullion;
-        g.fillRect(x - 1.5, y - 1.5, ww + 3, wh + 3);
+        // Frame, recess shadow and a light stone sill under masonry windows.
+        g.fillStyle = mullion;
+        g.fillRect(x - 1.8, y - 1.8, ww + 3.6, wh + 3.6);
+        if (!glassy) {
+          g.fillStyle = 'rgba(0,0,0,.30)'; g.fillRect(x - 2.4, y + wh + 1.8, ww + 4.8, 2);
+          g.fillStyle = shadeHex(styleDef.wall, 1.22); g.fillRect(x - 3, y + wh + 1.6, ww + 6, 1.6);
+        }
         const shade = 0.86 + rng() * 0.24;
         const grad = g.createLinearGradient(x, y, x, y + wh);
         grad.addColorStop(0, shadeHex(styleDef.glassTop, shade));
@@ -328,30 +415,53 @@ export function initPlaneDamage(engine) {
         grad.addColorStop(1, styleDef.glassBottom);
         g.fillStyle = grad;
         g.fillRect(x, y, ww, wh);
-        if (rng() < 0.3 && wh > 4) {
+        if (rng() < 0.34 && wh > 4) {
           // A diagonal sky gleam across part of the glass.
           g.save(); g.beginPath(); g.rect(x, y, ww, wh); g.clip();
-          g.fillStyle = 'rgba(255,255,255,.15)';
+          g.fillStyle = 'rgba(255,255,255,.16)';
           g.beginPath();
           g.moveTo(x + ww * 0.08, y + wh); g.lineTo(x + ww * 0.5, y); g.lineTo(x + ww * 0.78, y); g.lineTo(x + ww * 0.36, y + wh);
           g.closePath(); g.fill(); g.restore();
         }
-        if (rng() < 0.16 && wh > 4) {
+        const lit = rng() < (glassy ? 0.17 : 0.13) && wh > 4;
+        if (!lit && rng() < 0.18 && wh > 4) {
           // Half-drawn blinds break up the regular glass grid.
           const bh = wh * (0.3 + rng() * 0.4);
           g.fillStyle = 'rgba(222,218,204,.5)'; g.fillRect(x, y, ww, bh);
           g.fillStyle = 'rgba(0,0,0,.10)';
           for (let b = y + 1; b < y + bh; b += 2) g.fillRect(x, b, ww, 1);
         }
-        if (rng() < 0.09 && wh > 4) {
+        if (lit) {
+          // Lit rooms: warm lamps, a few cool office lights, and a dark
+          // silhouette of a desk or cabinet in front of the glass.
+          const cool = rng() < 0.22;
           const lg = eg.createLinearGradient(x, y, x, y + wh);
-          lg.addColorStop(0, styleDef.lit); lg.addColorStop(1, 'rgba(255,186,104,.8)');
+          lg.addColorStop(0, cool ? '#d9ecff' : styleDef.lit);
+          lg.addColorStop(1, cool ? 'rgba(150,190,235,.8)' : 'rgba(255,176,92,.82)');
           eg.fillStyle = lg; eg.fillRect(x, y, ww, wh);
-          g.fillStyle = 'rgba(255,226,170,.24)'; g.fillRect(x, y, ww, wh);
+          g.fillStyle = cool ? 'rgba(206,228,250,.30)' : 'rgba(255,226,170,.28)'; g.fillRect(x, y, ww, wh);
+          if (rng() < 0.6 && ww > 8) {
+            const fw = ww * (0.18 + rng() * 0.25), fh = wh * (0.22 + rng() * 0.3);
+            const fx = x + rng() * (ww - fw), fy = y + wh - fh;
+            g.fillStyle = 'rgba(40,34,28,.45)'; g.fillRect(fx, fy, fw, fh);
+            eg.fillStyle = 'rgba(30,22,14,.55)'; eg.fillRect(fx, fy, fw, fh);
+          }
+        } else if (rng() < 0.07 && wh > 4) {
+          // A dark cabinet or screen behind the glass.
+          g.fillStyle = 'rgba(18,26,32,.35)'; g.fillRect(x + ww * 0.1, y + wh * 0.5, ww * 0.8, wh * 0.5);
+        }
+        if (!glassy && rng() < 0.06 && wh > 6) {
+          // Wall air conditioner under the window.
+          g.fillStyle = '#c9ccce'; g.fillRect(x + ww * 0.2, y + wh + 4, ww * 0.6, Math.min(6, rowH * 0.2));
+          g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x + ww * 0.24, y + wh + 5.5, ww * 0.52, 1.5);
         }
         if (glassy || rng() < 0.6) {
-          g.fillStyle = styleDef.mullion;
+          g.fillStyle = mullion;
           g.fillRect(x + ww / 2 - 0.7, y, 1.4, wh);
+        }
+        if (glassy || rng() < 0.5) {
+          g.fillStyle = mullion;
+          g.fillRect(x, y + wh * 0.32, ww, 1);
         }
         rg.fillStyle = 'rgb(' + rGlass + ',' + rGlass + ',' + rGlass + ')'; rg.fillRect(x, y, ww, wh);
         mg.fillStyle = 'rgb(' + mGlass + ',' + mGlass + ',' + mGlass + ')'; mg.fillRect(x, y, ww, wh);
@@ -367,47 +477,92 @@ export function initPlaneDamage(engine) {
         bg.fillStyle = '#a0a0a0'; bg.fillRect(x, top, 2, usable);
       }
     }
-    // Ground floor: darker plinth, glass doors and shop entrances.
+    // Ground floor: darker plinth, glass shopfronts, doors and awnings.
     const by = H - baseH;
     g.fillStyle = styleDef.base; g.fillRect(0, by, W, baseH);
-    g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(0, by, W, 2);
+    g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, by, W, 2);
+    bg.fillStyle = '#8a8a8a'; bg.fillRect(0, by, W, 2);
+    const shopCols = ['#c9583f', '#3d7a8c', '#c79a3e', '#5a7f4a', '#7c5a8f'];
     for (let c = 0; c < 5; c++) {
-      const bx = 14 + c * 48;
-      const litDoor = rng() < 0.35;
-      g.fillStyle = litDoor ? 'rgba(255,232,180,.55)' : 'rgba(72,98,112,.85)';
-      g.fillRect(bx, by + 7, 28, baseH - 9);
-      g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(bx + 13, by + 7, 2, baseH - 9);
-      if (litDoor) { eg.fillStyle = 'rgba(255,214,150,.5)'; eg.fillRect(bx, by + 7, 28, baseH - 9); }
+      const bx = 9 + c * 49;
+      const litDoor = rng() < 0.42;
+      g.fillStyle = litDoor ? 'rgba(255,232,180,.62)' : 'rgba(72,98,112,.88)';
+      g.fillRect(bx, by + 10, 31, baseH - 11);
+      g.fillStyle = 'rgba(255,255,255,.16)'; g.fillRect(bx, by + 10, 31, 2);
+      g.fillStyle = 'rgba(0,0,0,.42)'; g.fillRect(bx + 15, by + 10, 1.6, baseH - 11);
+      if (litDoor) { eg.fillStyle = 'rgba(255,214,150,.55)'; eg.fillRect(bx, by + 10, 31, baseH - 11); }
+      if (rng() < 0.55) {
+        // Striped shop awning over the window.
+        g.fillStyle = shopCols[Math.floor(rng() * shopCols.length)]; g.fillRect(bx - 3, by + 4, 37, 6);
+        g.fillStyle = 'rgba(255,255,255,.35)';
+        for (let sx = bx - 3; sx < bx + 34; sx += 7) g.fillRect(sx + 3, by + 4, 3, 6);
+        g.fillStyle = 'rgba(0,0,0,.3)'; g.fillRect(bx - 3, by + 10, 37, 1.5);
+        bg.fillStyle = '#e0e0e0'; bg.fillRect(bx - 3, by + 4, 37, 6);
+      }
     }
     // Light roof parapet edge.
-    g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(0, 0, W, 3);
+    g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(0, 0, W, 3);
+    bg.fillStyle = '#e8e8e8'; bg.fillRect(0, 0, W, 3);
     const wrap = (canvas, srgb) => {
       const t = new T.CanvasTexture(canvas);
       if (srgb) t.colorSpace = T.SRGBColorSpace;
-      t.anisotropy = 4;
+      t.anisotropy = 8;
       return t;
     };
     return { map: wrap(color, true), bump: wrap(bump, false), rough: wrap(rough, false), metal: wrap(metal, false), emissive: wrap(emis, true) };
   }
 
   const FACADE_STYLES = {
-    glass: { kind: 'glass', seed: 11, wall: '#31485a', mullion: '#a9b8c1', glassTop: '#8fb7d2', glassBottom: '#1f3646', lit: '#ffdc9e', base: '#18242d', rough: 0.55, metal: 0.35, chunk: 0x35566a, crown: 0x8fd4ff },
-    steel: { kind: 'steel', seed: 23, wall: '#778089', mullion: '#c2cad0', glassTop: '#88a3b5', glassBottom: '#263844', lit: '#ffdb92', base: '#39424a', rough: 0.62, metal: 0.4, chunk: 0x87919a, crown: 0xffc36b },
-    concrete: { kind: 'concrete', seed: 37, wall: '#a8a195', mullion: '#cfc9bd', glassTop: '#89a2b1', glassBottom: '#273845', lit: '#ffe4a8', base: '#4b4842', rough: 0.86, metal: 0.06, chunk: 0xa59e93, crown: 0xffe0ad },
-    brick: { kind: 'brick', seed: 53, wall: '#8d5a4a', mullion: '#d2c5b6', glassTop: '#8aa0ad', glassBottom: '#273640', lit: '#ffd48a', base: '#33241f', rough: 0.9, metal: 0.04, chunk: 0x8b5848, crown: 0xff9b6b },
-    dark: { kind: 'dark', seed: 71, wall: '#2f3c48', mullion: '#8b99a3', glassTop: '#7ba3ba', glassBottom: '#1d2f3b', lit: '#ffd27d', base: '#141c22', rough: 0.5, metal: 0.4, chunk: 0x3a4652, crown: 0x9fb6ff }
+    glass: { kind: 'glass', seed: 11, wall: '#31485a', spandrel: '#24394a', mullion: '#a9b8c1', glassTop: '#8fb7d2', glassBottom: '#1f3646', lit: '#ffdc9e', base: '#18242d', rough: 0.55, metal: 0.35, chunk: 0x35566a, crown: 0x8fd4ff },
+    steel: { kind: 'steel', seed: 23, wall: '#778089', spandrel: '#5f686f', mullion: '#c2cad0', glassTop: '#88a3b5', glassBottom: '#263844', lit: '#ffdb92', base: '#39424a', rough: 0.62, metal: 0.4, chunk: 0x87919a, crown: 0xffc36b },
+    concrete: { kind: 'concrete', seed: 37, wall: '#a8a195', spandrel: '#8f887c', mullion: '#cfc9bd', glassTop: '#89a2b1', glassBottom: '#273845', lit: '#ffe4a8', base: '#4b4842', rough: 0.86, metal: 0.06, chunk: 0xa59e93, crown: 0xffe0ad },
+    brick: { kind: 'brick', seed: 53, wall: '#8d5a4a', spandrel: '#74473a', mullion: '#d2c5b6', glassTop: '#8aa0ad', glassBottom: '#273640', lit: '#ffd48a', base: '#33241f', rough: 0.9, metal: 0.04, chunk: 0x8b5848, crown: 0xff9b6b },
+    dark: { kind: 'dark', seed: 71, wall: '#2f3c48', spandrel: '#212d38', mullion: '#8b99a3', glassTop: '#7ba3ba', glassBottom: '#1d2f3b', lit: '#ffd27d', base: '#141c22', rough: 0.5, metal: 0.4, chunk: 0x3a4652, crown: 0x9fb6ff }
   };
 
+  // Tiling roof texture: gravel and bitumen sheets with seams and rain stains.
+  function makeRoofPattern() {
+    const size = 256;
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const g = c.getContext('2d');
+    const rng = makeRng(777);
+    g.fillStyle = '#e2e5e8'; g.fillRect(0, 0, size, size);
+    for (let i = 0; i < 9000; i++) {
+      const t = 176 + Math.floor(rng() * 72);
+      g.fillStyle = 'rgba(' + t + ',' + (t + 2) + ',' + (t + 5) + ',.5)';
+      g.fillRect(rng() * size, rng() * size, 1 + rng() * 1.8, 1 + rng() * 1.8);
+    }
+    for (let i = 0; i < 14; i++) {
+      g.fillStyle = rng() < 0.5 ? 'rgba(80,88,96,.16)' : 'rgba(255,255,255,.12)';
+      g.beginPath(); g.ellipse(rng() * size, rng() * size, 14 + rng() * 40, 10 + rng() * 26, rng() * 3, 0, Math.PI * 2); g.fill();
+    }
+    g.strokeStyle = 'rgba(70,78,86,.36)'; g.lineWidth = 2;
+    for (let y = 0; y <= size; y += 64) { g.beginPath(); g.moveTo(0, y); g.lineTo(size, y); g.stroke(); }
+    g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = 1;
+    for (let y = 2; y <= size; y += 64) { g.beginPath(); g.moveTo(0, y); g.lineTo(size, y); g.stroke(); }
+    g.strokeStyle = 'rgba(70,78,86,.22)'; g.lineWidth = 1.5;
+    for (let x = 0; x <= size; x += 128) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, size); g.stroke(); }
+    const tex = new T.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
+
   function initCityMaterials() {
-    roofMaterial = new T.MeshStandardMaterial({ color: 0x4b535a, roughness: 0.86, metalness: 0.12 });
+    // Roofs: gravel and bitumen sheets, lighter than the walls so the tops of
+    // the towers read from the air.
+    const roofTex = makeRoofPattern();
+    roofMaterial = new T.MeshStandardMaterial({ color: 0x8a9299, roughness: 0.88, metalness: 0.12, map: roofTex, bumpMap: roofTex, bumpScale: 0.3 });
+    rooftopMetalMat = new T.MeshStandardMaterial({ color: 0xb9c2c8, roughness: 0.35, metalness: 0.75, envMapIntensity: 1.2 });
     for (const [name, style] of Object.entries(FACADE_STYLES)) {
       for (const cls of ['tall', 'low']) {
         const maps = makeFacadeMaps(style, cls === 'tall' ? 28 : 6);
         buildingMaterials[name + '_' + cls] = new T.MeshStandardMaterial({
-          map: maps.map, bumpMap: maps.bump, bumpScale: 0.55,
+          map: maps.map, bumpMap: maps.bump, bumpScale: 0.6,
           roughnessMap: maps.rough, roughness: 1, metalnessMap: maps.metal, metalness: 1,
           emissiveMap: maps.emissive, emissive: 0xffffff, emissiveIntensity: 0.12,
-          envMapIntensity: 1.1
+          envMapIntensity: 1.15
         });
       }
       chunkMaterials.set(name, new T.MeshStandardMaterial({ color: style.chunk, roughness: 0.88, metalness: 0.06 }));
@@ -445,16 +600,26 @@ export function initPlaneDamage(engine) {
     const g = c.getContext('2d');
     const rng = makeRng(kind === 'grass' ? 301 : kind === 'asphalt' ? 302 : 303);
     if (kind === 'grass') {
+      // Mown lawn: alternating light and dark stripes, clumps and blade specks.
       g.fillStyle = '#d6d6d6'; g.fillRect(0, 0, size, size);
-      for (let i = 0; i < 90; i++) {
-        const tone = 176 + Math.floor(rng() * 72);
-        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',' + (0.22 + rng() * 0.3).toFixed(2) + ')';
-        g.beginPath(); g.arc(rng() * size, rng() * size, 8 + rng() * 26, 0, Math.PI * 2); g.fill();
+      for (let x = 0; x < size; x += 32) {
+        g.fillStyle = (x / 32) % 2 ? 'rgba(255,255,255,.10)' : 'rgba(0,0,0,.07)';
+        g.fillRect(x, 0, 32, size);
       }
-      for (let i = 0; i < 2600; i++) {
-        const tone = 140 + Math.floor(rng() * 110);
+      for (let i = 0; i < 110; i++) {
+        const tone = 168 + Math.floor(rng() * 82);
+        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',' + (0.22 + rng() * 0.3).toFixed(2) + ')';
+        g.beginPath(); g.arc(rng() * size, rng() * size, 6 + rng() * 24, 0, Math.PI * 2); g.fill();
+      }
+      for (let i = 0; i < 3200; i++) {
+        const tone = 132 + Math.floor(rng() * 120);
         g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.5)';
         g.fillRect(rng() * size, rng() * size, 1, 2 + rng() * 4);
+      }
+      // A few pale flower specks.
+      for (let i = 0; i < 26; i++) {
+        g.fillStyle = rng() < 0.5 ? 'rgba(255,250,220,.55)' : 'rgba(255,226,120,.5)';
+        g.fillRect(rng() * size, rng() * size, 2, 2);
       }
     } else if (kind === 'asphalt') {
       g.fillStyle = '#e0e0e0'; g.fillRect(0, 0, size, size);
@@ -475,26 +640,46 @@ export function initPlaneDamage(engine) {
         g.stroke();
       }
     } else {
-      g.fillStyle = '#dadada'; g.fillRect(0, 0, size, size);
+      // Paving slabs: each slab gets its own tone, with joints, chips and
+      // hairline cracks so the plaza is not one flat grey sheet.
+      g.fillStyle = '#d2d2d2'; g.fillRect(0, 0, size, size);
+      for (let sy = 0; sy < size; sy += 64) {
+        for (let sx = 0; sx < size; sx += 64) {
+          const tone = 196 + Math.floor(rng() * 44);
+          g.fillStyle = 'rgb(' + tone + ',' + tone + ',' + tone + ')';
+          g.fillRect(sx + 2, sy + 2, 60, 60);
+          if (rng() < 0.5) {
+            g.fillStyle = 'rgba(0,0,0,' + (0.03 + rng() * 0.05).toFixed(2) + ')';
+            g.fillRect(sx + 2, sy + 2, 60, 60);
+          }
+        }
+      }
       for (let i = 0; i < 70; i++) {
-        const tone = 178 + Math.floor(rng() * 72);
+        const tone = 170 + Math.floor(rng() * 80);
         g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.22)';
         g.fillRect(rng() * size, rng() * size, 14 + rng() * 44, 14 + rng() * 44);
       }
-      for (let i = 0; i < 5000; i++) {
-        const tone = 158 + Math.floor(rng() * 96);
+      for (let i = 0; i < 6000; i++) {
+        const tone = 150 + Math.floor(rng() * 104);
         g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.45)';
         g.fillRect(rng() * size, rng() * size, 1.3, 1.3);
       }
-      g.strokeStyle = 'rgba(112,112,112,.6)'; g.lineWidth = 2;
+      g.strokeStyle = 'rgba(96,96,96,.7)'; g.lineWidth = 2.5;
       for (let at = 0; at <= size; at += 64) {
         g.beginPath(); g.moveTo(at, 0); g.lineTo(at, size); g.stroke();
         g.beginPath(); g.moveTo(0, at); g.lineTo(size, at); g.stroke();
       }
-      g.strokeStyle = 'rgba(152,152,152,.35)'; g.lineWidth = 1;
+      g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 1;
       for (let at = 64; at <= size; at += 64) {
-        g.beginPath(); g.moveTo(at + 2, 0); g.lineTo(at + 2, size); g.stroke();
-        g.beginPath(); g.moveTo(0, at + 2); g.lineTo(size, at + 2); g.stroke();
+        g.beginPath(); g.moveTo(at + 2.5, 0); g.lineTo(at + 2.5, size); g.stroke();
+        g.beginPath(); g.moveTo(0, at + 2.5); g.lineTo(size, at + 2.5); g.stroke();
+      }
+      g.strokeStyle = 'rgba(84,84,84,.5)'; g.lineWidth = 1;
+      for (let i = 0; i < 4; i++) {
+        let x = rng() * size, y = rng() * size;
+        g.beginPath(); g.moveTo(x, y);
+        for (let k = 0; k < 4; k++) { x += (rng() - 0.5) * 34; y += (rng() - 0.5) * 34; g.lineTo(x, y); }
+        g.stroke();
       }
     }
     const tex = new T.CanvasTexture(c);
@@ -508,6 +693,78 @@ export function initPlaneDamage(engine) {
   function tilePlaneUv(geo, w, h, tile) {
     const uv = geo.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / tile, uv.getY(i) * h / tile);
+    uv.needsUpdate = true;
+    return geo;
+  }
+  // A 12 m wide road tile, 24 m long, with asphalt, worn wheel tracks, tar
+  // seams, white edge lines, dashed lane dividers and a double yellow centre.
+  // alongX draws a road that runs left-right; otherwise it runs up-down.
+  function makeRoadPattern(alongX) {
+    const W = alongX ? 512 : 256, H = alongX ? 256 : 512;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const rng = makeRng(alongX ? 411 : 412);
+    const acrossLen = alongX ? H : W, alongLen = alongX ? W : H;
+    g.fillStyle = '#3c434a'; g.fillRect(0, 0, W, H);
+    // Asphalt grain, aggregate specks and darker tar patches.
+    for (let i = 0; i < 7000; i++) {
+      const t = 48 + Math.floor(rng() * 54);
+      g.fillStyle = 'rgba(' + t + ',' + (t + 5) + ',' + (t + 10) + ',.5)';
+      g.fillRect(rng() * W, rng() * H, 1.4, 1.4);
+    }
+    for (let i = 0; i < 9; i++) {
+      g.fillStyle = rng() < 0.5 ? 'rgba(18,22,26,.22)' : 'rgba(120,128,134,.10)';
+      g.fillRect(rng() * W, rng() * H, 20 + rng() * 70, 14 + rng() * 50);
+    }
+    const acrossPx = (m) => (m + 6) / 12 * acrossLen;
+    const band = (m, widthM, lengthM, startM, colour) => {
+      const p = acrossPx(m), pw = Math.max(1.6, widthM / 12 * acrossLen);
+      const s = startM / 24 * alongLen, l = lengthM / 24 * alongLen;
+      g.fillStyle = colour;
+      if (alongX) g.fillRect(s, p - pw / 2, l, pw); else g.fillRect(p - pw / 2, s, pw, l);
+    };
+    const solid = (m, widthM, colour) => band(m, widthM, 24, 0, colour);
+    // Worn wheel tracks in each lane.
+    for (const lane of [-4.1, -1.7, 1.7, 4.1]) {
+      const p = acrossPx(lane), pw = 0.9 / 12 * acrossLen;
+      g.fillStyle = 'rgba(210,218,224,.055)';
+      if (alongX) g.fillRect(0, p - pw / 2, W, pw); else g.fillRect(p - pw / 2, 0, pw, H);
+    }
+    // Tar seams and cracks under the paint.
+    g.strokeStyle = 'rgba(16,20,24,.55)'; g.lineWidth = 1.6;
+    for (let i = 0; i < 5; i++) {
+      let x = rng() * W, y = rng() * H;
+      g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 5; k++) { x += (rng() - 0.5) * 46; y += (rng() - 0.5) * 46; g.lineTo(x, y); }
+      g.stroke();
+    }
+    // Edge lines, lane dashes and the double yellow centre line.
+    solid(-5.25, 0.16, 'rgba(228,228,222,.85)'); solid(5.25, 0.16, 'rgba(228,228,222,.85)');
+    for (let m = 0; m < 24; m += 6) {
+      band(-2.9, 0.14, 2.7, m, 'rgba(228,228,222,.78)');
+      band(2.9, 0.14, 2.7, m + 3, 'rgba(228,228,222,.78)');
+    }
+    solid(-0.17, 0.12, 'rgba(236,198,78,.9)'); solid(0.17, 0.12, 'rgba(236,198,78,.9)');
+    // Wear: scuff the paint so the lines are not perfectly clean.
+    for (let i = 0; i < 260; i++) {
+      g.fillStyle = 'rgba(58,64,70,.35)';
+      g.fillRect(rng() * W, rng() * H, 1 + rng() * 3, 1 + rng() * 2);
+    }
+    const tex = new T.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
+  // World-sized UVs for a road plane: one tile across the 12 m width and one
+  // tile every 24 m along the road.
+  function roadPlaneUv(geo, w, h, alongX) {
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const u = uv.getX(i), v = uv.getY(i);
+      if (alongX) uv.setXY(i, u * w / 24, v);
+      else uv.setXY(i, u, v * h / 24);
+    }
     uv.needsUpdate = true;
     return geo;
   }
@@ -571,6 +828,9 @@ export function initPlaneDamage(engine) {
       roof.position.y = h + h * 0.17;
       roof.castShadow = true;
       group.add(roof);
+      // Brick chimney with a dark cap on the roof slope.
+      addBoxMesh(group, 1.7, 4.2, 1.7, chunkMaterials.get('brick'), -w * 0.22, h + h * 0.2, -d * 0.1, false);
+      addBoxMesh(group, 2.1, 0.35, 2.1, chunkMaterials.get('roof'), -w * 0.22, h + h * 0.2 + 2.25, -d * 0.1, false);
       addBoxMesh(group, 1.8, 3.2, 0.4, chunkMaterials.get('enemy'), 0, 1.6, d / 2 + 0.15, false);
       addBoxMesh(group, w * 0.22, 2.2, 0.3, chunkMaterials.get('enemy'), w * 0.3, 1.1, d / 2 + 0.15, false);
       void body;
@@ -587,6 +847,9 @@ export function initPlaneDamage(engine) {
         const crownMat = new T.MeshStandardMaterial({ color: 0x9aa5ae, roughness: 0.3, metalness: 0.8, emissive: crownColor, emissiveIntensity: 0 });
         crownMats.push(crownMat);
         addBoxMesh(group, w * 0.79, 0.5, d * 0.79, crownMat, 0, lowerH + upperH - 0.55, 0, false);
+        // Rooftop plant on the upper roof beside the spire.
+        addBoxMesh(group, w * 0.2, 2.4, d * 0.2, rooftopMetalMat, -w * 0.22, lowerH + upperH + 2.6, d * 0.2, false);
+        addBoxMesh(group, w * 0.13, 1.7, d * 0.13, rooftopMetalMat, w * 0.21, lowerH + upperH + 2.25, -d * 0.21, false);
         // Dark glass lighting strip below the cornice, softly lit at night.
         const washMat = new T.MeshStandardMaterial({ color: 0x2c3944, roughness: 0.22, metalness: 0.6, transparent: true, opacity: 0.85, emissive: crownColor, emissiveIntensity: 0 });
         washMats.push(washMat);
@@ -600,7 +863,15 @@ export function initPlaneDamage(engine) {
         group.add(lamp);
       } else {
         addBoxMesh(group, w * 0.86, 1.2, d * 0.86, roofMaterial, 0, h + 0.6, 0);
+        // Rooftop plant: lift housing, stair head and a metal water tank.
         addBoxMesh(group, w * 0.3, 2.6, d * 0.3, chunkMaterials.get('roof'), w * 0.12, h + 2.0, -d * 0.1);
+        addBoxMesh(group, w * 0.16, 1.9, d * 0.16, rooftopMetalMat, -w * 0.26, h + 2.15, d * 0.24);
+        const tank = new T.Mesh(new T.CylinderGeometry(2.0, 2.0, 3.2, 10), rooftopMetalMat);
+        tank.position.set(-w * 0.2, h + 2.8, -d * 0.24);
+        tank.castShadow = true; group.add(tank);
+        const lid = new T.Mesh(new T.ConeGeometry(2.15, 0.9, 10), rooftopMetalMat);
+        lid.position.set(-w * 0.2, h + 4.85, -d * 0.24);
+        group.add(lid);
       }
     }
     const target = {
@@ -620,17 +891,34 @@ export function initPlaneDamage(engine) {
     const h = (8 + rng() * 4) * scale;
     group.position.set(x, CITY.deckY, z);
     const trunkMat = chunkMaterials.get('brick');
-    const trunk = new T.Mesh(new T.CylinderGeometry(0.45 * scale, 0.65 * scale, h * 0.42, 6), trunkMat);
-    trunk.position.y = h * 0.21; trunk.castShadow = true; group.add(trunk);
-    const leafMat = new T.MeshStandardMaterial({ color: rng() > 0.5 ? 0x35643b : 0x2d5a3a, roughness: 0.92 });
-    for (let i = 0; i < 3; i++) {
-      const cone = new T.Mesh(new T.ConeGeometry((3.1 - i * 0.55) * scale, h * 0.34, 7), leafMat);
-      cone.position.y = h * (0.42 + i * 0.19);
-      cone.castShadow = true;
-      group.add(cone);
+    const broadleaf = rng() < 0.55;
+    const trunk = new T.Mesh(new T.CylinderGeometry((broadleaf ? 0.36 : 0.45) * scale, 0.68 * scale, h * (broadleaf ? 0.55 : 0.42), 7), trunkMat);
+    trunk.position.y = h * (broadleaf ? 0.275 : 0.21); trunk.castShadow = true; group.add(trunk);
+    // Two tree shapes keep the parks and the promenade from repeating: rounded
+    // broadleaf crowns in mixed greens and tall dark conifers.
+    const palette = broadleaf ? [0x46753e, 0x3a6a3c, 0x558443, 0x2f6038, 0x628f3e] : [0x2d5a3a, 0x35643b, 0x27503a];
+    const leafMat = new T.MeshStandardMaterial({ color: palette[Math.floor(rng() * palette.length)], roughness: 0.9 });
+    if (broadleaf) {
+      const blobs = [[0, h * 0.78, 0, 3.2], [1.7, h * 0.66, 0.6, 2.3], [-1.5, h * 0.68, -0.8, 2.4], [0.3, h * 0.6, 1.8, 2.1], [-0.4, h * 0.9, 0.4, 2.0]];
+      for (let i = 0; i < blobs.length; i++) {
+        const blob = new T.Mesh(new T.IcosahedronGeometry(blobs[i][3] * scale, 1), leafMat);
+        blob.position.set(blobs[i][0] * scale, blobs[i][1], blobs[i][2] * scale);
+        blob.scale.set(1.06, 0.9, 1.06);
+        blob.rotation.set(rng() * 0.8, rng() * 3, rng() * 0.5);
+        blob.castShadow = true;
+        group.add(blob);
+      }
+    } else {
+      for (let i = 0; i < 4; i++) {
+        const cone = new T.Mesh(new T.ConeGeometry((3.1 - i * 0.5) * scale, h * 0.3, 8), leafMat);
+        cone.position.y = h * (0.4 + i * 0.16);
+        cone.castShadow = true;
+        group.add(cone);
+      }
     }
+    const crownR = (broadleaf ? 2.9 : 2.4) * scale;
     const target = {
-      id: nextTargetId++, kind: 'tree', label: 'TREE', group, x, z, baseY: CITY.deckY, hw: 2.4 * scale, hd: 2.4 * scale,
+      id: nextTargetId++, kind: 'tree', label: 'TREE', group, x, z, baseY: CITY.deckY, hw: crownR, hd: crownR,
       h: h * 0.95, maxHp: 8, hp: 8, reward: 35, style: 'tree', destroyed: false, cooldownUntil: 0, rebuildAt: 0,
       chunks: [], chunkCount: 2, leafMat, seed: Math.floor(rng() * 1e6)
     };
@@ -723,7 +1011,6 @@ export function initPlaneDamage(engine) {
     cityBuilt = true;
     initCityMaterials();
     const paveTex = makeGroundPattern('pave');
-    const asphaltTex = makeGroundPattern('asphalt');
     const grassTex = makeGroundPattern('grass');
     cityGroup = new T.Group();
     cityGroup.name = 'rpd_city';
@@ -756,29 +1043,31 @@ export function initPlaneDamage(engine) {
     for (const z of [CITY.z - CITY.halfD + 4, CITY.z + CITY.halfD - 4]) {
       addBoxMesh(cityGroup, CITY.halfW * 2 - 4, 0.22, 8, edgeMat, CITY.x, CITY.deckY + 0.12, z, false);
     }
-    // Road network: asphalt with speckle, patches and tar seams.
-    const roadMat = new T.MeshStandardMaterial({ color: 0x2f353b, roughness: 0.92, metalness: 0.03, map: asphaltTex, bumpMap: asphaltTex, bumpScale: 0.35 });
-    cityGroundMats.push({ mat: roadMat, base: 0x2f353b, snow: 0x3d454d });
-    const markMat = new T.MeshBasicMaterial({ color: 0xd9c36a });
+    // Road network: asphalt tiles with painted edge lines, lane dashes and a
+    // double yellow centre. The markings are baked into two textures (one for
+    // roads that run along X, one for roads that run along Z) instead of
+    // hundreds of little dash boxes, so the streets look sharp from the air
+    // with no extra draw calls. Snow and weather still tint the shared colour.
+    const roadTexX = makeRoadPattern(true), roadTexZ = makeRoadPattern(false);
+    const roadMatX = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04, map: roadTexX, bumpMap: roadTexX, bumpScale: 0.25 });
+    const roadMatZ = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.04, map: roadTexZ, bumpMap: roadTexZ, bumpScale: 0.25 });
+    cityGroundMats.push({ mat: roadMatX, base: 0xe6eaee, snow: 0xffffff });
+    cityGroundMats.push({ mat: roadMatZ, base: 0xe6eaee, snow: 0xffffff });
     const streetX = [], streetZ = [];
     for (let i = 1; i < CITY.cols; i++) streetX.push(CITY_X0 + i * CITY.lotW + (i - 0.5) * CITY.gap);
     for (let j = 1; j < CITY.rows; j++) streetZ.push(CITY_Z0 + j * CITY.lotD + (j - 0.5) * CITY.gap);
     for (const z of streetZ) {
-      const road = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(CITY.halfW * 2 - 20, 12), CITY.halfW * 2 - 20, 12, 9), roadMat);
+      const roadW = CITY.halfW * 2 - 20;
+      const road = new T.Mesh(roadPlaneUv(new T.PlaneGeometry(roadW, 12), roadW, 12, true), roadMatX);
       road.rotation.x = -Math.PI / 2; road.position.set(CITY.x, CITY.deckY + 0.05, z); road.receiveShadow = true; cityGroup.add(road);
-      for (let x = CITY.x - 240; x < CITY.x + 240; x += 18) {
-        addBoxMesh(cityGroup, 7, 0.03, 0.28, markMat, x, CITY.deckY + 0.08, z, false);
-      }
     }
     for (const x of streetX) {
-      const road = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(12, CITY.halfD * 2 - 20), 12, CITY.halfD * 2 - 20, 9), roadMat);
+      const roadL = CITY.halfD * 2 - 20;
+      const road = new T.Mesh(roadPlaneUv(new T.PlaneGeometry(12, roadL), 12, roadL, false), roadMatZ);
       road.rotation.x = -Math.PI / 2; road.position.set(x, CITY.deckY + 0.045, CITY.z); road.receiveShadow = true; cityGroup.add(road);
-      for (let z = CITY.z - 125; z < CITY.z + 130; z += 18) {
-        addBoxMesh(cityGroup, 0.28, 0.03, 7, markMat, x, CITY.deckY + 0.075, z, false);
-      }
     }
     // Crossroad lead-in from the bridge.
-    const lead = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(13, 52), 13, 52, 9), roadMat);
+    const lead = new T.Mesh(roadPlaneUv(new T.PlaneGeometry(13, 52), 13, 52, false), roadMatZ);
     lead.rotation.x = -Math.PI / 2; lead.position.set(124, CITY.deckY + 0.05, CITY.z - CITY.halfD + 26); lead.receiveShadow = true; cityGroup.add(lead);
 
     // Building lots.
@@ -2841,6 +3130,7 @@ export function initPlaneDamage(engine) {
       '    </div>',
       '  </div>',
       '  <div class="rpd-hud-actions"><button class="rpd-act danger" data-action="failures"><kbd>H</kbd>FAILURES</button><button class="rpd-act" data-action="weather"><kbd>T</kbd>WEATHER</button><button class="rpd-act" data-action="gear"><kbd>G</kbd>GEAR</button><button class="rpd-act" data-action="pause"><kbd>ESC</kbd>PAUSE</button></div>',
+      '  <div class="rpd-touch-fire" id="rpd-touch-fire" aria-label="Fire controls"><button type="button" id="rpd-fire-gun" data-rpd-fire="gun" aria-label="Fire the cannon">GUN</button><button type="button" id="rpd-fire-msl" data-rpd-fire="msl" aria-label="Fire a missile">MSL</button><button type="button" id="rpd-fire-flr" data-rpd-fire="flr" aria-label="Release flares">FLR</button></div>',
       '  <div class="rpd-hud-damage"><div class="rpd-dmg-head"><span>AIRFRAME</span><b id="rpd-hull-val">100%</b></div><div class="rpd-hull-bar"><i id="rpd-hull-fill"></i></div><div id="rpd-parts"></div></div>',
       '  <div id="rpd-feed"></div>',
       '</div>',
@@ -2884,7 +3174,9 @@ export function initPlaneDamage(engine) {
     const root = document.createElement('div');
     root.id = 'rpd-ui';
     root.innerHTML = shellHtml();
-    document.body.appendChild(root);
+    // Inside the game frame, so the HUD lines up with the canvas and the
+    // on-screen flight controls on tablets, where the frame is letterboxed.
+    (document.getElementById('game-shell') || document.body).appendChild(root);
     document.body.classList.add('rpd-active');
   }
 
@@ -3501,7 +3793,7 @@ export function initPlaneDamage(engine) {
     launchFromMenu({ pvp: true, spawn: info.spawn, online: true });
     renderOverlays();
     feed(def.label + ' MATCH · TEAM ' + (info.team === 0 ? 'ALPHA' : 'BRAVO') + ' · FIRST TO 5 KILLS OR 3 MINUTES', 'good');
-    feed('J CANNON · K MISSILE · V FLARES · M WORLD MAP', 'info');
+    feed(isTouchUi() ? 'TAP GUN · MSL · FLR TO FIGHT · M MAP' : 'J CANNON · K MISSILE · V FLARES · M WORLD MAP', 'info');
   }
 
   function launchServerFlight(info) {
@@ -3644,6 +3936,7 @@ export function initPlaneDamage(engine) {
 
   // --- interface: HUD ----------------------------------------------------------
   function setHudVisible(visible) {
+    if (!visible) { try { releaseTouchWeapons(); } catch { /* optional */ } }
     $id('rpd-hud')?.classList.toggle('hidden', !visible);
     document.body.classList.toggle('rpd-flying', !!visible);
   }
@@ -4000,6 +4293,7 @@ export function initPlaneDamage(engine) {
     ).join('') + '</div><div class="rpd-modal-foot"><button class="rpd-btn primary" data-action="close-modal">RESUME FLIGHT</button></div>';
   }
   function openModal(kind, title, html) {
+    try { releaseTouchWeapons(); } catch { /* optional */ }
     if (modal) { $id('rpd-modal')?.classList.add('hidden'); document.body.classList.remove('rpd-modal-open'); modal = null; }
     modal = kind;
     const st = stateNow();
@@ -4032,6 +4326,8 @@ export function initPlaneDamage(engine) {
   function closePausePanel() { $id('rpd-pause')?.classList.add('hidden'); }
   function onPauseChange(paused) {
     if (uiMode !== 'flight') return;
+    // A pause hides the fire row: stop the cannon and drop any held button.
+    if (paused) { try { releaseTouchWeapons(); } catch { /* optional */ } }
     if (paused) showPausePanel(); else closePausePanel();
   }
 
@@ -4073,7 +4369,9 @@ export function initPlaneDamage(engine) {
       if (st.phase === 'server' && st.server) {
         const on = online.setServerArmed(!st.server.armed);
         toast(on ? 'PVP ARMED · GUNS FREE' : 'PVP SAFE · GUNS COLD', 1500);
-        feed(on ? 'PVP ARMED · J CANNON · K MISSILE · V FLARES' : 'PVP SAFE · NO DAMAGE FROM OR TO PILOTS', on ? 'warn' : 'info');
+        feed(on
+          ? (isTouchUi() ? 'PVP ARMED · TAP GUN · MSL · FLR' : 'PVP ARMED · J CANNON · K MISSILE · V FLARES')
+          : 'PVP SAFE · NO DAMAGE FROM OR TO PILOTS', on ? 'warn' : 'info');
         engine.playTone?.(on ? 520 : 320, 0.09, 'sine', 0.03);
         renderHud();
       } else if (st.phase === 'match') {
@@ -4082,6 +4380,72 @@ export function initPlaneDamage(engine) {
         toast('JOIN A PUBLIC SERVER OR A PVP MATCH TO USE PVP', 1700);
       }
     });
+    // Touch fire buttons. GUN repeats while a finger rests on it (the engine
+    // runs the guns every frame from gunHeld), MSL fires one missile per tap
+    // and FLR throws one flare burst. They feed the same cannon, lock and
+    // weapon hook that the J, K and V keys use, so the damage and sounds
+    // against other pilots are identical on a phone and on a computer.
+    let touchGunPointer = null;
+    const releaseTouchGun = () => {
+      if (touchGunPointer === null) return;
+      touchGunPointer = null;
+      $id('rpd-fire-gun')?.classList.remove('active');
+      try { engine.setGunHeld?.(false); } catch { /* optional */ }
+    };
+    releaseTouchWeapons = () => {
+      if (touchGunPointer !== null) {
+        touchGunPointer = null;
+        try { engine.setGunHeld?.(false); } catch { /* optional */ }
+      }
+      $id('rpd-fire-gun')?.classList.remove('active');
+      $id('rpd-fire-msl')?.classList.remove('active');
+      $id('rpd-fire-flr')?.classList.remove('active');
+    };
+    const touchGun = $id('rpd-fire-gun');
+    if (touchGun) {
+      touchGun.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        if (uiMode !== 'flight' || crashed) return;
+        touchGunPointer = e.pointerId;
+        touchGun.classList.add('active');
+        try { touchGun.setPointerCapture?.(e.pointerId); } catch { /* the button still fires */ }
+        try { engine.setGunHeld?.(true); } catch { /* optional */ }
+      });
+      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        touchGun.addEventListener(type, (e) => {
+          if (touchGunPointer === null || e.pointerId === touchGunPointer) releaseTouchGun();
+        });
+      }
+    }
+    for (const [id, kind] of [['rpd-fire-msl', 'missile'], ['rpd-fire-flr', 'flare']]) {
+      const button = $id(id);
+      if (!button) continue;
+      button.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        if (uiMode !== 'flight' || crashed) return;
+        button.classList.add('active');
+        window.setTimeout(() => button.classList.remove('active'), 150);
+        if (kind === 'missile') {
+          const fired = engine.fireMissile ? engine.fireMissile() : false;
+          if (fired === false && (online.state.phase === 'match' || (online.state.phase === 'server' && online.state.server?.armed))) {
+            feed('NO MISSILE LOCK · POINT THE NOSE AT A TARGET', 'warn');
+          }
+        } else {
+          engine.fireFlares?.();
+        }
+      });
+    }
+    window.addEventListener('pointerup', (e) => { if (touchGunPointer !== null && e.pointerId === touchGunPointer) releaseTouchGun(); });
+    window.addEventListener('pointercancel', (e) => { if (touchGunPointer !== null && e.pointerId === touchGunPointer) releaseTouchGun(); });
+    // A dropped pointerup on a slow device still sends touchend: once the last
+    // finger has left the glass the cannon must stop firing.
+    for (const type of ['touchend', 'touchcancel']) {
+      window.addEventListener(type, (e) => {
+        if (touchGunPointer !== null && e.touches && e.touches.length === 0) releaseTouchGun();
+      }, { passive: true });
+    }
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { try { releaseTouchWeapons(); } catch { /* optional */ } } });
+    window.addEventListener('blur', () => { try { releaseTouchWeapons(); } catch { /* optional */ } });
     // Enter sends party chat or joins with a typed party code.
     window.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || !e.target || !e.target.id) return;
@@ -4328,7 +4692,7 @@ export function initPlaneDamage(engine) {
     engine.playTone?.(520, 0.09, 'sine', 0.035);
     if (!onlineFlight) {
       feed(prefs.start === 'runway' ? 'TAKEOFF ROLL · HEAD NORTH TO DOWNTOWN' : 'APPROACH · DOWNTOWN AHEAD', 'info');
-      feed('H FAILURES · T WEATHER · G GEAR', 'info');
+      feed(isTouchUi() ? 'LEFT BUTTONS · FAILURES · WEATHER · GEAR' : 'H FAILURES · T WEATHER · G GEAR', 'info');
     }
   }
 
