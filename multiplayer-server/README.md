@@ -6,7 +6,7 @@ Objects through [Tikron](https://tikron.dev).
 ## What it does
 
 - `ArenaRoom` (party name `arena-room`) is one room per room id
-  (`public-<code>` or `private-<code>-<hash>`). It holds up to 10 pilots, keeps
+  (`public-<code>` or `private-<code>-<hash>`). It holds up to 20 pilots, keeps
   each pilot's callsign, plane and aircraft pose in the room state, and relays
   the arena messages (`a-*`) between the pilots.
 - `Directory` keeps the live pilot count of every public room. `GET /api/rooms`

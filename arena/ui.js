@@ -18,7 +18,7 @@ import {
   joinParty, leaveParty, newPartyRoom, partyRoomCode, setChatAllowed, currentRoom, partyMembers,
   syncRoomData as syncArenaRoom, setInviteRoom, portalInviteLink, setSdkGate, sdkGateOpen, openSdkGate, sdkGateShut,
   openSdkGateQuiet, queueJoin, runJoins, dropJoins
-} from './arena.js?v=25';
+} from './arena.js?v=26';
 import {
   cgIsInstant, cgInviteParams, cgOnJoinRoom, cgOnRoomState,
   cgOnRoomChange, cgChatDisabled, cgWhenReady, cgIsReady,
@@ -224,6 +224,9 @@ function startFlow() {
     return;
   }
   // Join the online hub at once, so the room is open when the player picks a match.
+  // With the Real Plane Damage layer on the page, that layer owns the shared
+  // room connection, so an automatic hub join here must not replace its room.
+  if (window.__rpdLayer) return;
   call(connect, { callsign: pilotCallsign(), planeId: 'skyhawk' });
 }
 

@@ -3,7 +3,7 @@
 // adds combat around it. Every mesh is built from code so it loads fast, and the
 // models use metal and glass materials to sit in the same light as the aircraft.
 import * as THREE from 'three';
-import { mergeGeometries } from './merge-safe.js?v=1';
+import { mergeGeometries } from './merge-safe.js?v=2';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 

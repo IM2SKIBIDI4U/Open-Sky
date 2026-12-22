@@ -12,7 +12,7 @@ A browser crash sandbox in the style of Roblox “Real Plane Damage”, built on
 - **RPD-style HUD.** A top-centre dial cluster shows speed (km/h), altitude (m), power (%) and gear (UP/DOWN with bars). A PvP switch and cash chip sit top right, a control hint list sits on the left on desktop, the airframe and part bars sit top right, and a circular minimap sits on the right.
 - **Crash results and slow-motion replay.** Every crash slows down, breaks the aircraft apart, orbits the wreck and opens a crash overlay: a left card lists each part as intact or LOST, plus payout, buildings down, top speed (km/h), airframe damage and run total; cash with a green `+$` payout shows top right; HANGAR, REPLAY and the blue FLY AGAIN buttons sit bottom right. REPLAY opens a free-camera replay of the last seconds in flight and the impact: `Replay m:ss.s / m:ss.s` timer, timeline with a red crash marker, speeds 0.1× to 2×, TO THE CRASH, WEATHER (cycles), RESPAWN and CLOSE, drag to orbit, wheel or pinch to zoom, Space play or pause.
 - **Hangar.** 29 RPD-named aircraft (26 free, 2 premium, 1 limited event FROST 57), liveries and smoke-trail colours saved per aircraft, and five-level engine, wings and airframe upgrades. Cash is shared with the existing Credits wallet.
-- **Setup.** CASUAL SANDBOX or PVP DOGFIGHT (adds the arena missile rules), airborne approach or runway takeoff, and weather. Progress and preferences use the existing save system.
+- **Play.** PVP DOGFIGHT matchmaking (1v1, 2v2 or 3v3) and PUBLIC SERVERS (10 rooms of 20 pilots: ALPHA to JULIET). Parties let friends fly on one team, with party chat and an invite link (`?party=CODE`). Weather is picked on the Play tab. Progress and preferences use the existing save system.
 
 ### Controls (crash-physics mode)
 
@@ -68,7 +68,7 @@ it back on the runway at once.
 
 ### Online play
 
-Rooms run on the Open Sky Tikron worker (`multiplayer-server/`, deployed at `opensky-rooms.rafay-maq.workers.dev`). If the worker cannot be reached, the game falls back to public MQTT brokers over secure WebSocket. The game joins the online hub by itself when the menu opens, with no sign-in. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers (HiveMQ, ConnectMQ, EMQX and Eclipse Mosquitto). Each room holds ten pilots.
+Rooms run on the Open Sky Tikron worker (`multiplayer-server/`, deployed at `opensky-rooms.rafay-maq.workers.dev`). If the worker cannot be reached, the game falls back to public MQTT brokers over secure WebSocket. The game joins the online hub by itself when the menu opens, with no sign-in. The first broker is the Shiftr public broker on port 443 (`wss://public.cloud.shiftr.io/mqtt`), so it works through school and office proxies that allow only standard HTTPS traffic. If that broker is blocked or down, the game tries other public brokers (HiveMQ, ConnectMQ, EMQX and Eclipse Mosquitto). Each room holds twenty pilots.
 
 Every pilot joins the room `arena-hub`; one deterministic host forms each match, so two clients cannot start competing matches from the same queue. A match is client-authoritative: the pilot who is hit decides the damage and reports its own death. A modified client can still cheat in a match.
 

@@ -8,6 +8,11 @@
 // Everything is reached through the small engine bridge that game.js passes to
 // initPlaneDamage(). No game internals are reached any other way.
 import * as THREE from 'three';
+import { initOnline, MODES } from './rpd-online.js?v=10';
+
+// Marks this page as the Real Plane Damage layer. The older Arena front end
+// reads this flag and does not open its own hub room on the shared socket.
+try { window.__rpdLayer = true; } catch { /* no window (tests) */ }
 
 const CITY = Object.freeze({ x: -20, z: 1015, halfW: 280, halfD: 150, deckY: 5.95, cols: 6, rows: 4, lotW: 56, lotD: 44, gap: 14 });
 const CITY_X0 = CITY.x - (CITY.cols * CITY.lotW + (CITY.cols - 1) * CITY.gap) / 2;
@@ -90,7 +95,20 @@ export function initPlaneDamage(engine) {
   const tempM = new T.Matrix4();
 
   // --- state -----------------------------------------------------------------
-  const prefs = Object.assign({ start: 'air', weather: 'clear', mode: 'casual', tab: 'play' }, loadJson('rpd-prefs', {}));
+  const prefs = Object.assign({ start: 'air', weather: 'clear', mode: 'servers', duel: '1v1', server: 'alpha', tab: 'play' }, loadJson('rpd-prefs', {}));
+  // The old CASUAL SANDBOX mode is gone: its slot is now the public servers.
+  if (prefs.mode !== 'pvp' && prefs.mode !== 'servers') prefs.mode = 'servers';
+  if (!MODES[prefs.duel]) prefs.duel = '1v1';
+  if (typeof prefs.server !== 'string' || !prefs.server) prefs.server = 'alpha';
+  saveJson('rpd-prefs', prefs);
+  let flightOnline = false;        // true while flying a match or a public server
+  let mapData = null;
+  let mapZoomIndex = 0;
+  let mapOpen = false;
+  let mapWasPaused = false;
+  let mapAccum = 0;
+  let queueUiAccum = 0;
+  const MIDI_RANGES = [900, 2300, 4400];
   let uiMode = 'boot';             // boot | menu | flight | crash | results | replay
   let booted = false;
   let tab = prefs.tab || 'play';
@@ -138,6 +156,8 @@ export function initPlaneDamage(engine) {
   const targets = [];
   const targetGrid = new Map();
   let buildingMaterials = {};
+  const crownMats = [];
+  const washMats = [];
   let roofMaterial = null;
   let chunkMaterials = new Map();
   let nextTargetId = 1;
@@ -204,6 +224,21 @@ export function initPlaneDamage(engine) {
     engine.addCredits(value);
   }
 
+  // --- online: matchmaking, parties, public servers ---------------------------
+  // The lobby protocol lives in rpd-online.js. This layer renders it and flies
+  // the match: the hooks below are called from the online state machine.
+  const online = initOnline(engine, {
+    onChange: () => { if (booted) { renderMenu(); renderOverlays(); } },
+    onFeed: (text, tone) => feed(text, tone),
+    onMatchStart: (info) => launchOnlineMatch(info),
+    onMatchEnd: (results) => handleMatchEnd(results),
+    onPlayerDown: (info) => handlePlayerDown(info),
+    onRespawn: (info) => handleRespawn(info),
+    onDamage: (info) => handleIncomingDamage(info),
+    onHitMarker: (info) => feed((info.kind === 'missile' ? 'MISSILE HIT · ' : 'GUNS ON · ') + info.name, 'good'),
+    onServerReady: (info) => launchServerFlight(info)
+  });
+
   // --- textures / materials ---------------------------------------------------
   function makePuffTexture(inner = 'rgba(255,255,255,1)', mid = 'rgba(255,255,255,.55)', outer = 'rgba(255,255,255,0)') {
     const c = document.createElement('canvas');
@@ -221,59 +256,158 @@ export function initPlaneDamage(engine) {
   }
   const puffTexture = makePuffTexture();
 
-  function makeFacadeTexture(style, floors) {
-    const c = document.createElement('canvas');
-    c.width = 256; c.height = 512;
-    const g = c.getContext('2d');
-    const rng = makeRng(style.seed + floors * 97);
-    g.fillStyle = style.wall; g.fillRect(0, 0, 256, 512);
-    // subtle mullions
-    for (let x = 0; x < 256; x += 32) { g.fillStyle = 'rgba(255,255,255,.045)'; g.fillRect(x, 0, 2, 512); }
-    const cols = 6;
-    const top = 10;
-    const usable = 486;
+  function shadeHex(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    return 'rgb(' + Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * f))) + ',' +
+      Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * f))) + ',' +
+      Math.max(0, Math.min(255, Math.round((n & 255) * f))) + ')';
+  }
+
+  // One canvas set per facade style and height class: colour, bump depth,
+  // roughness (glass is smooth, walls are rough), metalness (glass reflects the
+  // sky panorama) and an emissive map that holds only the lit windows, so at
+  // night the windows glow while the walls stay dark.
+  function makeFacadeMaps(styleDef, floors) {
+    const W = 256, H = 512;
+    const color = document.createElement('canvas'); color.width = W; color.height = H;
+    const g = color.getContext('2d');
+    const rng = makeRng(styleDef.seed + floors * 97);
+    const rough = document.createElement('canvas'); rough.width = W; rough.height = H;
+    const rg = rough.getContext('2d');
+    const metal = document.createElement('canvas'); metal.width = W; metal.height = H;
+    const mg = metal.getContext('2d');
+    const emis = document.createElement('canvas'); emis.width = W; emis.height = H;
+    const eg = emis.getContext('2d');
+    const bump = document.createElement('canvas'); bump.width = W; bump.height = H;
+    const bg = bump.getContext('2d');
+    const rWall = Math.round(255 * styleDef.rough);
+    const mWall = Math.round(255 * styleDef.metal);
+    rg.fillStyle = 'rgb(' + rWall + ',' + rWall + ',' + rWall + ')'; rg.fillRect(0, 0, W, H);
+    mg.fillStyle = 'rgb(' + mWall + ',' + mWall + ',' + mWall + ')'; mg.fillRect(0, 0, W, H);
+    eg.fillStyle = '#000000'; eg.fillRect(0, 0, W, H);
+    bg.fillStyle = '#b4b4b4'; bg.fillRect(0, 0, W, H);
+    // Wall base, rain streaks and grain.
+    g.fillStyle = styleDef.wall; g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 70; i++) {
+      const x = rng() * W, w = 1 + rng() * 5, top = rng() * H * 0.5, h = H * (0.2 + rng() * 0.8);
+      g.fillStyle = rng() < 0.55 ? 'rgba(0,0,0,' + (0.02 + rng() * 0.05).toFixed(3) + ')' : 'rgba(255,255,255,' + (0.02 + rng() * 0.04).toFixed(3) + ')';
+      g.fillRect(x, top, w, h);
+    }
+    for (let i = 0; i < 520; i++) {
+      g.fillStyle = rng() < 0.5 ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.05)';
+      g.fillRect(rng() * W, rng() * H, 1 + rng() * 3, 1 + rng() * 2);
+    }
+    const top = 8, baseH = 26;
+    const usable = H - top - baseH;
     const rowH = usable / floors;
-    const winH = Math.max(2, rowH * 0.56);
+    const glassy = styleDef.kind === 'glass' || styleDef.kind === 'dark';
+    const cols = glassy ? 7 : 5;
+    const colW = W / cols;
+    const rGlass = Math.round(255 * (glassy ? 0.12 : 0.24));
+    // Kept below full metal so the towers stay readable on LOW, where there is
+    // no environment map to reflect and a pure metal would go black.
+    const mGlass = Math.round(255 * (glassy ? 0.62 : 0.42));
     for (let r = 0; r < floors; r++) {
-      const y = top + r * rowH + rowH * 0.2;
-      g.fillStyle = 'rgba(0,0,0,.22)';
-      g.fillRect(0, y + winH, 256, Math.max(1, rowH * 0.08));
-      for (let col = 0; col < cols; col++) {
-        const x = 8 + col * (240 / cols);
-        const w = (240 / cols) * 0.68;
-        const lit = rng() < 0.24;
-        g.fillStyle = lit ? style.lit : style.window;
-        g.globalAlpha = lit ? 0.92 : 0.82;
-        g.fillRect(x, y, w, winH);
-        g.globalAlpha = 1;
-        g.fillStyle = 'rgba(255,255,255,.14)';
-        g.fillRect(x, y, w, Math.max(1, winH * 0.18));
+      const y0 = top + r * rowH;
+      // Floor slab: a shadow gap under a thin sunlit edge.
+      g.fillStyle = 'rgba(0,0,0,.30)'; g.fillRect(0, y0 + rowH - Math.max(1, rowH * 0.09), W, Math.max(1, rowH * 0.09));
+      g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(0, y0, W, 1);
+      bg.fillStyle = '#d6d6d6'; bg.fillRect(0, y0, W, 1);
+      const wh = Math.max(2, rowH * (glassy ? 0.72 : 0.56));
+      const y = y0 + rowH * (glassy ? 0.14 : 0.22);
+      for (let c = 0; c < cols; c++) {
+        const x0 = c * colW;
+        const ww = colW * (glassy ? 0.84 : 0.58);
+        const x = x0 + (colW - ww) / 2;
+        g.fillStyle = styleDef.mullion;
+        g.fillRect(x - 1.5, y - 1.5, ww + 3, wh + 3);
+        const shade = 0.86 + rng() * 0.24;
+        const grad = g.createLinearGradient(x, y, x, y + wh);
+        grad.addColorStop(0, shadeHex(styleDef.glassTop, shade));
+        grad.addColorStop(0.45, shadeHex(styleDef.glassTop, shade * 0.7));
+        grad.addColorStop(1, styleDef.glassBottom);
+        g.fillStyle = grad;
+        g.fillRect(x, y, ww, wh);
+        if (rng() < 0.3 && wh > 4) {
+          // A diagonal sky gleam across part of the glass.
+          g.save(); g.beginPath(); g.rect(x, y, ww, wh); g.clip();
+          g.fillStyle = 'rgba(255,255,255,.15)';
+          g.beginPath();
+          g.moveTo(x + ww * 0.08, y + wh); g.lineTo(x + ww * 0.5, y); g.lineTo(x + ww * 0.78, y); g.lineTo(x + ww * 0.36, y + wh);
+          g.closePath(); g.fill(); g.restore();
+        }
+        if (rng() < 0.16 && wh > 4) {
+          // Half-drawn blinds break up the regular glass grid.
+          const bh = wh * (0.3 + rng() * 0.4);
+          g.fillStyle = 'rgba(222,218,204,.5)'; g.fillRect(x, y, ww, bh);
+          g.fillStyle = 'rgba(0,0,0,.10)';
+          for (let b = y + 1; b < y + bh; b += 2) g.fillRect(x, b, ww, 1);
+        }
+        if (rng() < 0.09 && wh > 4) {
+          const lg = eg.createLinearGradient(x, y, x, y + wh);
+          lg.addColorStop(0, styleDef.lit); lg.addColorStop(1, 'rgba(255,186,104,.8)');
+          eg.fillStyle = lg; eg.fillRect(x, y, ww, wh);
+          g.fillStyle = 'rgba(255,226,170,.24)'; g.fillRect(x, y, ww, wh);
+        }
+        if (glassy || rng() < 0.6) {
+          g.fillStyle = styleDef.mullion;
+          g.fillRect(x + ww / 2 - 0.7, y, 1.4, wh);
+        }
+        rg.fillStyle = 'rgb(' + rGlass + ',' + rGlass + ',' + rGlass + ')'; rg.fillRect(x, y, ww, wh);
+        mg.fillStyle = 'rgb(' + mGlass + ',' + mGlass + ',' + mGlass + ')'; mg.fillRect(x, y, ww, wh);
+        bg.fillStyle = '#3a3a3a'; bg.fillRect(x, y, ww, wh);
+        bg.fillStyle = '#cfcfcf'; bg.fillRect(x - 1, y - 1, ww + 2, 1.5); bg.fillRect(x - 1, y + wh - 0.5, ww + 2, 1.5);
       }
     }
-    g.fillStyle = style.base; g.fillRect(0, 484, 256, 28);
-    g.fillStyle = 'rgba(255,255,255,.12)';
-    for (let x = 0; x < 256; x += 42) g.fillRect(x + 12, 490, 22, 14);
-    const tex = new T.CanvasTexture(c);
-    tex.colorSpace = T.SRGBColorSpace;
-    tex.anisotropy = 4;
-    return tex;
+    if (glassy) {
+      // Curtain wall: full-height vertical mullions between the bays.
+      for (let c = 0; c <= cols; c++) {
+        const x = c * colW - 1;
+        g.fillStyle = styleDef.mullion; g.fillRect(x, top, 2, usable);
+        bg.fillStyle = '#a0a0a0'; bg.fillRect(x, top, 2, usable);
+      }
+    }
+    // Ground floor: darker plinth, glass doors and shop entrances.
+    const by = H - baseH;
+    g.fillStyle = styleDef.base; g.fillRect(0, by, W, baseH);
+    g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(0, by, W, 2);
+    for (let c = 0; c < 5; c++) {
+      const bx = 14 + c * 48;
+      const litDoor = rng() < 0.35;
+      g.fillStyle = litDoor ? 'rgba(255,232,180,.55)' : 'rgba(72,98,112,.85)';
+      g.fillRect(bx, by + 7, 28, baseH - 9);
+      g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(bx + 13, by + 7, 2, baseH - 9);
+      if (litDoor) { eg.fillStyle = 'rgba(255,214,150,.5)'; eg.fillRect(bx, by + 7, 28, baseH - 9); }
+    }
+    // Light roof parapet edge.
+    g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(0, 0, W, 3);
+    const wrap = (canvas, srgb) => {
+      const t = new T.CanvasTexture(canvas);
+      if (srgb) t.colorSpace = T.SRGBColorSpace;
+      t.anisotropy = 4;
+      return t;
+    };
+    return { map: wrap(color, true), bump: wrap(bump, false), rough: wrap(rough, false), metal: wrap(metal, false), emissive: wrap(emis, true) };
   }
 
   const FACADE_STYLES = {
-    glass: { seed: 11, wall: '#2c5065', window: '#7fc4dc', lit: '#ffe2a3', base: '#1a2832', chunk: 0x35566a },
-    steel: { seed: 23, wall: '#7e8991', window: '#334656', lit: '#ffdb92', base: '#3a444c', chunk: 0x87919a },
-    concrete: { seed: 37, wall: '#a59e93', window: '#2e4252', lit: '#ffe4a8', base: '#4b4842', chunk: 0xa59e93 },
-    brick: { seed: 53, wall: '#8b5848', window: '#2b3a45', lit: '#ffd48a', base: '#3a2c28', chunk: 0x8b5848 },
-    dark: { seed: 71, wall: '#303a45', window: '#5ea6c4', lit: '#ffd27d', base: '#192128', chunk: 0x3a4652 }
+    glass: { kind: 'glass', seed: 11, wall: '#31485a', mullion: '#a9b8c1', glassTop: '#8fb7d2', glassBottom: '#1f3646', lit: '#ffdc9e', base: '#18242d', rough: 0.55, metal: 0.35, chunk: 0x35566a, crown: 0x8fd4ff },
+    steel: { kind: 'steel', seed: 23, wall: '#778089', mullion: '#c2cad0', glassTop: '#88a3b5', glassBottom: '#263844', lit: '#ffdb92', base: '#39424a', rough: 0.62, metal: 0.4, chunk: 0x87919a, crown: 0xffc36b },
+    concrete: { kind: 'concrete', seed: 37, wall: '#a8a195', mullion: '#cfc9bd', glassTop: '#89a2b1', glassBottom: '#273845', lit: '#ffe4a8', base: '#4b4842', rough: 0.86, metal: 0.06, chunk: 0xa59e93, crown: 0xffe0ad },
+    brick: { kind: 'brick', seed: 53, wall: '#8d5a4a', mullion: '#d2c5b6', glassTop: '#8aa0ad', glassBottom: '#273640', lit: '#ffd48a', base: '#33241f', rough: 0.9, metal: 0.04, chunk: 0x8b5848, crown: 0xff9b6b },
+    dark: { kind: 'dark', seed: 71, wall: '#2f3c48', mullion: '#8b99a3', glassTop: '#7ba3ba', glassBottom: '#1d2f3b', lit: '#ffd27d', base: '#141c22', rough: 0.5, metal: 0.4, chunk: 0x3a4652, crown: 0x9fb6ff }
   };
 
   function initCityMaterials() {
     roofMaterial = new T.MeshStandardMaterial({ color: 0x4b535a, roughness: 0.86, metalness: 0.12 });
     for (const [name, style] of Object.entries(FACADE_STYLES)) {
       for (const cls of ['tall', 'low']) {
-        const map = makeFacadeTexture(style, cls === 'tall' ? 28 : 6);
+        const maps = makeFacadeMaps(style, cls === 'tall' ? 28 : 6);
         buildingMaterials[name + '_' + cls] = new T.MeshStandardMaterial({
-          map, roughness: 0.46, metalness: 0.22, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: 0.12
+          map: maps.map, bumpMap: maps.bump, bumpScale: 0.55,
+          roughnessMap: maps.rough, roughness: 1, metalnessMap: maps.metal, metalness: 1,
+          emissiveMap: maps.emissive, emissive: 0xffffff, emissiveIntensity: 0.12,
+          envMapIntensity: 1.1
         });
       }
       chunkMaterials.set(name, new T.MeshStandardMaterial({ color: style.chunk, roughness: 0.88, metalness: 0.06 }));
@@ -282,6 +416,100 @@ export function initPlaneDamage(engine) {
     chunkMaterials.set('plane', new T.MeshStandardMaterial({ color: 0xd9e0e5, roughness: 0.5, metalness: 0.25 }));
     chunkMaterials.set('accent', new T.MeshStandardMaterial({ color: 0xd8412f, roughness: 0.5, metalness: 0.25 }));
     chunkMaterials.set('enemy', new T.MeshStandardMaterial({ color: 0x30343a, roughness: 0.7 }));
+  }
+
+  // --- realism helpers --------------------------------------------------------
+  let contactShadowMaterial = null;
+  // A soft blob of shade under each block. It gives the building weight on the
+  // pavement at every quality level, even where real shadow maps do not reach.
+  function contactShadowMat() {
+    if (contactShadowMaterial) return contactShadowMaterial;
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const grad = g.createRadialGradient(64, 64, 6, 64, 64, 63);
+    grad.addColorStop(0, 'rgba(0,0,0,.66)');
+    grad.addColorStop(0.5, 'rgba(0,0,0,.42)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    // polygonOffset makes the blob lose the depth test against lane markings, so
+    // they never flicker through it.
+    contactShadowMaterial = new T.MeshBasicMaterial({ map: new T.CanvasTexture(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+    return contactShadowMaterial;
+  }
+  // Tiling grey detail maps. They carry only light and dark (joints, grain,
+  // grass clumps, asphalt speckle) so the material colour and the snow tint
+  // still set the hue.
+  function makeGroundPattern(kind) {
+    const size = 256;
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const g = c.getContext('2d');
+    const rng = makeRng(kind === 'grass' ? 301 : kind === 'asphalt' ? 302 : 303);
+    if (kind === 'grass') {
+      g.fillStyle = '#d6d6d6'; g.fillRect(0, 0, size, size);
+      for (let i = 0; i < 90; i++) {
+        const tone = 176 + Math.floor(rng() * 72);
+        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',' + (0.22 + rng() * 0.3).toFixed(2) + ')';
+        g.beginPath(); g.arc(rng() * size, rng() * size, 8 + rng() * 26, 0, Math.PI * 2); g.fill();
+      }
+      for (let i = 0; i < 2600; i++) {
+        const tone = 140 + Math.floor(rng() * 110);
+        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.5)';
+        g.fillRect(rng() * size, rng() * size, 1, 2 + rng() * 4);
+      }
+    } else if (kind === 'asphalt') {
+      g.fillStyle = '#e0e0e0'; g.fillRect(0, 0, size, size);
+      for (let i = 0; i < 9000; i++) {
+        const tone = 158 + Math.floor(rng() * 92);
+        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.5)';
+        g.fillRect(rng() * size, rng() * size, 1 + rng() * 1.6, 1 + rng() * 1.6);
+      }
+      for (let i = 0; i < 5; i++) {
+        g.fillStyle = 'rgba(120,120,120,.2)';
+        g.fillRect(rng() * size, rng() * size, 24 + rng() * 50, 16 + rng() * 40);
+      }
+      g.strokeStyle = 'rgba(96,96,96,.5)'; g.lineWidth = 1.4;
+      for (let i = 0; i < 3; i++) {
+        let x = rng() * size, y = rng() * size;
+        g.beginPath(); g.moveTo(x, y);
+        for (let k = 0; k < 5; k++) { x += (rng() - 0.5) * 50; y += (rng() - 0.5) * 50; g.lineTo(x, y); }
+        g.stroke();
+      }
+    } else {
+      g.fillStyle = '#dadada'; g.fillRect(0, 0, size, size);
+      for (let i = 0; i < 70; i++) {
+        const tone = 178 + Math.floor(rng() * 72);
+        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.22)';
+        g.fillRect(rng() * size, rng() * size, 14 + rng() * 44, 14 + rng() * 44);
+      }
+      for (let i = 0; i < 5000; i++) {
+        const tone = 158 + Math.floor(rng() * 96);
+        g.fillStyle = 'rgba(' + tone + ',' + tone + ',' + tone + ',.45)';
+        g.fillRect(rng() * size, rng() * size, 1.3, 1.3);
+      }
+      g.strokeStyle = 'rgba(112,112,112,.6)'; g.lineWidth = 2;
+      for (let at = 0; at <= size; at += 64) {
+        g.beginPath(); g.moveTo(at, 0); g.lineTo(at, size); g.stroke();
+        g.beginPath(); g.moveTo(0, at); g.lineTo(size, at); g.stroke();
+      }
+      g.strokeStyle = 'rgba(152,152,152,.35)'; g.lineWidth = 1;
+      for (let at = 64; at <= size; at += 64) {
+        g.beginPath(); g.moveTo(at + 2, 0); g.lineTo(at + 2, size); g.stroke();
+        g.beginPath(); g.moveTo(0, at + 2); g.lineTo(size, at + 2); g.stroke();
+      }
+    }
+    const tex = new T.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = 8;
+    return tex;
+  }
+  // Give a plane world-sized UVs so one shared tiling material keeps the same
+  // texel density on a 12 m street and on a 540 m avenue.
+  function tilePlaneUv(geo, w, h, tile) {
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / tile, uv.getY(i) * h / tile);
+    uv.needsUpdate = true;
+    return geo;
   }
 
   // --- city construction -------------------------------------------------------
@@ -329,6 +557,12 @@ export function initPlaneDamage(engine) {
     const styleName = spec.style;
     const style = FACADE_STYLES[styleName];
     const h = spec.h, w = spec.w, d = spec.d;
+    // Soft contact shadow under the block, so it sits on the pavement.
+    const ao = new T.Mesh(new T.PlaneGeometry(w + 14, d + 14), contactShadowMat());
+    ao.rotation.x = -Math.PI / 2;
+    ao.position.y = 0.065;
+    ao.renderOrder = 1;
+    group.add(ao);
     if (spec.kind === 'house') {
       const body = addBoxMesh(group, w, h, d, buildingMaterials[styleName + '_low'], 0, h / 2, 0);
       const roofGeo = new T.ConeGeometry(Math.max(w, d) * 0.74, h * 0.34, 4);
@@ -347,13 +581,16 @@ export function initPlaneDamage(engine) {
         const upperH = h * 0.26;
         addBoxMesh(group, w * 0.74, upperH, d * 0.74, buildingMaterials[styleName + '_tall'], 0, lowerH + upperH / 2, 0);
         addBoxMesh(group, w * 0.8, 1.4, d * 0.8, roofMaterial, 0, lowerH + upperH + 0.7, 0);
-        // Neon crown band around the top floor, like a lit skyline sign.
-        const crownColors = { glass: 0x7fe3ff, steel: 0xffc36b, concrete: 0xffe0ad, brick: 0xff9b6b, dark: 0x9fb6ff };
-        const crownMat = new T.MeshBasicMaterial({ color: crownColors[styleName] || 0x9fe4ff, toneMapped: false });
+        const crownColor = style.crown || 0x9fe4ff;
+        // Brushed metal cornice band: reads as steel by day and lights up as a
+        // skyline accent at night (see applyWeatherAtmosphere).
+        const crownMat = new T.MeshStandardMaterial({ color: 0x9aa5ae, roughness: 0.3, metalness: 0.8, emissive: crownColor, emissiveIntensity: 0 });
+        crownMats.push(crownMat);
         addBoxMesh(group, w * 0.79, 0.5, d * 0.79, crownMat, 0, lowerH + upperH - 0.55, 0, false);
-        // Window-wash light below the crown.
-        const washMat = new T.MeshBasicMaterial({ color: crownColors[styleName] || 0x9fe4ff, transparent: true, opacity: 0.28, toneMapped: false });
-        addBoxMesh(group, w * 0.76, upperH * 0.2, d * 0.76, washMat, 0, lowerH + upperH * 0.1, 0, false);
+        // Dark glass lighting strip below the cornice, softly lit at night.
+        const washMat = new T.MeshStandardMaterial({ color: 0x2c3944, roughness: 0.22, metalness: 0.6, transparent: true, opacity: 0.85, emissive: crownColor, emissiveIntensity: 0 });
+        washMats.push(washMat);
+        addBoxMesh(group, w * 0.76, upperH * 0.16, d * 0.76, washMat, 0, lowerH + upperH * 0.09, 0, false);
         const spireH = h * 0.12;
         const spire = new T.Mesh(new T.CylinderGeometry(0.22, 0.55, spireH, 6), roofMaterial);
         spire.position.y = lowerH + upperH + 1.4 + spireH / 2;
@@ -485,14 +722,17 @@ export function initPlaneDamage(engine) {
     if (cityBuilt) return;
     cityBuilt = true;
     initCityMaterials();
+    const paveTex = makeGroundPattern('pave');
+    const asphaltTex = makeGroundPattern('asphalt');
+    const grassTex = makeGroundPattern('grass');
     cityGroup = new T.Group();
     cityGroup.name = 'rpd_city';
     engine.addCityGroup(cityGroup);
     const rng = makeRng(20261222);
 
     // Foundation slab and ground surface.
-    const slabMat = new T.MeshStandardMaterial({ color: 0x5c646b, roughness: 0.95, metalness: 0.02 });
-    cityGroundMats.push({ mat: slabMat, base: 0x5c646b, snow: 0x9fb0be });
+    const slabMat = new T.MeshStandardMaterial({ color: 0x60686f, roughness: 0.95, metalness: 0.02 });
+    cityGroundMats.push({ mat: slabMat, base: 0x60686f, snow: 0x9fb0be });
     const slab = new T.Mesh(new T.BoxGeometry(CITY.halfW * 2, 4.8, CITY.halfD * 2), slabMat);
     slab.position.set(CITY.x, CITY.deckY - 2.4, CITY.z);
     slab.receiveShadow = true;
@@ -501,10 +741,11 @@ export function initPlaneDamage(engine) {
     cityGroup.add(slab);
     engine.addGroundMesh(slab);
 
-    // Top plaza.
-    const plazaMat = new T.MeshStandardMaterial({ color: 0x767c81, roughness: 0.94, metalness: 0.02 });
-    cityGroundMats.push({ mat: plazaMat, base: 0x767c81, snow: 0xe4edf3 });
-    const plaza = new T.Mesh(new T.PlaneGeometry(CITY.halfW * 2 - 2, CITY.halfD * 2 - 2), plazaMat);
+    // Top plaza: poured concrete pavers with joints, stains and bump detail.
+    const plazaW = CITY.halfW * 2 - 2, plazaD = CITY.halfD * 2 - 2;
+    const plazaMat = new T.MeshStandardMaterial({ color: 0x9a9ea3, roughness: 0.93, metalness: 0.02, map: paveTex, bumpMap: paveTex, bumpScale: 0.4 });
+    cityGroundMats.push({ mat: plazaMat, base: 0x9a9ea3, snow: 0xe4edf3 });
+    const plaza = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(plazaW, plazaD), plazaW, plazaD, 14), plazaMat);
     plaza.rotation.x = -Math.PI / 2;
     plaza.position.set(CITY.x, CITY.deckY + 0.02, CITY.z);
     plaza.receiveShadow = true;
@@ -515,42 +756,42 @@ export function initPlaneDamage(engine) {
     for (const z of [CITY.z - CITY.halfD + 4, CITY.z + CITY.halfD - 4]) {
       addBoxMesh(cityGroup, CITY.halfW * 2 - 4, 0.22, 8, edgeMat, CITY.x, CITY.deckY + 0.12, z, false);
     }
-    // Road network.
-    const roadMat = new T.MeshStandardMaterial({ color: 0x2b3035, roughness: 0.95, metalness: 0.02 });
-    cityGroundMats.push({ mat: roadMat, base: 0x2b3035, snow: 0x3d454d });
+    // Road network: asphalt with speckle, patches and tar seams.
+    const roadMat = new T.MeshStandardMaterial({ color: 0x2f353b, roughness: 0.92, metalness: 0.03, map: asphaltTex, bumpMap: asphaltTex, bumpScale: 0.35 });
+    cityGroundMats.push({ mat: roadMat, base: 0x2f353b, snow: 0x3d454d });
     const markMat = new T.MeshBasicMaterial({ color: 0xd9c36a });
     const streetX = [], streetZ = [];
     for (let i = 1; i < CITY.cols; i++) streetX.push(CITY_X0 + i * CITY.lotW + (i - 0.5) * CITY.gap);
     for (let j = 1; j < CITY.rows; j++) streetZ.push(CITY_Z0 + j * CITY.lotD + (j - 0.5) * CITY.gap);
     for (const z of streetZ) {
-      const road = new T.Mesh(new T.PlaneGeometry(CITY.halfW * 2 - 20, 12), roadMat);
+      const road = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(CITY.halfW * 2 - 20, 12), CITY.halfW * 2 - 20, 12, 9), roadMat);
       road.rotation.x = -Math.PI / 2; road.position.set(CITY.x, CITY.deckY + 0.05, z); road.receiveShadow = true; cityGroup.add(road);
       for (let x = CITY.x - 240; x < CITY.x + 240; x += 18) {
         addBoxMesh(cityGroup, 7, 0.03, 0.28, markMat, x, CITY.deckY + 0.08, z, false);
       }
     }
     for (const x of streetX) {
-      const road = new T.Mesh(new T.PlaneGeometry(12, CITY.halfD * 2 - 20), roadMat);
+      const road = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(12, CITY.halfD * 2 - 20), 12, CITY.halfD * 2 - 20, 9), roadMat);
       road.rotation.x = -Math.PI / 2; road.position.set(x, CITY.deckY + 0.045, CITY.z); road.receiveShadow = true; cityGroup.add(road);
       for (let z = CITY.z - 125; z < CITY.z + 130; z += 18) {
         addBoxMesh(cityGroup, 0.28, 0.03, 7, markMat, x, CITY.deckY + 0.075, z, false);
       }
     }
     // Crossroad lead-in from the bridge.
-    const lead = new T.Mesh(new T.PlaneGeometry(13, 52), roadMat);
+    const lead = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(13, 52), 13, 52, 9), roadMat);
     lead.rotation.x = -Math.PI / 2; lead.position.set(124, CITY.deckY + 0.05, CITY.z - CITY.halfD + 26); lead.receiveShadow = true; cityGroup.add(lead);
 
     // Building lots.
     const styleNames = ['glass', 'steel', 'concrete', 'brick', 'dark'];
     const parkLots = new Set(['1,1', '4,2']);
-    const parkMat = new T.MeshStandardMaterial({ color: 0x3f6a45, roughness: 0.95 });
-    cityGroundMats.push({ mat: parkMat, base: 0x3f6a45, snow: 0xdfe9ee });
+    const parkMat = new T.MeshStandardMaterial({ color: 0x5a8a50, roughness: 0.95, map: grassTex, bumpMap: grassTex, bumpScale: 0.6 });
+    cityGroundMats.push({ mat: parkMat, base: 0x5a8a50, snow: 0xdfe9ee });
     for (let col = 0; col < CITY.cols; col++) {
       for (let row = 0; row < CITY.rows; row++) {
         const cx = CITY_X0 + col * CITY.lotW + CITY.lotW / 2 + col * CITY.gap;
         const cz = CITY_Z0 + row * CITY.lotD + CITY.lotD / 2 + row * CITY.gap;
         if (parkLots.has(col + ',' + row)) {
-          const park = new T.Mesh(new T.PlaneGeometry(CITY.lotW - 10, CITY.lotD - 10), parkMat);
+          const park = new T.Mesh(tilePlaneUv(new T.PlaneGeometry(CITY.lotW - 10, CITY.lotD - 10), CITY.lotW - 10, CITY.lotD - 10, 11), parkMat);
           park.rotation.x = -Math.PI / 2; park.position.set(cx, CITY.deckY + 0.055, cz); park.receiveShadow = true; cityGroup.add(park);
           for (let k = 0; k < 3; k++) buildTree(cx + (rng() - 0.5) * 24, cz + (rng() - 0.5) * 18, rng, 0.85 + rng() * 0.3);
           continue;
@@ -1544,6 +1785,9 @@ export function initPlaneDamage(engine) {
     // Windows and neon crown bands glow stronger at night.
     const glow = mode === 'night' ? 0.92 : mode === 'storm' || mode === 'tornado' || mode === 'rain' ? 0.3 : snowy ? 0.2 : 0.12;
     for (const mat of Object.values(buildingMaterials)) mat.emissiveIntensity = glow;
+    const accent = mode === 'night' ? 1.7 : mode === 'storm' || mode === 'tornado' || mode === 'rain' ? 0.55 : snowy ? 0.25 : 0.03;
+    for (const mat of crownMats) mat.emissiveIntensity = accent;
+    for (const mat of washMats) mat.emissiveIntensity = accent * 0.5;
     const tint = $id('rpd-weather-tint');
     if (tint) {
       tint.className = mode === 'clear' ? '' : 'wx-' + mode;
@@ -1559,7 +1803,7 @@ export function initPlaneDamage(engine) {
     if (weather.rain) weather.rain.visible = isRain;
     if (weather.snow) weather.snow.visible = isSnow;
     if (weather.tornado) weather.tornado.visible = found === 'tornado';
-    engine.setDayPhase(found === 'night' ? 0.79 : 0.27);
+    engine.setDayPhase(found === 'night' ? 0.79 : 0.19);
     applyWeatherAtmosphere();
     if (!silent) {
       toast('WEATHER · ' + weatherLabel(), 1600);
@@ -2252,6 +2496,12 @@ export function initPlaneDamage(engine) {
 
   function handleCrash(reason) {
     if (uiMode !== 'flight' || crashed) return false;
+    // A live PvP match or an armed public server counts a crash as a death:
+    // the online layer scores it, hides the wreck and respawns a new aircraft.
+    if (online.canReportCrash()) {
+      online.reportCrash(reason || 'CRASH');
+      return true;
+    }
     crashed = true;
     crashReason = String(reason || 'CRASH').toUpperCase();
     crashT = clock; replay.crashAt = clock; crashWallStart = performance.now(); crashElapsed = 0; resultsShown = false;
@@ -2563,7 +2813,7 @@ export function initPlaneDamage(engine) {
       '  <header class="rpd-top"><div class="rpd-brand"><span class="rpd-logo">RPD</span><div><b>REAL PLANE DAMAGE</b><small>CRASH PHYSICS</small></div></div>',
       '  <div class="rpd-top-right"><button class="rpd-icon-btn" data-tab="settings" title="Settings" aria-label="Settings">⚙</button><div class="rpd-cash"><small>CASH</small><b id="rpd-menu-cash">$0</b></div></div></header>',
       '  <nav class="rpd-tabs" id="rpd-tabs"></nav><main class="rpd-menu-body" id="rpd-menu-body"></main>',
-      '  <footer class="rpd-menu-foot">W/S PITCH · A/D ROLL · Q/E YAW · SHIFT/CTRL POWER · 0-9 THROTTLE · G GEAR · H FAILURES · T WEATHER · F RESET · ESC PAUSE · PVP: J CANNON · K MISSILE · V FLARES</footer>',
+      '  <footer class="rpd-menu-foot">W/S PITCH · A/D ROLL · Q/E YAW · SHIFT/CTRL POWER · 0-9 THROTTLE · G GEAR · H FAILURES · T WEATHER · M MAP · P ZOOM · ESC PAUSE · PVP: J CANNON · K MISSILE · V FLARES</footer>',
       '</section>',
       '<div id="rpd-hud" class="rpd-layer hidden">',
       '  <div class="rpd-hud-fps"><span id="rpd-hud-fps">60 FPS</span><i>·</i><span id="rpd-hud-weather">CLEAR</span></div>',
@@ -2573,7 +2823,7 @@ export function initPlaneDamage(engine) {
       '    <div class="rpd-dial" id="rpd-dial-alt"><b id="rpd-hud-ft">0</b><small>ALT <em>m</em></small></div>',
       '    <div class="rpd-dial power" id="rpd-power-dial"><b id="rpd-hud-power-txt">65</b><small>POWER <em>%</em></small></div>',
       '    <div class="rpd-dial gear" id="rpd-hud-gear-dial"><b id="rpd-hud-gear">DOWN</b><small>GEAR</small><div class="rpd-gear-bars"><u></u><u></u><u></u></div></div>',
-      '  </div><div class="rpd-compass"><span id="rpd-hud-mode">CASUAL</span></div></div>',
+      '  </div><div class="rpd-compass"><span id="rpd-hud-mode">FREE FLIGHT</span></div></div>',
       '  <canvas id="rpd-minimap" width="360" height="360"></canvas>',
       '  <div class="rpd-hud-left">',
       '    <div class="rpd-hints">',
@@ -2585,6 +2835,8 @@ export function initPlaneDamage(engine) {
       '      <div><kbd>G</kbd><span>Gear</span></div>',
       '      <div><kbd>H</kbd><span>Failures</span></div>',
       '      <div><kbd>T</kbd><span>Weather</span></div>',
+      '      <div><kbd>M</kbd><span>Map</span></div>',
+      '      <div><kbd>P</kbd><span>Zoom</span></div>',
       '      <div><kbd>ESC</kbd><span>Menu</span></div>',
       '    </div>',
       '  </div>',
@@ -2592,6 +2844,11 @@ export function initPlaneDamage(engine) {
       '  <div class="rpd-hud-damage"><div class="rpd-dmg-head"><span>AIRFRAME</span><b id="rpd-hull-val">100%</b></div><div class="rpd-hull-bar"><i id="rpd-hull-fill"></i></div><div id="rpd-parts"></div></div>',
       '  <div id="rpd-feed"></div>',
       '</div>',
+      '<div id="rpd-match-hud" class="rpd-layer hidden"><div class="rpd-mh-side left"><b id="rpd-mh-score">ALPHA 0 · 3:00 · BRAVO 0</b><span id="rpd-mh-sub">MATCH</span></div><div class="rpd-mh-mid"><div class="rpd-mh-shield"><i id="rpd-mh-shield-fill"></i></div><span id="rpd-mh-shield">SHIELD 100%</span></div><div class="rpd-mh-side right"><b id="rpd-mh-kd">K 0 · D 0</b><span id="rpd-mh-room"></span></div></div>',
+      '<div id="rpd-respawn" class="rpd-layer hidden"><b id="rpd-respawn-title">SHOT DOWN</b><span id="rpd-respawn-txt">RESPAWN IN 3</span></div>',
+      '<div id="rpd-queue" class="rpd-layer hidden"><div class="rpd-queue-card" id="rpd-queue-card"></div></div>',
+      '<div id="rpd-match-results" class="rpd-layer hidden"><div class="rpd-mres-card" id="rpd-mres-card"></div></div>',
+      '<div id="rpd-map" class="rpd-layer hidden"><div class="rpd-map-card"><header><div><small>WORLD MAP · OPEN SKY</small><b id="rpd-map-pos">—</b></div><button class="rpd-btn ghost" data-action="map-close">✕ CLOSE · M</button></header><canvas id="rpd-map-canvas" width="1200" height="860"></canvas><footer id="rpd-map-legend"><span><i class="lg city"></i>DOWNTOWN</span><span><i class="lg island"></i>ISLAND + STRIP</span><span><i class="lg airport"></i>AIRPORT</span><span><i class="lg peer"></i>PILOT</span><span><i class="lg you"></i>YOU</span><span class="lg-note">ORANGE ARROW = NOSE · M / ESC CLOSE · P MINIMAP ZOOM</span></footer></div></div>',
       '<div id="rpd-toast"></div>',
       '<div id="rpd-crash-banner"><b>CRASH</b><span id="rpd-crash-reason"></span><small>IMPACT · BREAKUP · SLOW-MOTION REPLAY</small></div>',
       '<div id="rpd-modal" class="rpd-layer hidden"><div class="rpd-modal-card"><button class="rpd-modal-x" data-action="close-modal" aria-label="Close">✕</button><h3 id="rpd-modal-title"></h3><div id="rpd-modal-body"></div></div></div>',
@@ -2662,6 +2919,50 @@ export function initPlaneDamage(engine) {
     ).join('') + '</div>';
   }
 
+  function serverRows() {
+    const info = (() => { try { return engine.getPublicServers?.() || { list: ['ALPHA'], capacity: 20 }; } catch { return { list: ['ALPHA'], capacity: 20 }; } })();
+    const counts = online.state.serverCounts || {};
+    return info.list.map((name) => {
+      const code = String(name).toLowerCase();
+      const count = counts[code];
+      return { name, code, count: Number.isFinite(count) ? count : null, capacity: info.capacity || 20 };
+    });
+  }
+  function planeFactsHtml(p, limit = 4) {
+    const has = Array.isArray(p.has) ? p.has.slice(0, limit) : [];
+    const desc = p.desc ? '<p class="rpd-plane-desc">' + p.desc + '</p>' : '';
+    const list = has.length ? '<ul class="rpd-plane-has">' + has.map((item) => '<li>' + item + '</li>').join('') + '</ul>' : '';
+    return desc + list;
+  }
+
+  function partyHtml() {
+    const st = online.state;
+    const myId = (() => { try { return engine.getOnline?.().id || ''; } catch { return ''; } })();
+    if (!st.partyCache || !st.party) {
+      return '<div class="rpd-party-head"><b>PARTY</b><span>Play with friends on the same team. A party moves together when the leader searches for a match.</span></div>' +
+        '<div class="rpd-party-row"><button class="rpd-btn" data-action="party-create">＋ CREATE PARTY</button>' +
+        '<input id="rpd-party-code" class="rpd-input" type="text" maxlength="10" placeholder="PARTY CODE" autocomplete="off" spellcheck="false" aria-label="Party code">' +
+        '<button class="rpd-btn primary" data-action="party-join">JOIN</button></div>';
+    }
+    const party = st.party;
+    const leaderId = party.leader || '';
+    const isLeader = leaderId === myId;
+    const leaderName = (party.members.find((m) => m.id === leaderId) || {}).name || 'PILOT';
+    const members = party.members.length ? party.members.map((m) =>
+      '<li><b>' + m.name + '</b>' + (m.id === myId ? '<em>YOU</em>' : '') + (m.id === leaderId ? '<span class="rpd-crown">LEADER</span>' : '') + '</li>'
+    ).join('') : '<li><b>' + (st.status === 'online' ? 'WAITING FOR PILOTS…' : 'CONNECTING…') + '</b></li>';
+    const chat = st.chat.slice(-8).map((line) => '<div class="rpd-chat-line"><b>' + line.name + '</b><span>' + String(line.text).replace(/</g, '&lt;') + '</span></div>').join('') || '<div class="rpd-chat-empty">NO MESSAGES YET</div>';
+    const duelDef = MODES[st.partyDuel || prefs.duel] || MODES[prefs.duel];
+    const serverName = String(prefs.server || 'alpha').toUpperCase();
+    return '<div class="rpd-party-head"><b>PARTY · ' + party.code + '</b><span>Invite link: <code>?party=' + party.code + '</code> · leader: ' + leaderName + '</span>' +
+      '<div class="rpd-party-tools"><button class="rpd-btn" data-action="party-copy">⧉ COPY INVITE LINK</button><button class="rpd-btn ghost" data-action="party-leave">LEAVE PARTY</button></div></div>' +
+      '<div class="rpd-party-cols"><div><label>PILOTS · ' + party.members.length + ' / 20</label><ul class="rpd-party-members">' + members + '</ul>' +
+      (isLeader
+        ? '<div class="rpd-party-leader"><button class="rpd-btn primary" data-action="party-search">⚔ SEARCH ' + duelDef.label + ' WITH PARTY</button><button class="rpd-btn" data-action="party-server">▶ TAKE PARTY TO ' + serverName + '</button></div>'
+        : '<p class="rpd-party-note">The party leader starts the PvP search or picks a public server. Stay in the party to fly together.</p>') +
+      '</div><div><label>PARTY CHAT</label><div class="rpd-chat">' + chat + '</div><div class="rpd-party-row"><input id="rpd-chat-input" class="rpd-input" type="text" maxlength="120" placeholder="SAY SOMETHING…" autocomplete="off" aria-label="Party chat"><button class="rpd-btn" data-action="chat-send">SEND</button></div></div></div>';
+  }
+
   function playHtml(fleet) {
     const sel = selectedPlane(fleet);
     const bars = planeBars(sel);
@@ -2669,19 +2970,43 @@ export function initPlaneDamage(engine) {
     const c1 = livery && livery.id !== 'factory' ? hexCss(livery.color) : hexCss(sel.color);
     const c2 = livery && livery.id !== 'factory' ? hexCss(livery.accent) : hexCss(sel.accent);
     const targetCount = targets.filter((t) => t.kind === 'skyscraper' || t.kind === 'office' || t.kind === 'house').length;
+    const st = online.state;
+    const partyLeader = !!(st.party && st.party.leader && st.party.leader === (engine.getOnline?.().id || ''));
+    const duelLabel = (MODES[prefs.duel] || MODES['1v1']).label;
+    const servers = serverRows();
+    const selectedServer = servers.find((s) => s.code === prefs.server) || servers[0];
+    const ctaLabel = prefs.mode === 'pvp'
+      ? (partyLeader ? '⚔ SEARCH ' + duelLabel + ' WITH PARTY' : '⚔ SEARCH FOR ' + duelLabel + ' MATCH')
+      : '▶ JOIN ' + (selectedServer ? selectedServer.name : 'SERVER');
+    let modePanel = '';
+    if (prefs.mode === 'pvp') {
+      modePanel = '<div class="rpd-setup-group rpd-online-panel"><label>DOGFIGHT SIZE</label>' + chipRow('duel', [['1v1', '1V1'], ['2v2', '2V2'], ['3v3', '3V3']], prefs.duel) +
+        '<div class="rpd-setup-note">MATCHMAKING FINDS REAL PILOTS IN THE QUEUE. ' + (prefs.duel === '1v1' ? '1V1: LAST PILOT FLYING · 2 PILOTS' : prefs.duel === '2v2' ? '2V2: TWO TEAMS OF TWO · 4 PILOTS' : '3V3: TWO TEAMS OF THREE · 6 PILOTS') +
+        ' · FIRST TEAM TO 5 KILLS OR 3 MINUTES · GUNS J · MISSILES K · 3 S RE-CALL · WIN $500 + $30 PER KILL.</div>' +
+        (st.partyCache ? (partyLeader ? '<div class="rpd-setup-note good">PARTY ' + st.partyCache + ' IS READY: YOUR PARTY FLIES ON YOUR TEAM.</div>' : '<div class="rpd-setup-note">IN PARTY ' + st.partyCache + ': ONLY THE LEADER STARTS THE SEARCH.</div>') : '') + '</div>';
+    } else {
+      modePanel = '<div class="rpd-setup-group rpd-server-panel"><label>PUBLIC SERVERS · ' + (servers[0]?.capacity || 20) + ' PILOTS EACH</label>' +
+        '<div class="rpd-server-list">' + servers.map((s) =>
+          '<button class="rpd-server-row' + (selectedServer && s.code === selectedServer.code ? ' active' : '') + (s.count !== null && s.count >= s.capacity ? ' full' : '') + '" data-server="' + s.code + '">' +
+          '<b>' + s.name + '</b><small>' + (s.count === null ? s.capacity + '-seat public server' : s.count + ' / ' + s.capacity + ' pilots') + '</small><i></i></button>'
+        ).join('') + '</div>' +
+        '<div class="rpd-server-actions"><button class="rpd-btn" data-action="server-refresh">⟳ REFRESH COUNT</button><span>' + (st.scanning ? 'SCANNING SERVERS…' : 'FREE FLIGHT IN A PUBLIC ROOM · FLIP THE PVP SWITCH IN THE HUD TO ARM YOUR GUNS AGAINST OTHER PILOTS.') + '</span></div>' +
+        (st.partyCache ? (partyLeader ? '<div class="rpd-server-actions"><button class="rpd-btn" data-action="party-server">▶ TAKE PARTY ' + st.partyCache + ' TO ' + (selectedServer ? selectedServer.name : 'SERVER') + '</button></div>' : '<div class="rpd-setup-note">IN PARTY ' + st.partyCache + ': THE LEADER PICKS THE PUBLIC SERVER.</div>') : '') + '</div>';
+    }
     return '<section class="rpd-play">' +
-      '<div class="rpd-hero"><div class="rpd-hero-copy"><small>SOFT-BODY CRASH SANDBOX</small><h1>CRASH.<br>BEND.<br><em>REPLAY.</em></h1>' +
-      '<p>Fly ' + fleet.length + ' aircraft into a living city. Bend wings, snap tails, set engines on fire, chase tornadoes, then watch every hit again in slow motion.</p>' +
-      '<div class="rpd-hero-tags"><span>' + targetCount + ' CITY TARGETS</span><span>PART DAMAGE</span><span>FAILURES</span><span>WEATHER</span><span>SLOW-MO REPLAY</span></div>' +
-      '<button class="rpd-btn primary rpd-fly-big" data-action="fly" id="rpd-fly-btn">✈ FLY NOW</button></div>' +
+      '<div class="rpd-hero"><div class="rpd-hero-copy"><small>PVP DOGFIGHTS · PARTIES · 20-PILOT PUBLIC SERVERS</small><h1>FLY.<br>FIGHT.<br><em>CRASH.</em></h1>' +
+      '<p>Search for a real 1v1, 2v2 or 3v3 dogfight, bring a party of friends on your team, or join a 20-player public server. Soft-body damage, failures, weather and slow-motion replays work everywhere above a living city with ' + targetCount + ' targets.</p>' +
+      '<div class="rpd-hero-tags"><span>PVP MATCHMAKING</span><span>PARTIES</span><span>20-PILOT SERVERS</span><span>PART DAMAGE</span><span>SLOW-MO REPLAY</span></div>' +
+      '<button class="rpd-btn primary rpd-fly-big" data-action="fly" id="rpd-fly-btn">' + ctaLabel + '</button></div>' +
       '<div class="rpd-hero-plane"><div class="rpd-selected-card"><small>SELECTED AIRCRAFT · ' + sel.category + '</small><b>' + sel.name + '</b><span>' + sel.tagline + '</span>' +
-      '<div class="rpd-selected-swatch">' + swatchHtml(c1, c2, 'wide') + '</div>' + statRow('SPEED', bars.speed) + statRow('HANDLING', bars.handling) + statRow('CAPACITY', bars.capacity) + '</div></div></div>' +
+      '<div class="rpd-selected-swatch">' + swatchHtml(c1, c2, 'wide') + '</div>' + statRow('SPEED', bars.speed) + statRow('HANDLING', bars.handling) + statRow('CAPACITY', bars.capacity) +
+      planeFactsHtml(sel, 4) + '</div></div></div>' +
       '<div class="rpd-setup">' +
-      '<div class="rpd-setup-group"><label>MODE</label>' + chipRow('mode', [['casual', 'CASUAL SANDBOX'], ['pvp', 'PVP DOGFIGHT']], prefs.mode) + '</div>' +
-      '<div class="rpd-setup-group"><label>START</label>' + chipRow('start', [['air', 'AIRBORNE · CITY RUN'], ['runway', 'RUNWAY TAKEOFF']], prefs.start) + '</div>' +
+      '<div class="rpd-setup-group"><label>MODE</label>' + chipRow('mode', [['pvp', 'PVP DOGFIGHT'], ['servers', 'PUBLIC SERVERS · 20 PLAYERS']], prefs.mode) + '</div>' +
+      modePanel +
       '<div class="rpd-setup-group"><label>WEATHER</label>' + chipRow('weather', WEATHERS.map((w) => [w.id, w.label]), prefs.weather) + '</div>' +
-      '<div class="rpd-setup-note">' + (prefs.start === 'air' ? 'AIRBORNE SPAWN: 720 FT ON THE COAST, NOSE POINTED STRAIGHT AT DOWNTOWN.' : 'RUNWAY SPAWN: MAIN AIRPORT THRESHOLD. TAKE OFF, CLIMB AND HEAD NORTH TO DOWNTOWN.') +
-      (prefs.mode === 'pvp' ? ' PVP DOGFIGHT ADDS THE ARENA RULES: MISSILES TAKE 20% OF SHIELD.' : '') + '</div></div></section>';
+      '<div class="rpd-party">' + partyHtml() + '</div>' +
+      '</div></section>';
   }
 
   function planesHtml(fleet) {
@@ -2693,10 +3018,11 @@ export function initPlaneDamage(engine) {
         '<div class="rpd-plane-top">' + swatchHtml(hexCss(p.color), hexCss(p.accent)) + '<span class="rpd-plane-chip">' + p.category + '</span></div>' +
         '<b>' + p.name + '</b><small>' + p.tagline + '</small>' +
         '<div class="rpd-plane-meta">' + statRow('SPEED', bars.speed) + statRow('HANDLING', bars.handling) + statRow('CAPACITY', bars.capacity) + '</div>' +
+        planeFactsHtml(p, 4) +
         '<span class="rpd-plane-buy">' + state + '</span></button>';
     }).join('');
     const owned = fleet.filter((p) => p.owned).length;
-    return '<section class="rpd-section"><div class="rpd-section-head"><div><small>HANGAR · ' + owned + ' / ' + fleet.length + ' OWNED</small><h2>CHOOSE YOUR AIRCRAFT</h2></div><p>Every aircraft is soft-bodied: wings droop, tails sag, engines hang loose and panels peel away before a part tears off. Earn cash by wrecking city targets and upgrade the fleet on the Upgrades tab.</p></div>' +
+    return '<section class="rpd-section"><div class="rpd-section-head"><div><small>HANGAR · ' + owned + ' / ' + fleet.length + ' OWNED</small><h2>CHOOSE YOUR AIRCRAFT</h2></div><p>Every aircraft is soft-bodied: wings droop, tails sag, engines hang loose and panels peel away before a part tears off. Each card lists what the aircraft is and what it has. Earn cash in PvP matches and on public servers, then upgrade the fleet on the Upgrades tab.</p></div>' +
       '<div class="rpd-plane-grid">' + cards + '</div></section>';
   }
 
@@ -2748,7 +3074,7 @@ export function initPlaneDamage(engine) {
     const graphics = ['auto', 'low', 'medium', 'high', 'max'].map((id) => [id, id.toUpperCase()]);
     const controls = [
       ['W / S', 'Pitch (nose down / up)'], ['A / D', 'Roll left / right'], ['Q / E', 'Rudder left / right'], ['SHIFT / CTRL', 'Hold to raise / lower power'],
-      ['0 - 9', 'Throttle detents (0 idle, 9 full)'], ['G', 'Landing gear up / down'], ['H', 'Failures menu'], ['T', 'Weather menu'], ['J / K / V', 'PVP dogfight: cannon / missile / flares'], ['F', 'Reset aircraft to the runway'], ['ESC', 'Pause'], ['M / P', 'Flight chart / minimap size']
+      ['0 - 9', 'Throttle detents (0 idle, 9 full)'], ['G', 'Landing gear up / down'], ['H', 'Failures menu'],       ['T', 'Weather menu'], ['J / K / V', 'PVP dogfight: cannon / missile / flares'], ['F', 'Reset aircraft to the runway'], ['ESC', 'Pause'], ['M', 'Open / close the world map'], ['P', 'Minimap zoom: local, region, world']
     ];
     return '<section class="rpd-section"><div class="rpd-section-head"><div><small>OPTIONS</small><h2>SETTINGS</h2></div><p>Graphics, audio and flight assist are shared with the rest of the game and saved to your profile. Pilot assist levels the wings and widens the stall margin.</p></div>' +
       '<div class="rpd-settings"><div class="rpd-setting"><label>GRAPHICS QUALITY</label>' + chipRow('graphics', graphics, s.graphics) + '</div>' +
@@ -2771,6 +3097,10 @@ export function initPlaneDamage(engine) {
     if (!body) return;
     const changed = body.dataset.tab !== tab;
     body.dataset.tab = tab;
+    // A live party update must not wipe what the pilot is typing.
+    const active = document.activeElement;
+    const keep = active && body.contains(active) && active.id && 'value' in active
+      ? { id: active.id, value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
     let html = '';
     if (tab === 'play') html = playHtml(fleet);
     else if (tab === 'planes') html = planesHtml(fleet);
@@ -2779,6 +3109,14 @@ export function initPlaneDamage(engine) {
     else if (tab === 'replay') html = replayTabHtml();
     else html = settingsHtml();
     body.innerHTML = html;
+    if (keep) {
+      const el = $id(keep.id);
+      if (el && 'value' in el) {
+        el.value = keep.value;
+        if (document.activeElement !== el) el.focus({ preventScroll: true });
+        try { el.setSelectionRange(keep.start, keep.end); } catch { /* not a text field */ }
+      }
+    }
     if (changed) body.scrollTop = 0;
     const menu = $id('rpd-menu');
     if (menu) menu.dataset.tab = tab;
@@ -2816,23 +3154,52 @@ export function initPlaneDamage(engine) {
 
   function onAction(action) {
     switch (action) {
-      case 'fly': launchFromMenu(); break;
+      case 'fly': onFlyNow(); break;
       case 'failures': toggleFailures(); break;
       case 'weather': toggleWeather(); break;
       case 'gear': toggleGear(); if (uiMode === 'flight' && !crashed) renderHud(); break;
       case 'pause': if (uiMode === 'flight' && !crashed) { if (engine.getState().paused) engine.resumeFlight(); else engine.togglePause(); } break;
       case 'close-modal': closeModal(); break;
       case 'resume': closePausePanel(); engine.resumeFlight(); break;
-      case 'restart': closePausePanel(); launchFromMenu(); break;
+      case 'restart':
+        closePausePanel();
+        if (online.state.phase === 'match' && online.state.match && !online.state.match.ended) {
+          online.forfeitMatch();
+          renderOverlays();
+        } else if (online.state.phase === 'server' && online.state.server && online.state.server.armed) {
+          toast('PVP IS ON · RESTART IS OFF · CRASHES COUNT AS DEATHS', 2200);
+        } else launchFromMenu();
+        break;
       case 'hangar': closePausePanel(); engine.showMenu(); break;
       case 'toggle-sound': { const s = engine.getSettings(); engine.setSound(!s.sound); renderMenu(); break; }
       case 'toggle-assist': { const s = engine.getSettings(); engine.setAssist(!s.assist); renderMenu(); break; }
+      case 'queue-cancel': online.leaveQueue(); renderOverlays(); break;
+      case 'queue-retry': retryQueue(); break;
+      case 'party-create': doCreateParty(); break;
+      case 'party-join': doJoinParty(); break;
+      case 'party-leave': online.leaveParty(); setPartyUrl(''); toast('LEFT PARTY', 1200); break;
+      case 'party-copy': doCopyInvite(); break;
+      case 'party-search': doPartySearch(); break;
+      case 'party-server': doPartyServer(); break;
+      case 'server-refresh': online.scanServers(); break;
+      case 'server-retry': {
+        const code = online.state.server?.code || prefs.server;
+        online.leaveServer();
+        online.joinServer(code);
+        renderOverlays();
+        break;
+      }
+      case 'server-cancel': online.leaveServer(); renderOverlays(); break;
+      case 'chat-send': doChatSend(); break;
+      case 'match-again': doMatchAgain(); break;
+      case 'match-menu': { const r = online.backToMenu(); renderOverlays(); if (uiMode !== 'menu') engine.showMenu(); break; }
+      case 'map-close': closeMap(); break;
       default: break;
     }
   }
 
   function handleUiClick(event) {
-    const t = event.target.closest('[data-tab],[data-plane],[data-livery],[data-smoke],[data-upgrade],[data-graphics],[data-mode],[data-start],[data-weather],[data-failure],[data-speed],[data-action]');
+    const t = event.target.closest('[data-tab],[data-plane],[data-livery],[data-smoke],[data-upgrade],[data-graphics],[data-mode],[data-start],[data-weather],[data-duel],[data-server],[data-failure],[data-speed],[data-action]');
     if (!t || t.disabled) return;
     event.preventDefault();
     const d = t.dataset;
@@ -2864,7 +3231,9 @@ export function initPlaneDamage(engine) {
       return;
     }
     if ('graphics' in d) { engine.setGraphics(d.graphics); renderMenu(); return; }
-    if ('mode' in d) { prefs.mode = d.mode === 'pvp' ? 'pvp' : 'casual'; saveJson('rpd-prefs', prefs); renderMenu(); return; }
+    if ('mode' in d) { prefs.mode = d.mode === 'pvp' ? 'pvp' : 'servers'; saveJson('rpd-prefs', prefs); renderMenu(); return; }
+    if ('duel' in d) { if (!MODES[d.duel]) return; prefs.duel = d.duel; saveJson('rpd-prefs', prefs); renderMenu(); return; }
+    if ('server' in d) { prefs.server = String(d.server || 'alpha').toLowerCase(); saveJson('rpd-prefs', prefs); renderMenu(); return; }
     if ('start' in d) { prefs.start = d.start === 'runway' ? 'runway' : 'air'; saveJson('rpd-prefs', prefs); renderMenu(); return; }
     if ('weather' in d) {
       prefs.weather = d.weather; saveJson('rpd-prefs', prefs);
@@ -2886,6 +3255,391 @@ export function initPlaneDamage(engine) {
       return;
     }
     if ('action' in d) onAction(d.action);
+  }
+
+  // --- online: actions, overlays and flight hooks -----------------------------
+  function onlineId() { try { return engine.getOnline?.().id || ''; } catch { return ''; } }
+
+  function onFlyNow() {
+    const st = online.state;
+    if (prefs.mode === 'pvp') {
+      if (st.partyCache && st.party) {
+        if (st.party.leader !== onlineId()) { toast('ONLY THE PARTY LEADER STARTS THE SEARCH', 1900); return; }
+        const r = online.startPartySearch(prefs.duel);
+        if (!r.ok) toast(r.reason || 'CANNOT SEARCH NOW', 1900);
+      } else {
+        const r = online.startQueue(prefs.duel, '');
+        if (!r.ok) toast(r.reason || 'CANNOT SEARCH NOW', 1900);
+      }
+    } else {
+      if (st.partyCache && st.party) {
+        if (st.party.leader !== onlineId()) { toast('ONLY THE PARTY LEADER PICKS THE SERVER', 1900); return; }
+        const r = online.startPartyServer(prefs.server);
+        if (!r.ok) toast(r.reason || 'CANNOT JOIN NOW', 1900);
+      } else {
+        const r = online.joinServer(prefs.server);
+        if (!r.ok) toast(r.reason || 'CANNOT JOIN NOW', 1900);
+      }
+    }
+    renderOverlays();
+  }
+
+  function retryQueue() {
+    const q = online.state.queue;
+    if (!q) return;
+    const mode = q.mode;
+    const partyTag = q.party || '';
+    const myId = onlineId();
+    const party = online.state.party;
+    if (partyTag && party && party.leader !== myId) { online.startQueue(mode, partyTag); renderOverlays(); return; }
+    if (partyTag) {
+      // Tell the party, still in this queue room, to queue again.
+      const found = (q.found || []).filter((e) => e.party === partyTag && e.id !== myId).map((e) => e.id);
+      const members = party ? party.members.filter((m) => m.id !== myId).map((m) => m.id) : [];
+      const to = [...new Set([...found, ...members])];
+      try { engine.onlineSend({ t: 'a-rpd-trip', k: 'queue', m: mode, c: partyTag, to }); } catch { /* ignored */ }
+      online.startQueue(mode, partyTag);
+      renderOverlays();
+      return;
+    }
+    online.startQueue(mode, '');
+    renderOverlays();
+  }
+
+  function copyText(text, done) {
+    const fallback = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.cssText = 'position:fixed;left:-999px;top:0;opacity:0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); done();
+      } catch { toast('COPY FAILED · SHARE THE CODE ' + (online.state.partyCache || ''), 2400); }
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done).catch(fallback);
+    else fallback();
+  }
+
+  function setPartyUrl(code) {
+    try {
+      const url = new URL(location.href);
+      if (code) url.searchParams.set('party', code); else url.searchParams.delete('party');
+      history.replaceState(null, '', url);
+    } catch { /* file:// or old browser */ }
+  }
+
+  function doCreateParty() {
+    const r = online.createParty();
+    if (!r.ok) { toast(r.reason || 'CANNOT CREATE PARTY', 1900); return; }
+    setPartyUrl(r.code);
+    toast('PARTY CREATED · ' + r.code + ' · SHARE THE CODE OR INVITE LINK', 2600);
+  }
+
+  function doJoinParty() {
+    const input = $id('rpd-party-code');
+    const code = String(input?.value || '').trim().toUpperCase();
+    if (!code) { toast('TYPE A PARTY CODE', 1600); return; }
+    const r = online.joinParty(code);
+    if (!r.ok) { toast(r.reason || 'CANNOT JOIN PARTY', 1900); return; }
+    setPartyUrl(r.code);
+    toast(r.same ? 'ALREADY IN PARTY ' + r.code : 'JOINED PARTY ' + r.code, 1700);
+  }
+
+  function doCopyInvite() {
+    const code = online.state.partyCache;
+    if (!code) return;
+    let link = '?party=' + code;
+    try { const url = new URL(location.href); url.search = '?party=' + code; link = url.toString(); } catch { /* keep short link */ }
+    copyText(link, () => toast('INVITE LINK COPIED · ?party=' + code, 1800));
+  }
+
+  function doPartySearch() {
+    if (!online.state.party) return;
+    if (online.state.party.leader !== onlineId()) { toast('ONLY THE PARTY LEADER CAN SEARCH', 1700); return; }
+    const r = online.startPartySearch(prefs.duel);
+    if (!r.ok) toast(r.reason || 'CANNOT SEARCH NOW', 1900);
+    renderOverlays();
+  }
+
+  function doPartyServer() {
+    if (!online.state.party) return;
+    if (online.state.party.leader !== onlineId()) { toast('ONLY THE PARTY LEADER PICKS THE SERVER', 1700); return; }
+    const r = online.startPartyServer(prefs.server);
+    if (!r.ok) toast(r.reason || 'CANNOT JOIN NOW', 1900);
+  }
+
+  function doChatSend() {
+    const input = $id('rpd-chat-input');
+    const text = input?.value || '';
+    if (!online.sendChat(text)) return;
+    if (input) input.value = '';
+  }
+
+  function doMatchAgain() {
+    const r = online.playAgain();
+    if (r && r.ok === false) toast(r.reason || 'CANNOT START NOW', 1700);
+    else if (r && r.waiting) toast('WAITING FOR THE PARTY LEADER TO SEARCH', 2000);
+    renderOverlays();
+  }
+
+  function queueClockText(q) {
+    const elapsed = Math.max(0, Math.floor((performance.now() - q.startAt) / 1000));
+    return Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
+  }
+
+  function foundRowHtml(entry, myId) {
+    const name = String(entry.name || 'PILOT').replace(/</g, '&lt;');
+    return '<li class="' + (entry.id === myId ? 'me' : '') + '"><b>' + name + '</b>' +
+      (entry.party ? '<span class="tag party">PARTY ' + entry.party + '</span>' : '<span class="tag">SOLO</span>') +
+      (entry.id === myId ? '<em>YOU</em>' : '') + '</li>';
+  }
+
+  function queueCardHtml(st, q) {
+    const def = MODES[q.mode] || MODES['1v1'];
+    const myId = onlineId();
+    const found = q.found || [];
+    const have = Math.min(found.length, def.need);
+    const failed = q.timedOut || st.status === 'error';
+    let body;
+    if (failed) {
+      const reason = st.status === 'error' ? 'CONNECTION PROBLEM · ' + (st.error || 'OFFLINE') : 'NO OTHER PILOTS ENTERED THE QUEUE';
+      body = '<div class="rpd-queue-msg bad"><b>NO MATCH FOUND</b><span>' + reason + '. CHECK YOUR CONNECTION AND TRY AGAIN.</span></div>' +
+        '<div class="rpd-queue-btns"><button class="rpd-btn primary" data-action="queue-retry">⟳ TRY AGAIN · ' + def.label + '</button><button class="rpd-btn ghost" data-action="queue-cancel">✕ CANCEL</button></div>';
+    } else {
+      body = '<div class="rpd-queue-spin"><i></i><i></i><i></i></div>' +
+        '<div class="rpd-queue-msg"><b>' + (st.status === 'online' ? 'SEARCHING FOR PILOTS…' : 'CONNECTING TO THE QUEUE…') + '</b>' +
+        '<span>' + have + ' / ' + def.need + ' PILOTS FOUND · <span id="rpd-queue-clock">' + queueClockText(q) + '</span></span></div>' +
+        '<div class="rpd-queue-progress"><i style="width:' + Math.round(have / def.need * 100) + '%"></i></div>' +
+        '<div class="rpd-queue-btns"><button class="rpd-btn ghost" data-action="queue-cancel">✕ CANCEL SEARCH</button></div>';
+    }
+    const roster = found.length ? '<ul class="rpd-queue-list">' + found.map((e) => foundRowHtml(e, myId)).join('') + '</ul>' : '<div class="rpd-queue-empty">WAITING FOR THE FIRST PILOT…</div>';
+    return '<small>MATCHMAKING · ' + def.label + ' DOGFIGHT</small>' +
+      '<h3>' + (failed ? 'SEARCH FAILED' : 'SEARCHING…') + '</h3>' +
+      (q.party ? '<div class="rpd-queue-party">PARTY ' + q.party + ' · YOU FLY TOGETHER ON ONE TEAM</div>' : '') +
+      body +
+      '<div class="rpd-queue-roster"><label>IN THE QUEUE</label>' + roster + '</div>' +
+      '<p class="rpd-queue-rule">FIRST TEAM TO 5 KILLS OR 3 MINUTES · GUNS BY DEFAULT · MISSILES SHARE THE SAME COOLDOWN · CRASHES COUNT AS DEATHS</p>';
+  }
+
+  function matchResultsHtml(r) {
+    const def = MODES[r.mode] || MODES['1v1'];
+    const title = r.outcome === 'win' ? 'VICTORY' : r.outcome === 'loss' ? 'DEFEAT' : 'DRAW';
+    const teamName = (t) => (t === 0 ? 'ALPHA' : 'BRAVO');
+    const teamRows = (team) => r.roster.filter((p) => p.team === team).map((p) =>
+      '<li class="' + (p.me ? 'me' : '') + '"><b>' + String(p.name).replace(/</g, '&lt;') + '</b>' + (p.me ? '<em>YOU</em>' : '') +
+      '<span>' + p.kills + ' K · ' + p.deaths + ' D</span></li>').join('');
+    let credits = 0;
+    try { credits = engine.getCredits(); } catch { /* optional */ }
+    return '<small>' + def.label + ' DOGFIGHT · FIRST TO 5 · 3:00</small>' +
+      '<h2 class="' + r.outcome + '">' + title + '</h2>' +
+      '<div class="rpd-mres-score"><div class="' + (r.myTeam === 0 ? 'mine' : '') + '"><small>ALPHA</small><b>' + r.scores[0] + '</b></div><span>—</span><div class="' + (r.myTeam === 1 ? 'mine' : '') + '"><small>BRAVO</small><b>' + r.scores[1] + '</b></div></div>' +
+      '<div class="rpd-mres-teams"><div><label>ALPHA · TEAM ' + (r.myTeam === 0 ? 'YOU' : 'RIVALS') + '</label><ul>' + teamRows(0) + '</ul></div>' +
+      '<div><label>BRAVO · TEAM ' + (r.myTeam === 1 ? 'YOU' : 'RIVALS') + '</label><ul>' + teamRows(1) + '</ul></div></div>' +
+      '<div class="rpd-mres-pay"><div><small>YOUR KILLS</small><b>' + r.kills + '</b></div><div><small>YOUR DEATHS</small><b>' + r.deaths + '</b></div><div><small>PAYOUT</small><b>+$' + r.reward.toLocaleString() + '</b></div><div><small>CASH</small><b>$' + credits.toLocaleString() + '</b></div></div>' +
+      '<div class="rpd-mres-btns"><button class="rpd-btn primary big" data-action="match-again">↻ PLAY AGAIN</button><button class="rpd-btn big ghost" data-action="match-menu">MAIN MENU</button></div>';
+  }
+
+  function serverJoinCardHtml(server, status, error) {
+    const name = String(server.name || server.code || 'SERVER').toUpperCase();
+    if (status === 'error') {
+      return '<small>PUBLIC SERVER</small><h3>CANNOT JOIN ' + name + '</h3>' +
+        '<div class="rpd-queue-msg bad"><b>' + String(error || 'CONNECTION PROBLEM') + '</b><span>THE ROOM DID NOT OPEN · TRY AGAIN OR PICK ANOTHER SERVER.</span></div>' +
+        '<div class="rpd-queue-btns"><button class="rpd-btn primary" data-action="server-retry">⟳ TRY AGAIN · ' + name + '</button><button class="rpd-btn ghost" data-action="server-cancel">✕ BACK TO HANGAR</button></div>';
+    }
+    return '<small>PUBLIC SERVER · 20 PILOTS</small><h3>JOINING ' + name + '…</h3>' +
+      '<div class="rpd-queue-spin"><i></i><i></i><i></i></div>' +
+      '<div class="rpd-queue-msg"><b>' + (status === 'connecting' ? 'OPENING THE ROOM…' : 'STARTING…') + '</b><span>PUBLIC ROOM ' + name + ' · FLIP THE PVP SWITCH IN THE HUD TO ARM YOUR GUNS.</span></div>' +
+      '<div class="rpd-queue-btns"><button class="rpd-btn ghost" data-action="server-cancel">✕ CANCEL</button></div>';
+  }
+
+  function renderOverlays() {
+    if (!booted) return;
+    const st = online.state;
+    const queueEl = $id('rpd-queue');
+    if (queueEl) {
+      const q = st.queue;
+      const joining = st.phase === 'server' && !!st.server && !st.server.ready;
+      const onMenu = uiMode === 'menu' || uiMode === 'boot' || uiMode === 'results';
+      const show = onMenu && ((st.phase === 'queue' && !!q) || joining);
+      queueEl.classList.toggle('hidden', !show);
+      const card = $id('rpd-queue-card');
+      if (card) {
+        if (show && joining) {
+          const sig = 'srv|' + st.server.code + '|' + st.status + '|' + (st.error || '');
+          if (card.dataset.sig !== sig) { card.dataset.sig = sig; card.innerHTML = serverJoinCardHtml(st.server, st.status, st.error); }
+        } else if (show) {
+          const found = q.found || [];
+          const sig = 'q|' + q.mode + '|' + (q.party || '') + '|' + (q.timedOut ? 1 : 0) + '|' + st.status + '|' + (st.error || '') + '|' + found.map((e) => e.id).join(',');
+          if (card.dataset.sig !== sig || !card.firstChild) {
+            card.dataset.sig = sig;
+            card.innerHTML = queueCardHtml(st, q);
+          } else {
+            // Only the clock moves: patch it in place so the buttons keep focus.
+            const clock = card.querySelector('#rpd-queue-clock');
+            if (clock) clock.textContent = queueClockText(q);
+          }
+        } else { card.dataset.sig = ''; }
+      }
+    }
+    const resEl = $id('rpd-match-results');
+    if (resEl) {
+      const show = !!(st.showResults && st.results);
+      resEl.classList.toggle('hidden', !show);
+      if (show) {
+        const card = $id('rpd-mres-card');
+        if (card) card.innerHTML = matchResultsHtml(st.results);
+      }
+    }
+    const menu = $id('rpd-menu');
+    if (menu && st.showResults) {
+      // The result card floats over the menu; do not leave pause panels up.
+      closePausePanel();
+    }
+  }
+
+  function launchOnlineMatch(info) {
+    const def = MODES[info.mode] || MODES['1v1'];
+    prefs.start = 'air';
+    launchFromMenu({ pvp: true, spawn: info.spawn, online: true });
+    renderOverlays();
+    feed(def.label + ' MATCH · TEAM ' + (info.team === 0 ? 'ALPHA' : 'BRAVO') + ' · FIRST TO 5 KILLS OR 3 MINUTES', 'good');
+    feed('J CANNON · K MISSILE · V FLARES · M WORLD MAP', 'info');
+  }
+
+  function launchServerFlight(info) {
+    if (!online.state.server) return;
+    flightOnline = true;
+    // Also used when the room moves (for example a party trip to a server).
+    launchFromMenu({ pvp: false, online: true, server: info.code });
+    renderOverlays();
+    feed('PUBLIC SERVER · ' + info.name + ' · 20 PILOTS · FLIP THE PVP SWITCH IN THE HUD TO ARM YOUR GUNS', 'info');
+  }
+
+  function handleMatchEnd(results) {
+    // Close every flight overlay, show the hangar menu, and float the result card above it.
+    flightOnline = false;
+    try { engine.setPvp(false); } catch { /* optional */ }
+    closeModal(false);
+    closePausePanel();
+    if (uiMode === 'flight' || uiMode === 'crash' || uiMode === 'results' || uiMode === 'replay') {
+      try { engine.freezeFlight(); } catch { /* optional */ }
+      try { engine.pauseSilent(true); } catch { /* optional */ }
+    }
+    enterMenu();
+    renderOverlays();
+    engine.playTone?.(results.outcome === 'win' ? 660 : 260, 0.25, 'sine', 0.05);
+  }
+
+  function handlePlayerDown(info) {
+    const st = online.state;
+    if (!(st.phase === 'match' && st.match) && !(st.phase === 'server' && st.server)) return;
+    if (uiMode === 'flight' && !crashed) {
+      try {
+        const pos = currentRig ? currentRig.position.clone() : new T.Vector3(stateNow().x, stateNow().y, stateNow().z);
+        engine.freezeFlight();
+        engine.pauseSilent(true);
+        emitExplosion(pos, 1.15);
+        engine.shake?.(1.0);
+        engine.playTone?.(90, 0.6, 'sawtooth', 0.08);
+        if (currentRig) currentRig.visible = false;
+      } catch (error) { console.warn('[RPD] down effect:', error); }
+    }
+    const head = $id('rpd-respawn-title');
+    if (head) head.textContent = info.crashed ? 'CRASHED' : 'SHOT DOWN' + (info.by ? ' · ' + info.by : '');
+    updateRespawnBanner();
+    renderHud();
+  }
+
+  function handleRespawn(info) {
+    const sp = info?.spawn || { x: -20, z: 1358, alt: 260, heading: Math.PI, speed: 84 };
+    const st = online.state;
+    if (currentRig) {
+      currentRig.visible = true;
+      try { currentRig.position.set(sp.x, sp.alt, sp.z); } catch { /* optional */ }
+    }
+    resetFailureState();
+    resetPartState();
+    crashed = false; resultsShown = false; crashInfo = null; crashReason = ''; pendingCrash = null;
+    if (uiMode === 'flight' || uiMode === 'crash' || uiMode === 'results') {
+      uiMode = 'flight';
+      document.body.classList.remove('rpd-crash');
+      $id('rpd-results')?.classList.add('hidden');
+      $id('rpd-crash-banner')?.classList.remove('show');
+      setHudVisible(true);
+      try {
+        engine.placePlane({ x: sp.x, z: sp.z, alt: sp.alt, heading: sp.heading, speed: sp.speed, grounded: false });
+        engine.pauseSilent(false);
+        engine.setPvp(st.phase === 'match' ? true : !!(st.server && st.server.armed));
+        engine.setWeaponHook?.((kind) => online.onWeaponFire(kind));
+      } catch (error) { console.warn('[RPD] respawn:', error); }
+      resetRecording();
+      takeSnapshot();
+      buildPartsHud();
+      hudAccumulator = 1;
+    }
+    updateRespawnBanner();
+    renderHud();
+    drawMinimap();
+    engine.playTone?.(520, 0.09, 'sine', 0.035);
+  }
+
+  function handleIncomingDamage(info) {
+    feed('HIT BY ' + String(info.from || 'PILOT').toUpperCase() + ' · −' + info.dmg + ' SHIELD · ' + Math.round(Math.max(0, info.shield)) + '%', 'bad');
+    engine.shake?.(info.kind === 'missile' ? 0.55 : 0.22);
+    engine.playTone?.(info.kind === 'missile' ? 140 : 240, 0.09, 'square', 0.04);
+    renderHud();
+  }
+
+  function updateRespawnBanner() {
+    const el = $id('rpd-respawn');
+    if (!el) return;
+    const st = online.state;
+    let dead = false, left = 0;
+    if (st.phase === 'match' && st.match && st.match.dead) { dead = true; left = Math.max(0, (st.match.respawnAt - performance.now()) / 1000); }
+    else if (st.phase === 'server' && st.server && st.server.dead) { dead = true; left = Math.max(0, (st.server.respawnAt - performance.now()) / 1000); }
+    const show = dead && uiMode === 'flight';
+    el.classList.toggle('hidden', !show);
+    if (show) {
+      const txt = $id('rpd-respawn-txt');
+      if (txt) txt.textContent = 'RESPAWN IN ' + Math.max(1, Math.ceil(left)) + ' · NEW AIRCRAFT';
+    }
+  }
+
+  function updateMatchHud() {
+    const bar = $id('rpd-match-hud');
+    if (!bar) return;
+    const st = online.state;
+    const live = uiMode === 'flight' && ((st.phase === 'match' && st.match) || (st.phase === 'server' && st.server));
+    bar.classList.toggle('hidden', !live);
+    if (!live) return;
+    const set = (id, text) => { const e = $id(id); if (e) e.textContent = text; };
+    const fill = $id('rpd-mh-shield-fill');
+    const modeEl = $id('rpd-hud-mode');
+    const pill = $id('rpd-hud-pvp');
+    if (st.phase === 'match' && st.match) {
+      const m = st.match;
+      const t = Math.max(0, Math.ceil(m.timeLeft));
+      set('rpd-mh-score', 'ALPHA ' + m.scores[0] + ' · ' + Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0') + ' · BRAVO ' + m.scores[1]);
+      set('rpd-mh-sub', (MODES[m.mode] || MODES['1v1']).label + ' · TEAM ' + (m.team === 0 ? 'ALPHA' : 'BRAVO') + ' · FIRST TO 5');
+      const shield = m.dead ? 0 : m.shield;
+      set('rpd-mh-shield', 'SHIELD ' + Math.round(shield) + '%');
+      if (fill) { fill.style.width = clamp(shield, 0, 100) + '%'; fill.classList.toggle('low', shield < 35); }
+      set('rpd-mh-kd', 'KILLS ' + (m.kills[onlineId()] || 0) + ' · DEATHS ' + (m.deaths[onlineId()] || 0));
+      set('rpd-mh-room', 'MATCH · ' + m.roster.length + ' PILOTS');
+      if (modeEl) modeEl.textContent = (MODES[m.mode] || MODES['1v1']).label + ' DOGFIGHT';
+      pill?.classList.add('on');
+    } else if (st.phase === 'server' && st.server) {
+      const s = st.server;
+      let count = 1;
+      try { count = engine.getOnline().pilotCount || 1; } catch { /* optional */ }
+      set('rpd-mh-score', s.name + ' · ' + count + ' / ' + (s.capacity || 20) + ' PILOTS');
+      set('rpd-mh-sub', 'PUBLIC SERVER · ' + (s.armed ? 'PVP ARMED' : 'SAFE · PVP OFF') + ' · FREE FLIGHT');
+      const shield = s.armed ? (s.dead ? 0 : s.shield) : 100;
+      set('rpd-mh-shield', s.armed ? 'SHIELD ' + Math.round(shield) + '%' : 'PVP OFF · PRESS THE PVP SWITCH');
+      if (fill) { fill.style.width = clamp(s.armed ? shield : 0, 0, 100) + '%'; fill.classList.toggle('low', s.armed && shield < 35); }
+      set('rpd-mh-kd', s.armed ? 'PVP ON' : 'PVP OFF');
+      set('rpd-mh-room', 'SERVER ' + s.name);
+      if (modeEl) modeEl.textContent = 'PUBLIC SERVER';
+      pill?.classList.toggle('on', !!s.armed);
+    }
   }
 
   // --- interface: HUD ----------------------------------------------------------
@@ -2925,8 +3679,16 @@ export function initPlaneDamage(engine) {
     set('rpd-hud-ft', String(Math.round(altM)));
     set('rpd-hud-cash', '$' + engine.getCredits().toLocaleString());
     set('rpd-hud-weather', weatherLabel());
-    set('rpd-hud-mode', prefs.mode === 'pvp' ? 'PVP DOGFIGHT' : prefs.start === 'runway' ? 'RUNWAY' : 'CASUAL');
-    $id('rpd-hud-pvp')?.classList.toggle('on', prefs.mode === 'pvp');
+    const onlineState = online.state;
+    const liveOnline = onlineState.phase === 'match' || onlineState.phase === 'server';
+    set('rpd-hud-mode', liveOnline
+      ? (onlineState.phase === 'match' ? ((MODES[onlineState.match?.mode] || MODES['1v1']).label + ' DOGFIGHT') : 'PUBLIC SERVER')
+      : prefs.mode === 'pvp' ? 'PVP DOGFIGHT' : 'FREE FLIGHT');
+    $id('rpd-hud-pvp')?.classList.toggle('on', liveOnline
+      ? (onlineState.phase === 'match' ? true : !!(onlineState.server && onlineState.server.armed))
+      : prefs.mode === 'pvp');
+    updateMatchHud();
+    updateRespawnBanner();
     const nowMs = performance.now();
     if (hudFpsLast) {
       hudFps = clamp(hudFps * 0.8 + (1000 / Math.max(1, nowMs - hudFpsLast)) * 0.2, 1, 240);
@@ -2968,74 +3730,255 @@ export function initPlaneDamage(engine) {
     }
   }
 
+  // --- world map: minimap and full-screen chart --------------------------------
+  // One drawing routine feeds both the round minimap and the M key world map.
+  // North (+z) is always up, east (+x) is right, and the pilot sits at the centre
+  // of the minimap. Runways, islands, airports, downtown, the bridge, city
+  // targets, the tornado and other pilots in the room all come from live data.
+  function getMap() {
+    if (mapData) return mapData;
+    try { mapData = engine.getMapData(); } catch { mapData = null; }
+    if (!mapData || !Array.isArray(mapData.islands)) {
+      mapData = { bounds: { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 }, islands: [], sites: [], airports: [] };
+    }
+    return mapData;
+  }
+
+  function mapCircle(g, x, y, radius) {
+    g.beginPath();
+    g.arc(x, y, Math.max(0.5, radius), 0, Math.PI * 2);
+    g.fill();
+  }
+
+  function drawRunway(g, X, Y, cx, cz, heading, length, width, scale, color) {
+    const len = Math.max(5, (Number(length) || 180) * scale);
+    const wid = Math.max(2, (Number(width) || 16) * scale);
+    g.save();
+    g.translate(X(cx), Y(cz));
+    g.rotate((Number(heading) || 0) - Math.PI / 2);
+    g.fillStyle = color || '#3c434a';
+    g.fillRect(-len / 2, -wid / 2, len, wid);
+    g.fillStyle = 'rgba(255,255,255,.62)';
+    const centre = Math.max(1, wid * 0.16);
+    const step = Math.max(8, len * 0.16);
+    for (let d = -len / 2 + 4; d < len / 2 - 4; d += step) g.fillRect(d, -centre / 2, Math.max(3, len * 0.07), centre);
+    g.restore();
+  }
+
+  function drawAircraft(g, x, y, heading, fill, stroke, size) {
+    g.save();
+    g.translate(x, y);
+    g.rotate(Number(heading) || 0);
+    g.beginPath();
+    g.moveTo(0, -size);
+    g.lineTo(size * 0.72, size * 0.62);
+    g.lineTo(0, size * 0.28);
+    g.lineTo(-size * 0.72, size * 0.62);
+    g.closePath();
+    g.fillStyle = fill; g.fill();
+    if (stroke) { g.strokeStyle = stroke; g.lineWidth = Math.max(1.5, size * 0.18); g.lineJoin = 'round'; g.stroke(); }
+    g.restore();
+  }
+
+  function drawWorld(g, view) {
+    const { W, H, cx, cy, scale, px, pz } = view;
+    const names = !!view.names;
+    const data = getMap();
+    const b = data.bounds || { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
+    const X = (wx) => cx + (wx - px) * scale;
+    const Y = (wz) => cy - (wz - pz) * scale;
+    // Open ocean, chart bounds and a 500 m graticule.
+    g.fillStyle = '#07161f'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#0d2c3e';
+    g.fillRect(X(b.minX), Y(b.maxZ), (b.maxX - b.minX) * scale, (b.maxZ - b.minZ) * scale);
+    g.strokeStyle = 'rgba(140,200,230,.08)'; g.lineWidth = 1;
+    for (let gx = Math.ceil(b.minX / 500) * 500; gx <= b.maxX; gx += 500) { g.beginPath(); g.moveTo(X(gx), Y(b.minZ)); g.lineTo(X(gx), Y(b.maxZ)); g.stroke(); }
+    for (let gz = Math.ceil(b.minZ / 500) * 500; gz <= b.maxZ; gz += 500) { g.beginPath(); g.moveTo(X(b.minX), Y(gz)); g.lineTo(X(b.maxX), Y(gz)); g.stroke(); }
+    // Islands: shallow ring, sand, landform shifted inland by the heading, runway.
+    for (const isl of data.islands || []) {
+      const radius = Number(isl.radius) || 100;
+      const r = Math.max(4, radius * scale);
+      const ix = X(isl.x), iy = Y(isl.z);
+      g.fillStyle = 'rgba(58,150,170,.28)'; mapCircle(g, ix, iy, r * 1.3);
+      g.fillStyle = '#d9c690'; mapCircle(g, ix, iy, r * 0.96);
+      const h = Number(isl.heading) || 0;
+      const landX = isl.x + Math.cos(h) * radius * 0.62;
+      const landZ = isl.z - Math.sin(h) * radius * 0.62;
+      const theme = isl.theme || 'tropical';
+      g.fillStyle = theme === 'rocky' || theme === 'volcanic' ? '#7b766c' : theme === 'desert' ? '#c8b078' : theme === 'pine' ? '#3f6b4c' : '#48a06a';
+      mapCircle(g, X(landX), Y(landZ), r * 0.62);
+      if (theme === 'volcanic') { g.fillStyle = '#5d4a42'; mapCircle(g, X(landX), Y(landZ), r * 0.3); }
+      if (isl.strip) drawRunway(g, X, Y, landX, landZ, h, isl.strip, 16, scale);
+      if (names) {
+        const label = String(isl.name || '').toUpperCase();
+        g.font = 'bold 15px system-ui, sans-serif';
+        g.textAlign = 'center';
+        g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.85)'; g.strokeText(label, ix, iy - r - 8);
+        g.fillStyle = '#d9ecf5'; g.fillText(label, ix, iy - r - 8);
+      }
+    }
+    // International airports and the main airport.
+    for (const ap of data.airports || []) {
+      const radius = Math.max(8, (Number(ap.radius) || 200) * scale);
+      g.fillStyle = 'rgba(52,64,74,.85)'; mapCircle(g, X(ap.x), Y(ap.z), radius * 0.82);
+      drawRunway(g, X, Y, ap.x, ap.z, ap.heading, ap.length || 420, ap.width || 45, scale, '#232a31');
+      if (names) {
+        g.font = 'bold 14px system-ui, sans-serif'; g.textAlign = 'center';
+        g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.85)'; g.strokeText(ap.name, X(ap.x), Y(ap.z) + radius + 20);
+        g.fillStyle = '#9fe0ff'; g.fillText(ap.name, X(ap.x), Y(ap.z) + radius + 20);
+      }
+    }
+    // Landing strips that are neither islands nor airports.
+    for (const site of data.sites || []) {
+      if (site.island || site.airport) continue;
+      drawRunway(g, X, Y, site.x, site.z, site.heading, site.length || 160, site.width || 14, scale);
+    }
+    // Downtown slab, street grid and the bridge.
+    const cityX = X(CITY.x - CITY.halfW), cityY = Y(CITY.z + CITY.halfD);
+    g.fillStyle = 'rgba(80,94,108,.92)'; g.fillRect(cityX, cityY, CITY.halfW * 2 * scale, CITY.halfD * 2 * scale);
+    g.strokeStyle = 'rgba(222,208,140,.42)'; g.lineWidth = Math.max(1, 9 * scale);
+    for (let i = 1; i < CITY.cols; i++) {
+      const wx = CITY_X0 + i * CITY.lotW + (i - 0.5) * CITY.gap;
+      g.beginPath(); g.moveTo(X(wx), Y(CITY.z + CITY.halfD)); g.lineTo(X(wx), Y(CITY.z - CITY.halfD)); g.stroke();
+    }
+    for (let j = 1; j < CITY.rows; j++) {
+      const wz = CITY_Z0 + j * CITY.lotD + (j - 0.5) * CITY.gap;
+      g.beginPath(); g.moveTo(X(CITY.x - CITY.halfW), Y(wz)); g.lineTo(X(CITY.x + CITY.halfW), Y(wz)); g.stroke();
+    }
+    g.strokeStyle = 'rgba(226,234,240,.7)'; g.lineWidth = Math.max(2, 12 * scale);
+    g.beginPath(); g.moveTo(X(124), Y(802)); g.lineTo(X(124), Y(866)); g.stroke();
+    // City targets. Destroyed ones stay on the chart as red outlines.
+    for (const t of targets) {
+      const tx = X(t.x), ty = Y(t.z);
+      if (tx < -30 || tx > W + 30 || ty < -30 || ty > H + 30) continue;
+      const w = Math.max(names ? 2.5 : 3, t.hw * 2 * scale), h = Math.max(names ? 2.5 : 3, t.hd * 2 * scale);
+      if (t.destroyed) { g.strokeStyle = 'rgba(255,96,72,.75)'; g.lineWidth = 2; g.strokeRect(tx - w / 2, ty - h / 2, w, h); }
+      else {
+        g.fillStyle = t.kind === 'turbine' ? 'rgba(232,240,244,.9)' : t.kind === 'tree' ? 'rgba(96,158,104,.85)' : t.tall ? 'rgba(146,198,224,.95)' : t.kind === 'house' ? 'rgba(201,156,124,.9)' : 'rgba(170,184,196,.9)';
+        g.fillRect(tx - w / 2, ty - h / 2, w, h);
+      }
+    }
+    if (names) {
+      g.font = 'bold 16px system-ui, sans-serif'; g.textAlign = 'center';
+      g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.9)'; g.strokeText('DOWNTOWN', X(CITY.x), cityY - 12);
+      g.fillStyle = '#ffd9a0'; g.fillText('DOWNTOWN', X(CITY.x), cityY - 12);
+    }
+    // Tornado.
+    if (weather.current === 'tornado' && weather.tornado && weather.tornado.visible) {
+      const tx = X(weather.tornadoPos.x), ty = Y(weather.tornadoPos.z);
+      g.strokeStyle = '#ffb44a'; g.lineWidth = 3; g.beginPath(); g.arc(tx, ty, Math.max(8, 26 * scale), 0, Math.PI * 2); g.stroke();
+      g.fillStyle = '#ffb44a'; g.font = 'bold 15px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('TOR', tx, ty - 14);
+    }
+    // Other pilots in the same room.
+    let peers = [];
+    try { peers = engine.getPeers() || []; } catch { peers = []; }
+    for (const peer of peers) {
+      if (!peer || !peer.hasPose) continue;
+      const x = X(peer.x), y = Y(peer.z);
+      if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
+      drawAircraft(g, x, y, peer.h || 0, '#4fd8ff', '#06202a', Math.max(7, Math.min(12, 22 * Math.max(scale, 0.25))));
+      if (names) {
+        g.font = 'bold 13px system-ui, sans-serif'; g.textAlign = 'center';
+        g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.9)'; g.strokeText(String(peer.name || 'PILOT'), x, y - 16);
+        g.fillStyle = '#8fe6ff'; g.fillText(String(peer.name || 'PILOT'), x, y - 16);
+      }
+    }
+    // Own aircraft: orange arrow pointing along the heading.
+    const st = stateNow();
+    if (Number.isFinite(st.x) && Number.isFinite(st.z)) {
+      const ox = X(st.x), oy = Y(st.z);
+      g.beginPath(); g.arc(ox, oy, Math.max(18, 46 * scale), 0, Math.PI * 2);
+      g.fillStyle = 'rgba(255,122,26,.16)'; g.fill();
+      drawAircraft(g, ox, oy, st.heading || 0, '#ff7a1a', '#141920', Math.max(11, Math.min(18, 26 * Math.max(scale, 0.3))));
+    }
+  }
+
   function drawMinimap() {
     const canvas = $id('rpd-minimap');
     if (!canvas) return;
     const g = canvas.getContext('2d');
     if (!g) return;
     const W = canvas.width, H = canvas.height, cx = W / 2, cy = H / 2;
-    const range = 200, scale = (W * 0.5 - 10) / range;
     const st = stateNow();
-    const px = st.x || 0, pz = st.z || 0;
+    const px = Number.isFinite(st.x) ? st.x : -20, pz = Number.isFinite(st.z) ? st.z : 1358;
+    const range = MIDI_RANGES[mapZoomIndex] || MIDI_RANGES[0];
+    const scale = (W * 0.5 - 12) / range;
     g.clearRect(0, 0, W, H);
     g.save();
     g.beginPath(); g.arc(cx, cy, W / 2 - 6, 0, Math.PI * 2); g.clip();
-    g.fillStyle = 'rgba(10,15,22,.88)'; g.fillRect(0, 0, W, H);
-    g.strokeStyle = 'rgba(255,255,255,.08)'; g.lineWidth = 2;
+    drawWorld(g, { W, H, cx, cy, scale, px, pz, names: false });
+    g.strokeStyle = 'rgba(255,255,255,.14)'; g.lineWidth = 2;
     for (const rr of [0.33, 0.66, 1]) { g.beginPath(); g.arc(cx, cy, (W / 2 - 8) * rr, 0, Math.PI * 2); g.stroke(); }
-    const sx = (x) => cx + (x - px) * scale, sy = (z) => cy + (z - pz) * scale;
-    // Ocean band and city slab.
-    g.fillStyle = 'rgba(28,62,86,.5)'; g.fillRect(0, 0, W, H);
-    g.fillStyle = 'rgba(78,88,98,.8)';
-    g.fillRect(sx(CITY.x - CITY.halfW), sy(CITY.z - CITY.halfD), CITY.halfW * 2 * scale, CITY.halfD * 2 * scale);
-    g.strokeStyle = 'rgba(205,195,130,.28)'; g.lineWidth = Math.max(2, 10 * scale);
-    for (let i = 1; i < CITY.cols; i++) {
-      const wx = CITY_X0 + i * CITY.lotW + (i - 0.5) * CITY.gap;
-      g.beginPath(); g.moveTo(sx(wx), sy(CITY.z - CITY.halfD)); g.lineTo(sx(wx), sy(CITY.z + CITY.halfD)); g.stroke();
-    }
-    for (let j = 1; j < CITY.rows; j++) {
-      const wz = CITY_Z0 + j * CITY.lotD + (j - 0.5) * CITY.gap;
-      g.beginPath(); g.moveTo(sx(CITY.x - CITY.halfW), sy(wz)); g.lineTo(sx(CITY.x + CITY.halfW), sy(wz)); g.stroke();
-    }
-    // Bridge.
-    g.strokeStyle = 'rgba(214,222,228,.55)'; g.lineWidth = Math.max(2, 12 * scale);
-    g.beginPath(); g.moveTo(sx(124), sy(802)); g.lineTo(sx(124), sy(866)); g.stroke();
-    // Targets.
-    for (const t of targets) {
-      const tx = sx(t.x), ty = sy(t.z);
-      if (tx < -24 || tx > W + 24 || ty < -24 || ty > H + 24) continue;
-      const w = Math.max(3, t.hw * 2 * scale), h = Math.max(3, t.hd * 2 * scale);
-      if (t.destroyed) { g.strokeStyle = 'rgba(255,96,72,.7)'; g.lineWidth = 2; g.strokeRect(tx - w / 2, ty - h / 2, w, h); }
-      else {
-        g.fillStyle = t.kind === 'turbine' ? 'rgba(232,240,244,.9)' : t.kind === 'tree' ? 'rgba(96,158,104,.85)' : t.tall ? 'rgba(146,198,224,.95)' : t.kind === 'house' ? 'rgba(201,156,124,.9)' : 'rgba(170,184,196,.9)';
-        g.fillRect(tx - w / 2, ty - h / 2, w, h);
-      }
-    }
-    if (weather.current === 'tornado' && weather.tornado && weather.tornado.visible) {
-      const tx = sx(weather.tornadoPos.x), ty = sy(weather.tornadoPos.z);
-      g.strokeStyle = '#ffb44a'; g.lineWidth = 3; g.beginPath(); g.arc(tx, ty, 11, 0, Math.PI * 2); g.stroke();
-      g.fillStyle = '#ffb44a'; g.font = 'bold 15px sans-serif'; g.textAlign = 'center'; g.fillText('TOR', tx, ty - 16);
-    }
-    // Own aircraft arrow.
-    const hdg = st.heading || 0;
-    const fx = Math.sin(hdg), fz = Math.cos(hdg), rx = Math.cos(hdg), rz = -Math.sin(hdg);
-    g.save(); g.translate(cx, cy);
-    g.fillStyle = '#ff7a1a'; g.strokeStyle = '#141920'; g.lineWidth = 3; g.lineJoin = 'round';
-    g.beginPath();
-    g.moveTo(fx * 17, fz * 17);
-    g.lineTo(-fx * 10 + rx * 9, -fz * 10 + rz * 9);
-    g.lineTo(-fx * 4, -fz * 4);
-    g.lineTo(-fx * 10 - rx * 9, -fz * 10 - rz * 9);
-    g.closePath(); g.fill(); g.stroke();
-    g.restore();
-    g.fillStyle = 'rgba(255,255,255,.7)'; g.font = 'bold 21px sans-serif'; g.textAlign = 'center'; g.fillText('N', cx, 27);
-    // City distance readout.
+    // Distance to downtown.
     const distCity = Math.max(0, Math.round(Math.hypot(px - CITY.x, pz - CITY.z) - CITY.halfD));
-    g.fillStyle = 'rgba(10,15,22,.72)'; g.fillRect(cx - 76, H - 42, 152, 28);
-    g.fillStyle = 'rgba(255,255,255,.88)'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
-    g.fillText(distCity > 0 ? 'DOWNTOWN ' + distCity + ' m' : 'OVER DOWNTOWN', cx, H - 23);
+    g.fillStyle = 'rgba(10,15,22,.78)'; g.fillRect(cx - 86, H - 46, 172, 30);
+    g.fillStyle = 'rgba(255,255,255,.9)'; g.font = 'bold 16px system-ui, sans-serif'; g.textAlign = 'center';
+    g.fillText(distCity > 0 ? 'DOWNTOWN ' + distCity + ' m' : 'OVER DOWNTOWN', cx, H - 25);
+    // North marker and zoom label.
+    g.fillStyle = 'rgba(10,15,22,.78)'; g.beginPath(); g.arc(cx, 30, 17, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ff7a1a'; g.font = 'bold 20px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('N', cx, 36);
+    const zoomLabel = ['LOCAL', 'REGION', 'WORLD'][mapZoomIndex] || 'LOCAL';
+    g.fillStyle = 'rgba(255,255,255,.72)'; g.font = 'bold 14px system-ui, sans-serif'; g.textAlign = 'left';
+    g.fillText('P · ' + zoomLabel + ' · ' + range + ' m', 22, H - 22);
     g.restore();
     g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 4; g.beginPath(); g.arc(cx, cy, W / 2 - 6, 0, Math.PI * 2); g.stroke();
+  }
+
+  function drawFullMap() {
+    const canvas = $id('rpd-map-canvas');
+    if (!canvas) return;
+    const g = canvas.getContext('2d');
+    if (!g) return;
+    const W = canvas.width, H = canvas.height;
+    const data = getMap();
+    const b = data.bounds || { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
+    const margin = 40;
+    const scale = Math.min((W - margin * 2) / (b.maxX - b.minX), (H - margin * 2) / (b.maxZ - b.minZ));
+    const px = (b.minX + b.maxX) / 2, pz = (b.minZ + b.maxZ) / 2;
+    g.clearRect(0, 0, W, H);
+    drawWorld(g, { W, H, cx: W / 2, cy: H / 2, scale, px, pz, names: true });
+    // Frame, scale bar and north arrow.
+    g.strokeStyle = 'rgba(255,255,255,.28)'; g.lineWidth = 2; g.strokeRect(12, 12, W - 24, H - 24);
+    const barM = 500, barPx = barM * scale, bx = 40, by = H - 36;
+    g.fillStyle = 'rgba(6,14,20,.82)'; g.fillRect(bx - 10, by - 34, barPx + 84, 48);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(bx, by); g.lineTo(bx + barPx, by);
+    g.moveTo(bx, by - 7); g.lineTo(bx, by + 7); g.moveTo(bx + barPx, by - 7); g.lineTo(bx + barPx, by + 7); g.stroke();
+    g.fillStyle = '#e8f4fa'; g.font = 'bold 16px system-ui, sans-serif'; g.textAlign = 'left'; g.fillText(barM + ' m', bx, by - 11);
+    g.fillStyle = 'rgba(6,14,20,.82)'; g.beginPath(); g.arc(W - 48, 52, 22, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ff7a1a'; g.font = 'bold 24px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('N', W - 48, 60);
+    const pos = $id('rpd-map-pos');
+    if (pos) {
+      const st = stateNow();
+      const kmh = Math.round(Math.abs(st.speedKt || 0) * 1.852);
+      const alt = Math.round((st.altFt || 0) * 0.3048);
+      const hdg = Math.round((((st.heading || 0) * 180 / Math.PI) % 360 + 360) % 360);
+      pos.textContent = 'X ' + Math.round(st.x || 0) + ' · Z ' + Math.round(st.z || 0) + ' · ALT ' + alt + ' m · ' + kmh + ' km/h · HDG ' + String(hdg).padStart(3, '0') + '°';
+    }
+  }
+
+  function openMap() {
+    if (uiMode !== 'flight' || crashed || mapOpen) return;
+    if (modal) closeModal();
+    mapOpen = true;
+    mapWasPaused = !!engine.getState().paused;
+    $id('rpd-map')?.classList.remove('hidden');
+    engine.pauseSilent(true);
+    drawFullMap();
+    engine.playTone?.(420, 0.06, 'sine', 0.025);
+  }
+
+  function closeMap() {
+    if (!mapOpen) return;
+    mapOpen = false;
+    $id('rpd-map')?.classList.add('hidden');
+    if (uiMode === 'flight' && !modal && !mapWasPaused) engine.pauseSilent(false);
+  }
+
+  function cycleMinimapZoom() {
+    mapZoomIndex = (mapZoomIndex + 1) % MIDI_RANGES.length;
+    drawMinimap();
+    if (uiMode === 'flight') feed('MAP ZOOM · ' + ['LOCAL', 'REGION', 'WORLD'][mapZoomIndex] + ' · ' + MIDI_RANGES[mapZoomIndex] + ' m', 'info');
   }
 
   // --- interface: modal, pause, banners ----------------------------------------
@@ -3114,8 +4057,37 @@ export function initPlaneDamage(engine) {
     root.addEventListener('click', handleUiClick);
     root.addEventListener('contextmenu', (e) => { if (replay.active) e.preventDefault(); });
     $id('rpd-res-replay')?.addEventListener('click', () => { if (uiMode === 'results') openReplay(); });
-    $id('rpd-res-again')?.addEventListener('click', () => launchFromMenu());
+    $id('rpd-res-again')?.addEventListener('click', () => {
+      if (online.state.showResults) { doMatchAgain(); return; }
+      if (online.state.phase === 'server' && online.state.server) {
+        launchFromMenu({ pvp: false, online: true, server: online.state.server.code });
+        return;
+      }
+      launchFromMenu();
+    });
     $id('rpd-res-hangar')?.addEventListener('click', () => engine.showMenu());
+    // The PVP switch in the flight HUD arms or safes the guns on a public server.
+    $id('rpd-hud-pvp')?.addEventListener('click', () => {
+      if (uiMode !== 'flight' || crashed) return;
+      const st = online.state;
+      if (st.phase === 'server' && st.server) {
+        const on = online.setServerArmed(!st.server.armed);
+        toast(on ? 'PVP ARMED · GUNS FREE' : 'PVP SAFE · GUNS COLD', 1500);
+        feed(on ? 'PVP ARMED · J CANNON · K MISSILE · V FLARES' : 'PVP SAFE · NO DAMAGE FROM OR TO PILOTS', on ? 'warn' : 'info');
+        engine.playTone?.(on ? 520 : 320, 0.09, 'sine', 0.03);
+        renderHud();
+      } else if (st.phase === 'match') {
+        toast('PVP IS ALWAYS ON IN A DOGFIGHT', 1400);
+      } else {
+        toast('JOIN A PUBLIC SERVER OR A PVP MATCH TO USE PVP', 1700);
+      }
+    });
+    // Enter sends party chat or joins with a typed party code.
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || !e.target || !e.target.id) return;
+      if (e.target.id === 'rpd-chat-input') { e.preventDefault(); e.stopImmediatePropagation(); doChatSend(); }
+      else if (e.target.id === 'rpd-party-code') { e.preventDefault(); e.stopImmediatePropagation(); doJoinParty(); }
+    }, true);
     $id('rpd-replay-close')?.addEventListener('click', closeReplay);
     $id('rpd-replay-play')?.addEventListener('click', toggleReplayPlay);
     $id('rpd-replay-tocrash')?.addEventListener('click', () => { replay.playing = false; seekReplay(replay.end - 0.01); updateReplayPlayLabel(); });
@@ -3196,6 +4168,34 @@ export function initPlaneDamage(engine) {
     window.addEventListener('keydown', (e) => {
       if (modal && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeModal(); }
     }, true);
+    // M opens the world map, P cycles the minimap zoom and Esc closes the map.
+    // These run before the game shortcuts, so its hidden flight chart and
+    // minimap keys never fire under the crash-physics layer.
+    window.addEventListener('keydown', (e) => {
+      const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = String(e.key || '').toLowerCase();
+      if (mapOpen) {
+        if (k === 'm' || k === 'escape' || k === 'p') {
+          e.preventDefault(); e.stopImmediatePropagation();
+          if (k === 'p') cycleMinimapZoom(); else closeMap();
+        }
+        return;
+      }
+      if (uiMode !== 'flight' || crashed) return;
+      if (k === 'm' && !e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); openMap(); }
+      else if (k === 'p' && !e.repeat) { e.preventDefault(); e.stopImmediatePropagation(); cycleMinimapZoom(); }
+      else if (k === 'f' && !e.repeat) {
+        // The game's F key puts the aircraft back on the runway. That would be
+        // a free escape from a PvP match or an armed public server.
+        const pvpOn = (online.state.phase === 'match' && !!online.state.match && !online.state.match.ended) ||
+          (online.state.phase === 'server' && !!online.state.server && online.state.server.armed);
+        if (pvpOn) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          toast('AIRCRAFT RESET IS OFF IN PVP · CRASHES COUNT AS DEATHS', 2000);
+        }
+      }
+    }, true);
     window.addEventListener('resize', () => { engine.forceResize?.(); });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && uiMode === 'flight' && !crashed) {
@@ -3252,6 +4252,7 @@ export function initPlaneDamage(engine) {
 
   function enterMenu() {
     if (!booted) return;
+    if (mapOpen) { mapOpen = false; $id('rpd-map')?.classList.add('hidden'); }
     cleanupFlightScene();
     resetFlightState();
     resetCity();
@@ -3268,16 +4269,24 @@ export function initPlaneDamage(engine) {
     engine.pauseSilent(false);
     engine.rebuildAircraft();
     setWeather(prefs.weather, true);
-    engine.setDayPhase(prefs.weather === 'night' ? 0.79 : 0.27);
+    engine.setDayPhase(prefs.weather === 'night' ? 0.79 : 0.19);
     applyWeatherAtmosphere();
     camera.near = 0.2; camera.far = 340; camera.fov = 42; camera.updateProjectionMatrix();
     renderMenu();
+    renderOverlays();
     updateMenuCamera(0);
   }
 
-  function launchFromMenu() {
+  function launchFromMenu(startOpts) {
     if (!booted) return;
     if (uiMode !== 'menu' && uiMode !== 'results' && uiMode !== 'flight' && uiMode !== 'replay') return;
+    // startOpts is set for online flights: a PvP match (with its spawn point) or
+    // a public server. Without it the flight is a free flight from the menu.
+    const onlineFlight = !!(startOpts && startOpts.online);
+    const pvpFlight = onlineFlight ? !!startOpts.pvp : prefs.mode === 'pvp';
+    const spawn = onlineFlight && startOpts.spawn ? startOpts.spawn : null;
+    flightOnline = onlineFlight;
+    if (mapOpen) { mapOpen = false; $id('rpd-map')?.classList.add('hidden'); }
     modal = null; pausedForModal = false; closePausePanel();
     cleanupFlightScene();
     resetFlightState();
@@ -3292,15 +4301,18 @@ export function initPlaneDamage(engine) {
     uiMode = 'flight-setup';
     camera.fov = baseFov; camera.near = 0.1; camera.far = 3400; camera.updateProjectionMatrix();
     setWeather(prefs.weather, true);
-    engine.setDayPhase(prefs.weather === 'night' ? 0.79 : 0.27);
+    engine.setDayPhase(prefs.weather === 'night' ? 0.79 : 0.19);
     applyWeatherAtmosphere();
-    const ok = engine.startFlight({ airborne: prefs.start !== 'runway', pvp: prefs.mode === 'pvp' });
+    const ok = engine.startFlight({ airborne: spawn ? true : prefs.start !== 'runway', pvp: pvpFlight, spawn: spawn || undefined });
     if (!ok) {
-      uiMode = 'menu';
+      uiMode = 'menu'; flightOnline = false;
       $id('rpd-menu')?.classList.remove('hidden');
       feed('COULD NOT START FLIGHT', 'bad');
       return;
     }
+    // Every shot that leaves the aircraft goes to the RPD online layer, which
+    // reports hits against the other pilots in the room.
+    try { engine.setWeaponHook?.((kind) => online.onWeaponFire(kind)); } catch { /* optional */ }
     uiMode = 'flight';
     crashed = false; resultsShown = false; crashInfo = null; crashReason = '';
     const rig = engine.getRig();
@@ -3314,12 +4326,15 @@ export function initPlaneDamage(engine) {
     renderHud();
     drawMinimap();
     engine.playTone?.(520, 0.09, 'sine', 0.035);
-    feed(prefs.start === 'runway' ? 'TAKEOFF ROLL · HEAD NORTH TO DOWNTOWN' : 'APPROACH · DOWNTOWN AHEAD', 'info');
-    feed('H FAILURES · T WEATHER · G GEAR', 'info');
+    if (!onlineFlight) {
+      feed(prefs.start === 'runway' ? 'TAKEOFF ROLL · HEAD NORTH TO DOWNTOWN' : 'APPROACH · DOWNTOWN AHEAD', 'info');
+      feed('H FAILURES · T WEATHER · G GEAR', 'info');
+    }
   }
 
   function onShowMenu() {
     if (!booted) return;
+    online.handleMenuReturn();
     enterMenu();
   }
   function onAircraftBuilt(rig) {
@@ -3357,7 +4372,17 @@ export function initPlaneDamage(engine) {
     if (!ready) return false;
     booted = true;
     $id('rpd-boot')?.classList.add('hidden');
-    try { enterMenu(); } catch (err) { console.error('[RPD] menu error', err); }
+    try {
+      enterMenu();
+      online.start();
+      // Invite links look like ?party=ABCDE and join the party on boot.
+      let invite = '';
+      try { invite = new URL(location.href).searchParams.get('party') || ''; } catch { invite = ''; }
+      if (invite) {
+        const r = online.joinParty(invite.toUpperCase());
+        if (r.ok) toast('JOINING PARTY ' + r.code + '…', 2000);
+      }
+    } catch (err) { console.error('[RPD] menu error', err); }
     return true;
   }
 
@@ -3402,6 +4427,15 @@ export function initPlaneDamage(engine) {
     } else if (uiMode === 'replay') {
       updateReplay(dt);
     }
+    if (mapOpen && uiMode === 'flight') {
+      mapAccum += dt;
+      if (mapAccum >= 0.25) { mapAccum = 0; drawFullMap(); }
+    }
+    const overlayWait = online.state.phase === 'queue' || (online.state.phase === 'server' && !!online.state.server && !online.state.server.ready);
+    if (overlayWait && uiMode !== 'flight' && (uiMode === 'menu' || uiMode === 'boot' || uiMode === 'results')) {
+      queueUiAccum += dt;
+      if (queueUiAccum >= 0.5) { queueUiAccum = 0; renderOverlays(); }
+    }
   }
 
   // --- debug bridge (read/write helpers for checks) -----------------------------
@@ -3418,6 +4452,13 @@ export function initPlaneDamage(engine) {
         debris: debris.length, replayFrames: replay.frames.length,
         replay: { active: replay.active, t: replay.t, start: replay.start, end: replay.end, playing: replay.playing, speed: replay.speed, objects: replay.objects.size },
         stats: { ...flightStats }, cash: engine.getCredits(), crashReason, resultsShown, modal,
+        online: {
+          phase: online.state.phase, status: online.state.status, party: online.state.partyCache, mode: online.state.mode,
+          match: online.state.match ? { id: online.state.match.id, scores: online.state.match.scores.slice(), team: online.state.match.team, shield: online.state.match.shield, dead: online.state.match.dead } : null,
+          server: online.state.server ? { code: online.state.server.code, armed: online.state.server.armed, shield: online.state.server.shield, dead: online.state.server.dead } : null,
+          results: online.state.showResults ? online.state.results : null
+        },
+        mapOpen, mapZoom: MIDI_RANGES[mapZoomIndex], flightOnline,
         lastCrash: lastCrashSummary, plane: stateNow().planeName, city: { ...CITY },
         rig: currentRig ? {
           same: currentRig === engine.getRig(), built: !!currentRig.userData.rpdBuilt, supplied: !!currentRig.userData.suppliedModel,
@@ -3441,13 +4482,40 @@ export function initPlaneDamage(engine) {
       }));
     },
     start(opts = {}) {
-      if (opts.mode) prefs.mode = opts.mode;
-      if (opts.start) prefs.start = opts.start;
+      // Debug / sandbox start: leaves any room and flies straight from the menu.
+      online.handleMenuReturn();
+      flightOnline = false;
+      if (opts.mode) prefs.mode = opts.mode === 'pvp' ? 'pvp' : 'servers';
+      if (opts.start) prefs.start = opts.start === 'runway' ? 'runway' : 'air';
       if (opts.weather) prefs.weather = opts.weather;
       saveJson('rpd-prefs', prefs);
       launchFromMenu();
       return uiMode;
     },
+    onlineState() {
+      const st = online.state;
+      return {
+        phase: st.phase, status: st.status, error: st.error, party: st.partyCache, partyLeader: st.party?.leader || '',
+        members: st.party ? st.party.members.slice() : [], mode: st.mode, duel: prefs.duel, server: prefs.server,
+        queue: st.queue ? { mode: st.queue.mode, found: (st.queue.found || []).length, timedOut: st.queue.timedOut } : null,
+        match: st.match ? { id: st.match.id, mode: st.match.mode, team: st.match.team, roster: st.match.roster, scores: st.match.scores.slice(), shield: st.match.shield, dead: st.match.dead, kills: { ...st.match.kills }, deaths: { ...st.match.deaths } } : null,
+        serverInfo: st.server ? { ...st.server } : null,
+        results: st.results, showResults: st.showResults, chat: st.chat.slice(), serverCounts: { ...st.serverCounts },
+        events: st.events.slice(-16), log: st.log.slice(),
+        presence: [...st.presence.values()].map((p) => ({ id: p.id, party: p.party, age: Math.round(performance.now() - p.at) })),
+        lastHelloAgo: Math.round(performance.now() - st.lastHello), lastTickAgo: Math.round(performance.now() - st.lastTick)
+      };
+    },
+    setDuel(duel) { if (MODES[duel]) { prefs.duel = duel; saveJson('rpd-prefs', prefs); renderMenu(); } return prefs.duel; },
+    setMode(mode) { prefs.mode = mode === 'pvp' ? 'pvp' : 'servers'; saveJson('rpd-prefs', prefs); renderMenu(); return prefs.mode; },
+    setServer(code) { prefs.server = String(code || 'alpha').toLowerCase(); saveJson('rpd-prefs', prefs); renderMenu(); return prefs.server; },
+    selectDuel(duel) { prefs.duel = MODES[duel] ? duel : prefs.duel; saveJson('rpd-prefs', prefs); },
+    fire(kind) { online.onWeaponFire(kind === 'missile' ? 'missile' : 'gun'); return true; },
+    peers() { try { return { me: engine.getState(), peers: engine.getPeers() }; } catch (error) { return { error: String(error) }; } },
+    openMap() { openMap(); return mapOpen; },
+    closeMap() { closeMap(); return mapOpen; },
+    zoomMinimap() { cycleMinimapZoom(); return MIDI_RANGES[mapZoomIndex]; },
+    refreshMap() { drawFullMap(); drawMinimap(); return true; },
     crash(reason) { if (uiMode === 'flight' && !crashed) engine.crash(reason || 'TEST CRASH'); return uiMode; },
     fail: applyFailure,
     setWeather: (id) => setWeather(id, false),

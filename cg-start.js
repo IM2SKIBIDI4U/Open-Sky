@@ -16,8 +16,8 @@ function hostedOnCrazyGames() {
 }
 
 function start() {
-  import('./game.js?v=368');
-  import('./arena/ui.js?v=43');
+  import('./game.js?v=369');
+  import('./arena/ui.js?v=45');
 }
 
 if (hostedOnCrazyGames()) cgSettled().then(start, start);

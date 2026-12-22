@@ -8,7 +8,7 @@ import { CasualRealtimeRoom, type Client } from "@tikron/server";
 //   arena  { ... }            arena protocol message, sent to the other pilots
 //   scan                      ask who is here (answered with "hb")
 //
-// The server owns the state, validates every value and holds ten pilots.
+// The server owns the state, validates every value and holds twenty pilots.
 
 export interface Pilot {
   i: string;            // game pilot id (8 hex chars)
@@ -32,7 +32,7 @@ export interface ArenaState {
   pilots: Record<string, Pilot>;
 }
 
-export const ROOM_CAPACITY = 10;
+export const ROOM_CAPACITY = 20;
 const MAX_MESSAGE_BYTES = 4096;
 
 function cleanText(value: unknown, fallback: string, max: number): string {
@@ -54,7 +54,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 export class ArenaRoomImpl extends CasualRealtimeRoom<ArenaState> {
-  // Ten pilots, the same cap as the game's old broker rooms.
+  // Twenty pilots, the same cap as the game's broker rooms.
   protected override maxClients = ROOM_CAPACITY;
 
   override onCreate(): void {

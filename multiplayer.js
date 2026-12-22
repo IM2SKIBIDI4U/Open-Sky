@@ -6,9 +6,9 @@
 // the password can subscribe to it. The password never leaves the browser and is
 // never sent as a message.
 //
-// A room holds ten pilots. Every client counts the room it is in and refuses to
-// stay in an eleventh seat; there is no server to make that rule absolute, so two
-// pilots can still arrive at the same moment.
+// A room holds twenty pilots. Every client counts the room it is in and refuses
+// to stay in a twenty-first seat; there is no server to make that rule
+// absolute, so two pilots can still arrive at the same moment.
 //
 // A message is data, never an instruction: the receiver reads numbers and a
 // short name, clamps them, and draws an aircraft with them.
@@ -51,7 +51,7 @@ const ROOT = 'opensky/v2/';
 // falls back to the brokers, so one service down never leaves a pilot alone.
 const TIKRON_HOST = 'opensky-rooms.rafay-maq.workers.dev';
 const TIKRON_CLIENT = 'vendor/tikron/relay.js';
-export const ROOM_CAPACITY = 10;
+export const ROOM_CAPACITY = 20;
 const SEND_INTERVAL = 1000 / 12;
 const PEER_TIMEOUT = 6000;
 const FULL_CHECK_MS = 1200;
@@ -638,7 +638,11 @@ async function startMqttConnect(token) {
   return true;
 }
 
-export async function netConnect({ kind, code, hash, name, planeId, capacity = ROOM_CAPACITY, handlers }) {
+export async function netConnect({ kind, code, hash, name, planeId, capacity = ROOM_CAPACITY, handlers, keepId = false }) {
+  // RPD matchmaking moves a pilot between rooms (party, queue, match). The
+  // pilot id must survive those moves, because the match roster names pilots
+  // by id. keepId keeps the id this page already has.
+  const priorId = net.id;
   netDisconnect();
   const token = net.connectToken;
   net.kind = kind === 'private' ? 'private' : 'public';
@@ -648,7 +652,7 @@ export async function netConnect({ kind, code, hash, name, planeId, capacity = R
   net.capacity = Math.max(2, Math.min(ROOM_CAPACITY, capacity));
   net.name = String(name || 'PILOT').toUpperCase().slice(0, 20);
   net.planeId = planeId || 'skyhawk';
-  net.id = randomId();
+  net.id = keepId && priorId ? priorId : randomId();
   net.handlers = {
     peer: handlers?.peer || null,
     gone: handlers?.gone || null,

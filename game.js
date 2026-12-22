@@ -2,13 +2,13 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import { mergeGeometries } from './merge-safe.js?v=1';
+import { mergeGeometries } from './merge-safe.js?v=2';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
-import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=28';
+import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
 import { createWarfare } from './warfare.js?v=17';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=9';
-import { initPlaneDamage } from './plane-damage.js?v=21';
+import { initPlaneDamage } from './plane-damage.js?v=34';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
 // crash results and slow-motion replay). It is attached at the end of this
@@ -909,35 +909,64 @@ const PILOT_MISSION_SAVE_INTERVAL = 4;
 // cargo planes and specials. Every airframe reuses one of the sculpted 3D
 // shapes (plus the new saucer), with its own paint, size and handling.
 const PLANES = [
-  { id: 'skyhawk', style: 'prop', name: 'ZENITH 144', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, category: 'TRAINER', tagline: 'Starter trainer · 160 KT' },
-  { id: 'cub', style: 'taildragger', name: 'TAIGA 23', cost: 700, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, category: 'TRAINER', tagline: 'Taildragger · short strips' },
-  { id: 'seafarer', style: 'seaplane', name: 'TUNDRA 160', cost: 1100, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, category: 'SPECIAL', tagline: 'Floatplane · water landings' },
-  { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine' },
-  { id: 'corsair', style: 'jet', name: 'CARAVELLE', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner' },
-  { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile' },
-  { id: 'ironsidef4', style: 'jet', name: 'IRONSIDE F-4', cost: 1600, color: 0x77838a, accent: 0xb94a32, thrust: 1.52, handling: 1.22, drag: 0.9, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy twin-engine interceptor' },
-  { id: 'aerobat', style: 'stunt', name: 'SQUALL EF', cost: 1700, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, category: 'FIGHTER', tagline: 'Aerobatic light fighter' },
-  { id: 'meridian', style: 'jet', name: 'DASH 35', cost: 1800, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, category: 'AIRLINER', tagline: 'Fast twin-engine business jet' },
-  { id: 'brutea10', style: 'highwing', name: 'BRUTE A-10', cost: 1900, color: 0x66756a, accent: 0xd9c25a, thrust: 1.32, handling: 1.02, drag: 0.96, seats: 1, jet: true, category: 'FIGHTER', tagline: 'High-wing ground attacker' },
-  { id: 'hammerfa18', style: 'jet', name: 'HAMMER F/A-18', cost: 2000, color: 0x8a979f, accent: 0x2b4f8a, thrust: 1.62, handling: 1.3, drag: 0.88, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Carrier strike fighter' },
-  { id: 'airliner', style: 'airliner', name: 'SHUTTLE 737', cost: 2200, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 160, jet: true, category: 'AIRLINER', tagline: 'Short-haul twin-jet airliner' },
-  { id: 'longhaul777', style: 'airliner', name: 'LONGHAUL 777', cost: 2600, color: 0xf2f5f8, accent: 0x1c3f7a, thrust: 1.52, handling: 0.9, drag: 0.87, seats: 320, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet' },
-  { id: 'jumbo747', style: 'airliner', name: 'JUMBO 747', cost: 3000, color: 0xf7f8fa, accent: 0xd8412f, thrust: 1.55, handling: 0.88, drag: 0.89, seats: 420, jet: true, category: 'AIRLINER', tagline: 'Four-engine widebody queen' },
-  { id: 'starfighter', style: 'delta', name: 'WRAITH F-22', cost: 4200, color: 0x4b5560, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth air-dominance fighter' },
-  { id: 'ocelotf14', style: 'jet', name: 'OCELOT F-14', cost: 3400, color: 0x8f9aa3, accent: 0xb33a34, thrust: 1.7, handling: 1.28, drag: 0.86, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Variable-sweep fleet defender' },
-  { id: 'kestrelf16', style: 'delta', name: 'KESTREL F-16', cost: 3800, color: 0x98a3aa, accent: 0xe05a2f, thrust: 1.74, handling: 1.46, drag: 0.85, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Lightweight multirole fighter' },
-  { id: 'lynxf35', style: 'jet', name: 'LYNX F-35', cost: 4600, color: 0x6f7a82, accent: 0x5aa6d6, thrust: 1.76, handling: 1.38, drag: 0.86, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth multirole strike fighter' },
-  { id: 'talonf15e', style: 'jet', name: 'TALON F-15E', cost: 4800, color: 0x525f55, accent: 0xd7a23c, thrust: 1.8, handling: 1.32, drag: 0.84, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy long-range strike fighter' },
-  { id: 'colossus380', style: 'airliner', name: 'COLOSSUS 380', cost: 5500, color: 0xf8f9fb, accent: 0x1d5fa8, thrust: 1.58, handling: 0.84, drag: 0.9, seats: 560, jet: true, category: 'AIRLINER', tagline: 'Full-length double-deck giant' },
-  { id: 'longbowb52', style: 'cargo', name: 'LONGBOW B-52', cost: 5000, color: 0x6d7770, accent: 0xd1b24e, thrust: 1.55, handling: 0.8, drag: 0.94, seats: 6, jet: true, category: 'BOMBER', tagline: 'Eight-engine strategic bomber' },
-  { id: 'freighter', style: 'cargo', name: 'SPRUCE GOOSE', cost: 3200, color: 0xc8d0d4, accent: 0x2d5f9a, thrust: 1.28, handling: 0.86, drag: 0.98, seats: 8, jet: true, category: 'CARGO', tagline: 'Huge flying-boat cargo hauler' },
-  { id: 'titan225', style: 'cargo', name: 'TITAN 225', cost: 6500, color: 0xeef2f5, accent: 0x2d74b8, thrust: 1.62, handling: 0.8, drag: 0.92, seats: 12, jet: true, category: 'CARGO', tagline: 'Six-engine heavy lifter' },
-  { id: 'shadowb2', style: 'delta', name: 'SHADOW B-2', cost: 6000, color: 0x24282d, accent: 0x8a96a0, thrust: 1.58, handling: 0.98, drag: 0.82, seats: 2, jet: true, category: 'BOMBER', tagline: 'Flying-wing stealth bomber' },
-  { id: 'frost57', style: 'jet', livery: 'cottoncandy', name: 'FROST 57', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.42, handling: 1.34, drag: 0.87, seats: 2, jet: true, limitedUntil: '2027-01-15T23:59:59Z', category: 'FIGHTER', tagline: 'Limited winter event jet · free' },
-  { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird' },
-  { id: 'trijet', style: 'airliner', name: 'TRIJET 900', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range three-engine jet' },
-  { id: 'concorde', style: 'sst', name: 'CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner' },
-  { id: 'visitor', style: 'saucer', name: 'VISITOR', cost: 15000, color: 0xd7dde3, accent: 0x62ffb0, thrust: 0.95, handling: 1.5, drag: 0.8, seats: 4, jet: true, category: 'SPECIAL', tagline: 'Extraterrestrial flying saucer' }
+  { id: 'skyhawk', style: 'prop', name: 'ZENITH 144', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, category: 'TRAINER', tagline: 'Starter trainer · 160 KT',
+    desc: 'A friendly single-engine trainer with soft handling and a tough airframe. The best aircraft to learn takeoffs, landings and first crashes.', has: ['Single propeller', '3 seats', 'Fixed tricycle gear', 'Forgiving low-speed handling'] },
+  { id: 'cub', style: 'taildragger', name: 'TAIGA 23', cost: 700, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, category: 'TRAINER', tagline: 'Taildragger · short strips',
+    desc: 'A classic two-seat taildragger built for short, rough strips. It lifts off in a short run and lands almost anywhere.', has: ['Tailwheel landing gear', '2 seats', 'Short takeoff and landing', 'Light on the controls'] },
+  { id: 'seafarer', style: 'seaplane', name: 'TUNDRA 160', cost: 1100, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, category: 'SPECIAL', tagline: 'Floatplane · water landings',
+    desc: 'A rugged floatplane that starts and lands on water. Taxi off the sea, pick up friends and splash down beside any island.', has: ['Twin floats for water landings', '4 seats', 'Single propeller', 'Stable at low speed'] },
+  { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine',
+    desc: 'A long-winged glider with no engine. It trades thrust for glide, so keep the nose down and ride the wind.', has: ['No engine · glides', '1 seat', 'Long wings · very low drag', 'Very light controls'] },
+  { id: 'corsair', style: 'jet', name: 'CARAVELLE', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner',
+    desc: 'A classic twin-jet airliner with a clean, fast airframe. It flies like a big jet but stays easy to handle.', has: ['Twin jet engines', '12 seats', 'Retractable landing gear', 'Fast, smooth cruiser'] },
+  { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile',
+    desc: 'A classic propeller fighter with sharp, responsive controls. It turns tight and rolls fast in a dogfight.', has: ['Single propeller fighter', '1 seat', 'Very high roll rate', 'Tight turning circle'] },
+  { id: 'ironsidef4', style: 'jet', name: 'IRONSIDE F-4', cost: 1600, color: 0x77838a, accent: 0xb94a32, thrust: 1.52, handling: 1.22, drag: 0.9, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy twin-engine interceptor',
+    desc: 'A heavy twin-engine interceptor that brings speed and a strong airframe in exchange for a little agility.', has: ['Twin jet engines', '2 seats', 'High top speed', 'Heavy, strong airframe'] },
+  { id: 'aerobat', style: 'stunt', name: 'SQUALL EF', cost: 1700, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, category: 'FIGHTER', tagline: 'Aerobatic light fighter',
+    desc: 'A light aerobatic fighter. It rolls and loops on command, ideal for close dogfights and reckless stunts.', has: ['Single propeller', '1 seat', 'Aerobatic controls', 'Light and quick to turn'] },
+  { id: 'meridian', style: 'jet', name: 'DASH 35', cost: 1800, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, category: 'AIRLINER', tagline: 'Fast twin-engine business jet',
+    desc: 'A fast twin-engine business jet with lively handling for its size. Good for quick trips and formation flying.', has: ['Twin jet engines', '10 seats', 'Business jet agility', 'Retractable landing gear'] },
+  { id: 'brutea10', style: 'highwing', name: 'BRUTE A-10', cost: 1900, color: 0x66756a, accent: 0xd9c25a, thrust: 1.32, handling: 1.02, drag: 0.96, seats: 1, jet: true, category: 'FIGHTER', tagline: 'High-wing ground attacker',
+    desc: 'A high-wing ground attacker with a wide, steady stance. It is slow to turn but very stable on an attack run.', has: ['Twin jet engines', '1 seat', 'High wing · stable gun platform', 'Strong low-speed control'] },
+  { id: 'hammerfa18', style: 'jet', name: 'HAMMER F/A-18', cost: 2000, color: 0x8a979f, accent: 0x2b4f8a, thrust: 1.62, handling: 1.3, drag: 0.88, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Carrier strike fighter',
+    desc: 'A carrier strike fighter with a great balance of speed and handling. A strong all-round dogfighter.', has: ['Twin jet engines', '2 seats', 'High thrust', 'Balanced turning and roll'] },
+  { id: 'airliner', style: 'airliner', name: 'SHUTTLE 737', cost: 2200, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 160, jet: true, category: 'AIRLINER', tagline: 'Short-haul twin-jet airliner',
+    desc: 'A short-haul twin-jet airliner with room for 160. It is fast and heavy, so plan every turn early.', has: ['Twin jet engines', '160 seats', 'Large airliner wings', 'Retractable landing gear'] },
+  { id: 'longhaul777', style: 'airliner', name: 'LONGHAUL 777', cost: 2600, color: 0xf2f5f8, accent: 0x1c3f7a, thrust: 1.52, handling: 0.9, drag: 0.87, seats: 320, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet',
+    desc: 'A long-range widebody twinjet. It carries 320 passengers and keeps high speed with smooth, heavy controls.', has: ['Twin jet engines', '320 seats', 'Long-range cruiser', 'Heavy widebody airframe'] },
+  { id: 'jumbo747', style: 'airliner', name: 'JUMBO 747', cost: 3000, color: 0xf7f8fa, accent: 0xd8412f, thrust: 1.55, handling: 0.88, drag: 0.89, seats: 420, jet: true, category: 'AIRLINER', tagline: 'Four-engine widebody queen',
+    desc: 'The four-engine queen of the skies. It is huge, fast and slow to roll, so give it room to turn.', has: ['Four jet engines', '420 seats', 'High speed', 'Slow but steady controls'] },
+  { id: 'starfighter', style: 'delta', name: 'WRAITH F-22', cost: 4200, color: 0x4b5560, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth air-dominance fighter',
+    desc: 'A stealth air-dominance fighter with a delta wing. It is fast, sharp and built to win dogfights.', has: ['Twin jet engines', '1 seat', 'Delta wing', 'Top speed and high roll rate'] },
+  { id: 'ocelotf14', style: 'jet', name: 'OCELOT F-14', cost: 3400, color: 0x8f9aa3, accent: 0xb33a34, thrust: 1.7, handling: 1.28, drag: 0.86, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Variable-sweep fleet defender',
+    desc: 'A fleet defender with long range and heavy thrust. It hunts fast targets and still turns well.', has: ['Twin jet engines', '2 seats', 'Long-range interceptor', 'Strong high-speed turn'] },
+  { id: 'kestrelf16', style: 'delta', name: 'KESTREL F-16', cost: 3800, color: 0x98a3aa, accent: 0xe05a2f, thrust: 1.74, handling: 1.46, drag: 0.85, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Lightweight multirole fighter',
+    desc: 'A lightweight multirole fighter with the sharpest handling in the fleet. It turns on a coin.', has: ['Single jet engine', '1 seat', 'Delta wing', 'Best-in-class agility'] },
+  { id: 'lynxf35', style: 'jet', name: 'LYNX F-35', cost: 4600, color: 0x6f7a82, accent: 0x5aa6d6, thrust: 1.76, handling: 1.38, drag: 0.86, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth multirole strike fighter',
+    desc: 'A stealth multirole strike fighter. It blends high thrust with smooth, predictable handling.', has: ['Single jet engine', '1 seat', 'Stealth airframe', 'Balanced speed and control'] },
+  { id: 'talonf15e', style: 'jet', name: 'TALON F-15E', cost: 4800, color: 0x525f55, accent: 0xd7a23c, thrust: 1.8, handling: 1.32, drag: 0.84, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy long-range strike fighter',
+    desc: 'A heavy long-range strike fighter. It has the most thrust of the twin-engine fighters and a solid turn.', has: ['Twin jet engines', '2 seats', 'Very high thrust', 'Strong strike airframe'] },
+  { id: 'colossus380', style: 'airliner', name: 'COLOSSUS 380', cost: 5500, color: 0xf8f9fb, accent: 0x1d5fa8, thrust: 1.58, handling: 0.84, drag: 0.9, seats: 560, jet: true, category: 'AIRLINER', tagline: 'Full-length double-deck giant',
+    desc: 'The biggest airliner in the sky. It carries 560 passengers and needs wide turns and a long runway.', has: ['Four jet engines', '560 seats', 'Full double-deck size', 'Very heavy · plan ahead'] },
+  { id: 'longbowb52', style: 'cargo', name: 'LONGBOW B-52', cost: 5000, color: 0x6d7770, accent: 0xd1b24e, thrust: 1.55, handling: 0.8, drag: 0.94, seats: 6, jet: true, category: 'BOMBER', tagline: 'Eight-engine strategic bomber',
+    desc: 'A strategic bomber with long wings and a huge airframe. It flies far and steady but turns slowly.', has: ['Eight jet engines', '6 crew seats', 'Long-range bomber', 'Wide, steady wings'] },
+  { id: 'freighter', style: 'cargo', name: 'SPRUCE GOOSE', cost: 3200, color: 0xc8d0d4, accent: 0x2d5f9a, thrust: 1.28, handling: 0.86, drag: 0.98, seats: 8, jet: true, category: 'CARGO', tagline: 'Huge flying-boat cargo hauler',
+    desc: 'A giant flying-boat cargo hauler. It is slow to turn but carries a full load and lands on water.', has: ['Four jet engines', '8 seats', 'Cargo hold', 'Heavy and durable'] },
+  { id: 'titan225', style: 'cargo', name: 'TITAN 225', cost: 6500, color: 0xeef2f5, accent: 0x2d74b8, thrust: 1.62, handling: 0.8, drag: 0.92, seats: 12, jet: true, category: 'CARGO', tagline: 'Six-engine heavy lifter',
+    desc: 'A six-engine heavy lifter with huge wings. It is big, fast for its size and hard to stop turning.', has: ['Six jet engines', '12 seats', 'Heavy cargo lifter', 'Strong thrust and long range'] },
+  { id: 'shadowb2', style: 'delta', name: 'SHADOW B-2', cost: 6000, color: 0x24282d, accent: 0x8a96a0, thrust: 1.58, handling: 0.98, drag: 0.82, seats: 2, jet: true, category: 'BOMBER', tagline: 'Flying-wing stealth bomber',
+    desc: 'A flying-wing stealth bomber. Its delta shape is fast and smooth in a straight line but slow to roll.', has: ['Flying-wing delta', '2 seats', 'Stealth bomber', 'Smooth high-speed glide'] },
+  { id: 'frost57', style: 'jet', livery: 'cottoncandy', name: 'FROST 57', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.42, handling: 1.34, drag: 0.87, seats: 2, jet: true, limitedUntil: '2027-01-15T23:59:59Z', category: 'FIGHTER', tagline: 'Limited winter event jet · free',
+    desc: 'A limited winter-event jet with cotton-candy paint. It is quick, agile and free while the event runs.', has: ['Twin jet engines', '2 seats', 'Event livery', 'Quick and agile fighter'] },
+  { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird',
+    desc: 'A Mach 3 reconnaissance blackbird. It is one of the fastest aircraft in the game and very hard to catch.', has: ['Twin jet engines', '2 seats', 'Mach 3 top speed', 'Long delta wings'] },
+  { id: 'trijet', style: 'airliner', name: 'TRIJET 900', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range three-engine jet',
+    desc: 'A long-range three-engine jet. It carries 220 passengers with good speed and steady handling.', has: ['Three jet engines', '220 seats', 'Long-range airliner', 'Smooth, stable controls'] },
+  { id: 'concorde', style: 'sst', name: 'CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner',
+    desc: 'The supersonic delta airliner. It is the top aircraft in the hangar: the fastest, with a sleek delta wing.', has: ['Four jet engines', '120 seats', 'Supersonic delta wing', 'Top-tier speed and range'] },
+  { id: 'visitor', style: 'saucer', name: 'VISITOR', cost: 15000, color: 0xd7dde3, accent: 0x62ffb0, thrust: 0.95, handling: 1.5, drag: 0.8, seats: 4, jet: true, category: 'SPECIAL', tagline: 'Extraterrestrial flying saucer',
+    desc: 'An extraterrestrial flying saucer. It has no wings, no propeller and the best handling in the hangar.', has: ['Unknown jet engine', '4 seats', 'No wings · saucer disc', 'Extreme agility'] }
 ];
 // Backwards-compatible alias: the winter event aircraft was called COTTON CANDY.
 PLANES.find((plane) => plane.id === 'frost57').tagline = 'Limited winter event jet · free';
@@ -1293,15 +1322,18 @@ const tiledTextureClones = [];
 const surfacePhotoLoader = new THREE.TextureLoader();
 for (const photo of SURFACE_PHOTOS) {
   loadCachedImage(photo.url).then((loaded) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 1024;
-    canvas.getContext('2d').drawImage(loaded.image, 0, 0, 1024, 1024);
-    photo.texture.image = canvas;
-    photo.texture.needsUpdate = true;
-    for (const clone of tiledTextureClones) {
-      if (clone.userData.surfaceSource !== photo.texture) continue;
-      clone.image = canvas;
-      clone.needsUpdate = true;
+    // Draw the photo into each texture's own canvas. Swapping in a bigger
+    // canvas fails once the texture already has GPU storage at the old size:
+    // the browser rejects the upload (GL_INVALID_VALUE: offset overflows).
+    const targets = [photo.texture, ...tiledTextureClones.filter((clone) => clone.userData.surfaceSource === photo.texture)];
+    for (const target of targets) {
+      const image = target.image;
+      if (!image || typeof image.getContext !== 'function' || !image.width || !image.height) continue;
+      const context = image.getContext('2d');
+      if (!context) continue;
+      context.clearRect(0, 0, image.width, image.height);
+      context.drawImage(loaded.image, 0, 0, image.width, image.height);
+      target.needsUpdate = true;
     }
     loaded.dispose();
   }).catch((error) => console.warn('Surface photo unavailable:', photo.url, error));
@@ -1397,6 +1429,13 @@ function makeWaterNormalCanvas() {
 const waterNormalTexture = normalMapFromCanvas(makeWaterNormalCanvas(), 1.6, 256);
 waterNormalTexture.wrapS = waterNormalTexture.wrapT = THREE.RepeatWrapping;
 waterNormalTexture.repeat.set(1, 1);
+// Environment map handles. They are declared before installSkyEnvironment()
+// runs, because the function writes skyEnvironmentTexture at call time.
+let skyHdri = null;
+let skyEnvironmentTexture = null;
+let skyHdriCube = null;
+let skyHdriLoading = false;
+let skyHdriUnlocked = false;
 // An environment map built from the same dawn sky the dome paints: without it
 // metal, glass and water have nothing to reflect and read as flat plastic.
 function installSkyEnvironment() {
@@ -1447,11 +1486,6 @@ installSkyEnvironment();
 // puts real cloud detail behind the horizon. The dome stays as the fallback for
 // a failed download and is hidden once the panorama is ready.
 const SKY_HDRI_URL = './assets/hdri/kloofendal_puresky_2k.hdr';
-let skyHdri = null;
-let skyEnvironmentTexture = null;
-let skyHdriCube = null;
-let skyHdriLoading = false;
-let skyHdriUnlocked = false;
 function installSkyHdri() {
   if (skyHdri || skyHdriLoading) return;
   // LOW and MEDIUM phones keep the painted sky dome and its painted environment
@@ -10730,8 +10764,8 @@ function buildCitySea() {
       uSunPower: { value: 1 },
       uSkyTop: { value: new THREE.Color(0x2f6fae) },
       uSkyHorizon: { value: new THREE.Color(0xb9d4e1) },
-      uDeep: { value: new THREE.Color(0x073b4c) },
-      uShallow: { value: new THREE.Color(0x28a8a8) },
+      uDeep: { value: new THREE.Color(0x062a40) },
+      uShallow: { value: new THREE.Color(0x1d8c9c) },
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
       uCheap: { value: graphicsQuality === 'low' ? 1 : 0 },
@@ -10742,7 +10776,8 @@ function buildCitySea() {
       uFogColor: { value: new THREE.Color(0xb9d4e1) },
       uFogNear: { value: 320 },
       uFogFar: { value: 1500 },
-      uIslands: { value: islandUniforms }
+      uIslands: { value: islandUniforms },
+      uNormalTex: { value: waterNormalTexture }
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -10772,6 +10807,7 @@ function buildCitySea() {
       uniform float uFogNear;
       uniform float uFogFar;
       uniform vec4 uIslands[24];
+      uniform sampler2D uNormalTex;
       varying vec3 vWorldPos;
       void main() {
         vec2 p = vWorldPos.xz;
@@ -10793,7 +10829,14 @@ function buildCitySea() {
         }
         // Distant ripples shrink below a pixel and would shimmer into stripes;
         // calm the normal with distance so the far sea reflects as a clean sheet.
-        float calm = mix(0.03, 1.0, 1.0 / (1.0 + camDist * 0.004));
+        float calm = mix(0.05, 1.0, 1.0 / (1.0 + camDist * 0.0032));
+        if (uCheap < 0.5) {
+          // Two scrolling samples of a tiling ripple normal add the fine chop
+          // and small wavelets the long sine trains cannot carry.
+          vec2 dA = texture2D(uNormalTex, p * 0.021 + vec2(t * 0.014, t * 0.008)).xy * 2.0 - 1.0;
+          vec2 dB = texture2D(uNormalTex, p * 0.056 + vec2(-t * 0.021, t * 0.012)).xy * 2.0 - 1.0;
+          g += (dA * 0.15 + dB * 0.08) * mix(0.35, 1.0, calm);
+        }
         g *= calm;
         vec3 N = normalize(vec3(-g.x * 1.9, 1.0, -g.y * 1.9));
         vec3 V = normalize(cameraPosition - vWorldPos);
@@ -10842,26 +10885,28 @@ function buildCitySea() {
           }
         }
         float ndv = max(dot(N, V), 0.0);
-        float fresnel = 0.03 + 0.97 * pow(1.0 - ndv, 4.6);
+        float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
         vec3 R = reflect(-V, N);
         float ry = clamp(R.y, 0.0, 1.0);
-        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(ry, 0.5));
+        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(ry, 0.45));
         // Far water settles into one calm sea colour instead of thousands of
         // tiny wave reflections fighting each other on the horizon.
         float farSea = smoothstep(350.0, 1600.0, camDist);
         skyRefl = mix(skyRefl, mix(uSkyHorizon, uSkyTop, 0.22), farSea * 0.85);
         float sunAmt = max(dot(R, sunDir), 0.0);
-        skyRefl += uSunColor * (pow(sunAmt, 8.0) * 0.35 + pow(sunAmt, 120.0) * 1.8) * uSunPower * (1.0 - farSea * 0.6);
+        skyRefl += uSunColor * (pow(sunAmt, 12.0) * 0.22 + pow(sunAmt, 140.0) * 1.6) * uSunPower * (1.0 - farSea * 0.6);
         float dim = 1.0 - uNight * 0.72;
         // Broad depth bands keep open water alive between the islands.
         float swell = 0.5 + 0.5 * sin(p.x * 0.0052 + p.y * 0.0071 + 1.3) * sin(p.y * 0.0034 - p.x * 0.0043);
-        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.25) * 0.68 + 0.06, 0.0, 1.0));
-        body *= dim * (0.52 + 0.42 * max(sunDir.y, 0.0)) * (0.93 + 0.12 * swell);
+        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.45) * 0.62 + 0.05, 0.0, 1.0));
+        body *= dim * (0.58 + 0.38 * max(sunDir.y, 0.0)) * (0.92 + 0.14 * swell);
+        // Wave faces turned to the sun pick up a little light, the backs stay deep.
+        body *= 0.9 + 0.22 * clamp(dot(N, sunDir) * 1.15, 0.0, 1.0);
         vec3 col = mix(body, skyRefl, fresnel);
         vec3 H = normalize(V + sunDir);
         float nh = max(dot(N, H), 0.0);
-        float spec = pow(nh, 56.0) * 0.32;
-        if (uCheap < 0.5) spec += pow(nh, 300.0) * 3.6;
+        float spec = pow(nh, 80.0) * 0.42;
+        if (uCheap < 0.5) spec += pow(nh, 420.0) * 2.6 + pow(nh, 1800.0) * 5.0;
         col += uSunColor * spec * uSunPower * (1.0 - farSea * 0.7);
         col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.56 * (0.35 + 0.65 * dim));
         float fogF = smoothstep(uFogNear, uFogFar, camDist);
@@ -13832,11 +13877,10 @@ function crashCityAircraft(reason) {
   startFlightCrashRagdoll(reason);
 }
 // --- multiplayer -------------------------------------------------------------
-// Multiplayer is the only mode, so the game always joins a room. Public rooms are
-// ALPHA to HOTEL and hold ten pilots each. A private room is made from a name and
-// a password; only pilots who type both can find it.
-const MULTIPLAYER_CAPACITY = 10;
-const PUBLIC_SERVERS = ['ALPHA', 'BRAVO', 'CHARLIE', 'DELTA', 'ECHO', 'FOXTROT', 'GOLF', 'HOTEL'];
+// Public rooms are ALPHA to JULIET and hold twenty pilots each. A private room is
+// made from a name and a password; only pilots who type both can find it.
+const MULTIPLAYER_CAPACITY = 20;
+const PUBLIC_SERVERS = ['ALPHA', 'BRAVO', 'CHARLIE', 'DELTA', 'ECHO', 'FOXTROT', 'GOLF', 'HOTEL', 'INDIA', 'JULIET'];
 const PUBLIC_SERVER_CODES = PUBLIC_SERVERS.map((name) => name.toLowerCase());
 const multiplayerRigs = new Map();
 let multiplayerHud = null;
@@ -14688,7 +14732,7 @@ function ensureWarfare() {
     simplifyModel: simplifyWarfareModel,
     // Arena hooks: the rival aircraft are drawn by the multiplayer code, so the
     // game hands their groups to the war module and reports every shot fired.
-    getArenaTargets: () => (arenaModeActive ? [...multiplayerRigs.values()] : []),
+    getArenaTargets: () => ((arenaModeActive || rpdPvpTargets) ? [...multiplayerRigs.values()] : []),
     onWeaponFire: (kind) => { if (arenaWeaponHook) arenaWeaponHook(kind); }
   });
   window.__war = warfare;
@@ -15117,7 +15161,7 @@ function enterFlightSim() {
   // An arena match already holds its own room: reconnecting here would drop
   // every opponent the moment the flight starts. A room that is already open
   // for this flight stays open.
-  if (!arenaModeActive && !roomConnectionReady()) ensureMultiplayerConnection();
+  if (!arenaModeActive && !rpdOnlineHold && !roomConnectionReady()) ensureMultiplayerConnection();
   // The driving camera is clipped at 220 m; from the air the city has to stay
   // visible, so flight mode opens the far plane and the fog with it.
   camera.far = 3400;
@@ -16993,7 +17037,16 @@ function rpdStartFlight(options = {}) {
   } else {
     rpdPlacePlane({ x: cityPlaneRig?.position.x || 0, z: cityPlaneRig?.position.z || 0, alt: cityPlaneRig?.position.y || 0, heading: planeHeading, speed: 0, grounded: true });
   }
-  ensureWarfare()?.setPvp(options.pvp === true);
+  rpdSetPvp(options.pvp === true);
+  if (options.spawn) {
+    // A PvP match drops each pilot at its own point around the city.
+    const sp = options.spawn || {};
+    rpdPlacePlane({
+      x: Number.isFinite(sp.x) ? sp.x : -20, z: Number.isFinite(sp.z) ? sp.z : 1358,
+      alt: Number.isFinite(sp.alt) ? sp.alt : 260, heading: Number.isFinite(sp.heading) ? sp.heading : Math.PI,
+      speed: Number.isFinite(sp.speed) ? sp.speed : 84, grounded: false
+    });
+  }
   return true;
 }
 function rpdStopFlight() {
@@ -17048,13 +17101,120 @@ function rpdSetDayPhase(phase) {
   dayPhase = ((Number(phase) || 0) % 1 + 1) % 1;
   applyDynamicLighting();
 }
+// True while the crash-physics layer runs a PvP match or an armed public
+// server: the remote pilots become lockable weapon targets.
+let rpdPvpTargets = false;
 function rpdSetPvp(on) {
+  rpdPvpTargets = !!on;
   try { ensureWarfare()?.setPvp(!!on); } catch { /* optional */ }
+}
+// --- RPD online bridge ---------------------------------------------------------
+// The Real Plane Damage layer owns its matchmaking, party and server UI. These
+// calls keep the engine's room state in step with it, so peer aircraft are
+// drawn and the pose feed uses the room the pilot chose.
+let rpdOnlineHandlers = null;
+// True while the RPD layer owns the room connection. startGame() must not
+// replace that connection with its own handlers when the pilot takes off.
+let rpdOnlineHold = false;
+function rpdOnlinePeers() {
+  return [...net.peers.values()].map((peer) => ({
+    id: peer.id, name: peer.name, planeId: peer.planeId, hasPose: peer.hasPose === true,
+    x: peer.x, y: peer.y, z: peer.z, h: peer.h || 0, pitch: peer.pitch || 0, roll: peer.roll || 0,
+    speed: peer.speed || 0, grounded: !!peer.grounded, walking: !!peer.walking
+  }));
+}
+function rpdOnlineInfo() {
+  const peers = rpdOnlinePeers();
+  const seated = new Set(peers.map((peer) => peer.id));
+  if (net.id) seated.add(net.id);
+  return {
+    status: net.status, error: net.error || '', id: net.id, code: net.code, kind: net.kind,
+    capacity: net.capacity, room: multiplayerRoomLabel(), name: multiplayerName, peers,
+    pilotCount: Math.min(net.capacity, Math.max(1, seated.size))
+  };
+}
+function rpdOnlineJoin(options = {}) {
+  if (!options || !options.code) return false;
+  const kind = options.kind === 'private' ? 'private' : 'public';
+  const code = sanitizeCode(options.code);
+  const hash = kind === 'private' ? String(options.hash || '').slice(0, 16) : '';
+  const capacity = Math.max(2, Math.min(MULTIPLAYER_CAPACITY, Math.round(Number(options.capacity) || MULTIPLAYER_CAPACITY)));
+  multiplayerRoom = { kind, code, hash };
+  saveMultiplayerRoom();
+  multiplayerFallbackSteps = 0;
+  rpdOnlineHold = true;
+  rpdOnlineHandlers = options.handlers || {};
+  const extra = rpdOnlineHandlers;
+  clearMultiplayerRigs();
+  netConnect({
+    kind, code, hash, name: multiplayerName, planeId: selectedPlaneSpec().id, capacity, keepId: !!net.id,
+    handlers: {
+      peer(peer) {
+        if (peer.hasPose && !peer.walking) createMultiplayerRig(peer);
+        try { extra.peer?.(peer); } catch { /* a UI callback must not break the frame */ }
+        syncMultiplayerSettings();
+      },
+      gone(peer) {
+        removeMultiplayerRig(peer.id);
+        removePeerWalker(peer.id);
+        removePeerRider(peer.id);
+        try { extra.gone?.(peer); } catch { /* ignored */ }
+        syncMultiplayerSettings();
+      },
+      status() {
+        try { extra.status?.(net); } catch { /* ignored */ }
+        syncMultiplayerSettings();
+      },
+      hello() { updateMultiplayerHud(); try { extra.hello?.(); } catch { /* ignored */ } },
+      arena(message, senderId) {
+        try { rpdOnlineHandlers?.message?.(message, senderId); } catch { /* ignored */ }
+      }
+    }
+  }).then(() => {
+    syncMultiplayerSettings();
+    try { extra.status?.(net); } catch { /* ignored */ }
+  });
+  return true;
+}
+function rpdOnlineLeave() {
+  rpdOnlineHold = false;
+  rpdOnlineHandlers = null;
+  clearMultiplayerRigs();
+  netDisconnect();
+  syncMultiplayerSettings();
+  return true;
+}
+function rpdOnlineSend(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  if (!net.topic) return false;
+  return netRaw(payload);
+}
+function rpdMapData() {
+  return {
+    bounds: { ...(cityMinimapMapBounds || OPEN_OCEAN_BOUNDS) },
+    islands: CITY_ISLAND_SPECS.map((spec) => ({
+      name: spec.name, x: spec.x, z: spec.z, radius: spec.radius, strip: spec.strip,
+      heading: spec.heading, theme: spec.theme, landmark: spec.landmark
+    })),
+    sites: cityLandingSites.map((site) => ({
+      name: site.name, x: site.x, z: site.z, heading: site.heading,
+      length: site.length || 160, width: site.width || 28,
+      radius: site.radius || 40, island: !!site.island, airport: !!site.airport
+    })),
+    airports: [
+      { name: 'OPEN SKY INTL', x: MAIN_AIRPORT_SITE.x, z: MAIN_AIRPORT_SITE.z, heading: MAIN_AIRPORT_SITE.heading, radius: 210, length: 420, width: 45 },
+      ...cityIntlAirports.map((airport) => ({
+        name: airport.name, x: airport.site.x, z: airport.site.z, heading: airport.site.heading,
+        radius: 320, length: airport.site.length || 520, width: airport.site.width || 45
+      }))
+    ]
+  };
 }
 function rpdFleet() {
   return PLANES.map((plane) => ({
     id: plane.id, name: plane.name, style: plane.style, category: plane.category || 'AIRCRAFT',
-    cost: plane.cost || 0, tagline: plane.tagline || '',
+    cost: plane.cost || 0, tagline: plane.tagline || '', desc: plane.desc || '',
+    has: Array.isArray(plane.has) ? plane.has.slice() : [],
     color: plane.color, accent: plane.accent, thrust: plane.thrust, handling: plane.handling,
     drag: plane.drag, seats: plane.seats || 1, jet: !!plane.jet,
     owned: isPlaneUnlocked(plane), selected: selectedPlane === plane.id,
@@ -17123,7 +17283,7 @@ function rpdState() {
     gearDown: planeGearDown, loadG: planeLoadG, stalled: planeStalled,
     x: rig ? rig.position.x : 0, y: rig ? rig.position.y : 0, z: rig ? rig.position.z : 0,
     planeId: selectedPlaneSpec().id, planeName: selectedPlaneSpec().name,
-    credits, selection: selectedPlane, pvp: !!warfare?.getStats && arenaModeActive
+    credits, selection: selectedPlane, pvp: !!(warfare?.getStats && arenaModeActive) || rpdPvpTargets
   };
 }
 
@@ -17171,6 +17331,15 @@ planeDamage = initPlaneDamage({
   setGear: rpdSetGear,
   setPvp: rpdSetPvp,
   setDayPhase: rpdSetDayPhase,
+  getMapData: rpdMapData,
+  getPeers: rpdOnlinePeers,
+  getOnline: rpdOnlineInfo,
+  onlineJoin: rpdOnlineJoin,
+  onlineLeave: rpdOnlineLeave,
+  onlineSend: rpdOnlineSend,
+  setWeaponHook: (fn) => { arenaWeaponHook = typeof fn === 'function' ? fn : null; },
+  scanServers: (codes, ms) => netScanPublicServers(codes || PUBLIC_SERVER_CODES, ms || 2400),
+  getPublicServers: () => ({ list: PUBLIC_SERVERS.slice(), capacity: MULTIPLAYER_CAPACITY }),
   rebuildAircraft: () => { applySelectedAircraft(); },
   resetAircraft: () => { resetFlightAircraft(); },
   crash: (reason) => crashCityAircraft(reason || 'CRASH'),
