@@ -8,6 +8,12 @@ import { net, netConnect, netDisconnect, netPublish, netTick, roomKey, sanitizeC
 import { createWarfare } from './warfare.js?v=17';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=9';
+import { initPlaneDamage } from './plane-damage.js?v=13';
+
+// The crash-physics layer (destructible city, part damage, failures, weather,
+// crash results and slow-motion replay). It is attached at the end of this
+// file, once every engine function exists.
+let planeDamage = null;
 
 // Meshoptimizer gives a proper topology-preserving LOD, so the heavy imported
 // models lose detail without the pinholes a naive vertex weld leaves behind.
@@ -899,23 +905,42 @@ const PILOT_MISSION_SAVE_INTERVAL = 4;
 // Each plane names a 3D style from AIRCRAFT_SHAPES, so the fleet has thirteen
 // different airframes: high wing, taildragger, biplane, floatplane, glider,
 // airliner, four-engine freighter, delta, trijet and supersonic delta.
+// The fleet follows Real Plane Damage: trainers, airliners, fighters, bombers,
+// cargo planes and specials. Every airframe reuses one of the sculpted 3D
+// shapes (plus the new saucer), with its own paint, size and handling.
 const PLANES = [
-  { id: 'skyhawk', style: 'prop', name: 'SKYHAWK 152', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, tagline: '3-seat trainer · 160 KT' },
-  { id: 'corsair', style: 'highwing', name: 'CORSAIR 400', cost: 4500, color: 0x2f6fb0, accent: 0xf2c14e, thrust: 1.18, handling: 1.12, drag: 0.96, seats: 6, tagline: '6-seat high-wing tourer · 175 KT' },
-  { id: 'meridian', style: 'jet', name: 'MERIDIAN JET', cost: 12000, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, tagline: '10-seat twin-engine jet · 200+ KT' },
-  { id: 'cub', style: 'taildragger', name: 'CUB 65', cost: 2500, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, tagline: '2-seat taildragger · short strips' },
-  { id: 'barnstormer', style: 'biplane', name: 'BARNSTORMER', cost: 6000, color: 0x2f6d5a, accent: 0xf2c14e, thrust: 0.96, handling: 1.2, drag: 1.04, seats: 2, tagline: '2-seat biplane · low and slow' },
-  { id: 'aerobat', style: 'stunt', name: 'AEROBAT 200', cost: 7600, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, tagline: '1-seat aerobatic · rolls and loops' },
-  { id: 'seafarer', style: 'seaplane', name: 'SEAFARER 180', cost: 9500, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, tagline: '4-seat floatplane · water landings' },
-  { id: 'sailplane', style: 'glider', name: 'SAILPLANE S1', cost: 14000, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, tagline: '1-seat glider · long wings, no engine' },
-  { id: 'airliner', style: 'airliner', name: 'SKYLINER 340', cost: 26000, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 34, jet: true, tagline: '34-seat airliner · 330 KT' },
-  { id: 'freighter', style: 'cargo', name: 'FREIGHTER C5', cost: 42000, color: 0xb9c2c6, accent: 0xe0a02b, thrust: 1.5, handling: 0.88, drag: 0.92, seats: 8, jet: true, tagline: '8-seat cargo hauler · high wing' },
-  { id: 'starfighter', style: 'delta', name: 'STARFIGHTER X', cost: 58000, color: 0x3d4650, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, tagline: '1-seat delta · very fast' },
-  { id: 'trijet', style: 'trijet', name: 'TRIJET 900', cost: 70000, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.62, handling: 1, drag: 0.87, seats: 20, jet: true, tagline: '20-seat trijet · long range' },
-  { id: 'concorde', style: 'sst', name: 'CONCORDE SST', cost: 125000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 24, jet: true, tagline: '24-seat supersonic delta · 1,350 KT' },
-  // Limited-time event aircraft: free to fly while the event is live, then locked.
-  { id: 'cottoncandy', style: 'jet', livery: 'cottoncandy', name: 'COTTON CANDY', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.36, handling: 1.3, drag: 0.88, seats: 4, jet: true, limitedUntil: '2027-01-15T23:59:59Z', tagline: 'LIMITED TIME · free · 4-seat candy jet' }
+  { id: 'skyhawk', style: 'prop', name: 'ZENITH 144', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, category: 'TRAINER', tagline: 'Starter trainer · 160 KT' },
+  { id: 'cub', style: 'taildragger', name: 'TAIGA 23', cost: 700, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, category: 'TRAINER', tagline: 'Taildragger · short strips' },
+  { id: 'seafarer', style: 'seaplane', name: 'TUNDRA 160', cost: 1100, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, category: 'SPECIAL', tagline: 'Floatplane · water landings' },
+  { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine' },
+  { id: 'corsair', style: 'jet', name: 'CARAVELLE', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner' },
+  { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile' },
+  { id: 'ironsidef4', style: 'jet', name: 'IRONSIDE F-4', cost: 1600, color: 0x77838a, accent: 0xb94a32, thrust: 1.52, handling: 1.22, drag: 0.9, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy twin-engine interceptor' },
+  { id: 'aerobat', style: 'stunt', name: 'SQUALL EF', cost: 1700, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, category: 'FIGHTER', tagline: 'Aerobatic light fighter' },
+  { id: 'meridian', style: 'jet', name: 'DASH 35', cost: 1800, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, category: 'AIRLINER', tagline: 'Fast twin-engine business jet' },
+  { id: 'brutea10', style: 'highwing', name: 'BRUTE A-10', cost: 1900, color: 0x66756a, accent: 0xd9c25a, thrust: 1.32, handling: 1.02, drag: 0.96, seats: 1, jet: true, category: 'FIGHTER', tagline: 'High-wing ground attacker' },
+  { id: 'hammerfa18', style: 'jet', name: 'HAMMER F/A-18', cost: 2000, color: 0x8a979f, accent: 0x2b4f8a, thrust: 1.62, handling: 1.3, drag: 0.88, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Carrier strike fighter' },
+  { id: 'airliner', style: 'airliner', name: 'SHUTTLE 737', cost: 2200, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 160, jet: true, category: 'AIRLINER', tagline: 'Short-haul twin-jet airliner' },
+  { id: 'longhaul777', style: 'airliner', name: 'LONGHAUL 777', cost: 2600, color: 0xf2f5f8, accent: 0x1c3f7a, thrust: 1.52, handling: 0.9, drag: 0.87, seats: 320, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet' },
+  { id: 'jumbo747', style: 'airliner', name: 'JUMBO 747', cost: 3000, color: 0xf7f8fa, accent: 0xd8412f, thrust: 1.55, handling: 0.88, drag: 0.89, seats: 420, jet: true, category: 'AIRLINER', tagline: 'Four-engine widebody queen' },
+  { id: 'starfighter', style: 'delta', name: 'WRAITH F-22', cost: 4200, color: 0x4b5560, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth air-dominance fighter' },
+  { id: 'ocelotf14', style: 'jet', name: 'OCELOT F-14', cost: 3400, color: 0x8f9aa3, accent: 0xb33a34, thrust: 1.7, handling: 1.28, drag: 0.86, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Variable-sweep fleet defender' },
+  { id: 'kestrelf16', style: 'delta', name: 'KESTREL F-16', cost: 3800, color: 0x98a3aa, accent: 0xe05a2f, thrust: 1.74, handling: 1.46, drag: 0.85, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Lightweight multirole fighter' },
+  { id: 'lynxf35', style: 'jet', name: 'LYNX F-35', cost: 4600, color: 0x6f7a82, accent: 0x5aa6d6, thrust: 1.76, handling: 1.38, drag: 0.86, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth multirole strike fighter' },
+  { id: 'talonf15e', style: 'jet', name: 'TALON F-15E', cost: 4800, color: 0x525f55, accent: 0xd7a23c, thrust: 1.8, handling: 1.32, drag: 0.84, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy long-range strike fighter' },
+  { id: 'colossus380', style: 'airliner', name: 'COLOSSUS 380', cost: 5500, color: 0xf8f9fb, accent: 0x1d5fa8, thrust: 1.58, handling: 0.84, drag: 0.9, seats: 560, jet: true, category: 'AIRLINER', tagline: 'Full-length double-deck giant' },
+  { id: 'longbowb52', style: 'cargo', name: 'LONGBOW B-52', cost: 5000, color: 0x6d7770, accent: 0xd1b24e, thrust: 1.55, handling: 0.8, drag: 0.94, seats: 6, jet: true, category: 'BOMBER', tagline: 'Eight-engine strategic bomber' },
+  { id: 'freighter', style: 'cargo', name: 'SPRUCE GOOSE', cost: 3200, color: 0xc8d0d4, accent: 0x2d5f9a, thrust: 1.28, handling: 0.86, drag: 0.98, seats: 8, jet: true, category: 'CARGO', tagline: 'Huge flying-boat cargo hauler' },
+  { id: 'titan225', style: 'cargo', name: 'TITAN 225', cost: 6500, color: 0xeef2f5, accent: 0x2d74b8, thrust: 1.62, handling: 0.8, drag: 0.92, seats: 12, jet: true, category: 'CARGO', tagline: 'Six-engine heavy lifter' },
+  { id: 'shadowb2', style: 'delta', name: 'SHADOW B-2', cost: 6000, color: 0x24282d, accent: 0x8a96a0, thrust: 1.58, handling: 0.98, drag: 0.82, seats: 2, jet: true, category: 'BOMBER', tagline: 'Flying-wing stealth bomber' },
+  { id: 'frost57', style: 'jet', livery: 'cottoncandy', name: 'FROST 57', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.42, handling: 1.34, drag: 0.87, seats: 2, jet: true, limitedUntil: '2027-01-15T23:59:59Z', category: 'FIGHTER', tagline: 'Limited winter event jet · free' },
+  { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird' },
+  { id: 'trijet', style: 'airliner', name: 'TRIJET 900', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range three-engine jet' },
+  { id: 'concorde', style: 'sst', name: 'CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner' },
+  { id: 'visitor', style: 'saucer', name: 'VISITOR', cost: 15000, color: 0xd7dde3, accent: 0x62ffb0, thrust: 0.95, handling: 1.5, drag: 0.8, seats: 4, jet: true, category: 'SPECIAL', tagline: 'Extraterrestrial flying saucer' }
 ];
+// Backwards-compatible alias: the winter event aircraft was called COTTON CANDY.
+PLANES.find((plane) => plane.id === 'frost57').tagline = 'Limited winter event jet · free';
 // A limited-time plane is unlocked only while its event date has not passed.
 function planeEventActive(plane) {
   return Boolean(plane && plane.limitedUntil && Date.now() < Date.parse(plane.limitedUntil));
@@ -4148,6 +4173,7 @@ function showMenu() {
   } else {
     showPage('main-menu');
   }
+  planeDamage?.onShowMenu?.();
 }
 function showGarage() { if (running) { running = false; paused = false; } updateHealthHudVisibility(); renderGarage(); showPage('garage-page'); }
 function showSettings() { if (running) { running = false; paused = false; } updateHealthHudVisibility(); syncSettings(); showPage('settings-page'); }
@@ -8701,6 +8727,7 @@ if (paused) {
   silenceEngine();
   showPage('pause-page');
 } else showPage('');
+planeDamage?.onPauseChange?.(paused);
 }
 // W and S are the elevator only while the pilot is sitting in the aircraft. On
 // foot on the apron, and in the car or the boat, they stay walk, gas and brake.
@@ -8723,7 +8750,7 @@ if (flightChartOpen) {
   if ((key === 'm' && !event.repeat) || key === 'escape') closeFlightChart();
   return;
 }
-if (key === 't' && running && !event.repeat) { if (!flightModeActive) togglePhone(); return; }
+if (key === 't' && running && !event.repeat) { if (!flightModeActive) { togglePhone(); return; } }
 if (phoneOpen) { if (key === 'escape') closePhone(); return; }
 if(cityRespawnPending){if(key==='enter')respawnCityPlayer();return;}
 if (key === 'escape' && running) { togglePause(); return; }
@@ -8734,6 +8761,12 @@ if (!running || paused) return;
 // it so the arrows and W/S fly the aircraft instead of changing the option.
 if (event.target instanceof HTMLSelectElement) event.target.blur();
 if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown', ' '].includes(key)) event.preventDefault();
+// Crash-physics shortcuts: gear, failures menu, weather menu.
+if (flightModeActive && !event.repeat) {
+  if (key === 'g') { event.preventDefault(); if (planeDamage?.toggleGear?.()) return; }
+  if (key === 'h') { event.preventDefault(); planeDamage?.toggleFailures?.(); return; }
+  if (key === 't') { event.preventDefault(); planeDamage?.toggleWeather?.(); return; }
+}
 if (key === 'p' && running && !event.repeat) { toggleCityMinimapSize(); return; }
 if (key === 'm' && running && flightModeActive && !event.repeat) { toggleFlightChart(); return; }
 // Throttle detents: 1 is 10 per cent, 2 is 20, up to 9 at 90, and 0 shuts the
@@ -8778,6 +8811,12 @@ if (flightModeActive && running && !event.repeat) {
   if (key === ',') { stepFlightTrim(1); return; }
   if (key === '.') { stepFlightTrim(-1); return; }
 }
+// Crash-physics throttle: holding Shift spools power up and holding Ctrl pulls
+// it back, using the same powered-throttle path as the ground controls.
+if (flightPitchKeys() && running) {
+  if (key === 'shift') setControl('accelerate', true);
+  if (key === 'control') setControl('brake', true);
+}
 if (key === 'e' && running && cityWorldReady && !flightModeActive && !event.repeat) {
   if (cityOnFoot) {
     if (!tryEnterNearbyCityCar() && !toggleNearbyDoor() && !startCityRobbery()) showCityHint('PRESS E AT A DOOR, INSIDE A SHOP, OR BESIDE A CAR');
@@ -8799,6 +8838,8 @@ if (key === 'w' || key === 'arrowup') { setControl('accelerate', false); setCont
 if (key === 's' || key === 'arrowdown') { setControl('brake', false); setControl('pitchUp', false); }
 if (key === ' ') setControl('drift', false);
 if (key === 'r') setControl('reverse', false);
+if (key === 'shift') setControl('accelerate', false);
+if (key === 'control') setControl('brake', false);
 });
 window.addEventListener('blur', () => Object.keys(keys).forEach((key) => { keys[key] = false; }));
 const controlButtons = [];
@@ -9438,6 +9479,13 @@ const AIRCRAFT_SHAPES = Object.freeze({
     tail: { span: 1.6, root: 1.2, tip: 0.6, sweep: 0.5, y: 0.1, z: -6.6 },
     fin: { height: 3.4, lead: 2.0, top: 3.2, base: 4.0, y: 0.4, z: -4.6 },
     engine: { type: 'jet', xs: [2.45, 3.55], y: -0.55, z: -0.4, radius: 0.4, length: 2.4, needle: true }, gear: 'tricycle'
+  },
+  saucer: {
+    length: 1, width: 1.2,
+    wing: { span: 4.2, root: 3.6, tip: 1.2, sweep: 0.2, thick: 0.26, y: 0, x: 0, dihedral: 0, rows: 1, gap: 0 },
+    tail: { span: 1.5, root: 1.0, tip: 0.6, sweep: 0.2, y: 0.3, z: -2.5 },
+    fin: { height: 1.5, lead: 0.6, top: 0.8, base: 1.4, y: 0.4, z: -1.8 },
+    engine: { type: 'jet', xs: [0], y: -0.5, z: 0, radius: 0.9, length: 1.2 }, gear: 'none'
   }
 });
 
@@ -9476,6 +9524,54 @@ function createAircraftModel(options = {}) {
   const rubber = material(0x15191c, 0.92, 0.04);
   const lengthScale = shape.length;
   const widthScale = shape.width;
+
+  // The Visitor flying saucer has its own silhouette: a wide metal disc, a
+  // glass dome and a glowing engine ring.
+  if (style === 'saucer') {
+    const hull = material(bodyColor, 0.22, 0.72, { clearcoat: 0.65, clearcoatRoughness: 0.12, envMapIntensity: 1.4 });
+    const glow = material(options.accent ?? 0x62ffb0, 0.3, 0.4, { emissive: options.accent ?? 0x62ffb0, emissiveIntensity: 1.7 });
+    const glowSoft = material(0x9fffe0, 0.25, 0.2, { emissive: 0x62ffb0, emissiveIntensity: 1.1, transparent: true, opacity: 0.75 });
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.7, 4.7, 0.55, 40), hull);
+    disc.castShadow = true; disc.receiveShadow = true; disc.userData.rpdPart = 'fuselage';
+    group.add(disc);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(4.28, 0.24, 12, 44), glow);
+    rim.rotation.x = Math.PI / 2; rim.position.y = -0.02; rim.userData.rpdPart = 'fuselage';
+    group.add(rim);
+    const keel = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 3.3, 0.5, 32), hull);
+    keel.position.y = -0.43; keel.userData.rpdPart = 'fuselage'; group.add(keel);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(2.0, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.5), glass);
+    dome.scale.y = 0.72; dome.position.y = 0.2; dome.userData.rpdPart = 'nose'; group.add(dome);
+    const domeRing = new THREE.Mesh(new THREE.TorusGeometry(1.98, 0.15, 10, 32), glow);
+    domeRing.rotation.x = Math.PI / 2; domeRing.position.y = 0.24; domeRing.userData.rpdPart = 'fuselage'; group.add(domeRing);
+    const engineRing = new THREE.Mesh(new THREE.TorusGeometry(3.15, 0.14, 8, 36), glowSoft);
+    engineRing.rotation.x = Math.PI / 2; engineRing.position.y = -0.33; engineRing.userData.rpdPart = 'engineC'; group.add(engineRing);
+    const pods = [];
+    for (let i = 0; i < 3; i++) {
+      const angle = i / 3 * Math.PI * 2 + Math.PI / 6;
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 0.7, 10), metal);
+      pod.position.set(Math.cos(angle) * 2.65, -0.72, Math.sin(angle) * 2.65);
+      pod.userData.rpdPart = 'gear'; group.add(pod); pods.push(pod);
+    }
+    for (const side of [-1, 1]) {
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), new THREE.MeshBasicMaterial({ color: side < 0 ? 0xff3344 : 0x33ff99, toneMapped: false }));
+      lamp.position.set(side * 4.45, 0, 0.4); lamp.userData.rpdPart = 'fuselage'; group.add(lamp);
+    }
+    const saucerEngine = { type: 'jet', xs: [0], y: -0.5, z: 0, radius: 0.9, length: 1.2 };
+    group.userData.flapParts = [];
+    group.userData.gearParts = pods;
+    group.userData.engine = saucerEngine;
+    group.userData.shapeDims = { length: 1, width: 1.2, wing: shape.wing, tail: shape.tail, fin: shape.fin, engine: saucerEngine };
+    group.userData.isSaucer = true;
+    group.userData.strobeGlow = null;
+    group.scale.setScalar(VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE);
+    group.userData.collisionHalfWidth = 8.6 * VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE * 0.62;
+    group.userData.collisionHalfLength = 8.6 * VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE * 0.62;
+    group.userData.collisionHalfHeight = 2.4 * VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE;
+    group.userData.gearDrop = 0;
+    group.userData.massKg = 2600;
+    group.userData.kind = 'plane';
+    return group;
+  }
 
   const profile = [[0.06, -6.4], [0.44, -5.6], [0.58, -4.2], [0.78, -2.4], [0.94, -0.6], [0.96, 1.1], [0.86, 2.4], [0.62, 3.3], [0.3, 3.9]]
     .map(([r, y]) => new THREE.Vector2(r * widthScale, y * lengthScale));
@@ -9759,6 +9855,8 @@ function createAircraftModel(options = {}) {
   group.userData.gearDrop = FLIGHT_VISUAL_LIFT * (CITY_PLANE_SHOW_SCALE - 1) / CITY_PLANE_SHOW_SCALE;
   group.userData.massKg = 1150;
   group.userData.kind = 'plane';
+  group.userData.engine = shape.engine;
+  group.userData.shapeDims = { length: lengthScale, width: widthScale, wing: shape.wing, tail: shape.tail, fin: shape.fin, engine: shape.engine };
   return group;
 }
 
@@ -9875,6 +9973,17 @@ function cityDockSpawn() {
   if (best) delete best.score;
   return best;
 }
+// Livery paint from the crash-physics layer is applied when the plane model is
+// built. Without it the aircraft uses its own fleet colours.
+function aircraftPaintFor(spec) {
+  try {
+    const custom = planeDamage?.paintFor?.(spec.id);
+    if (custom && Number.isFinite(custom.color) && Number.isFinite(custom.accent)) {
+      return { color: custom.color, accent: custom.accent, livery: custom.livery ?? spec.livery, jet: spec.jet, style: spec.style };
+    }
+  } catch { /* fall back to the fleet paint */ }
+  return { color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery };
+}
 function spawnCitySpecialVehicles() {
   if (!cityWorldReady) return;
   // The open ocean world has no streets or ponds, so there is no parked boat
@@ -9884,7 +9993,7 @@ function spawnCitySpecialVehicles() {
     const strip=cityAirport?{...cityAirport.spawn}:cityRunwaySpawn(150);
     if (strip) {
       const aircraftSpec=selectedPlaneSpec();
-      cityPlaneRig=createAircraftModel({color:aircraftSpec.color,accent:aircraftSpec.accent,jet:aircraftSpec.jet,style:aircraftSpec.style,livery:aircraftSpec.livery});
+      cityPlaneRig=createAircraftModel(aircraftPaintFor(aircraftSpec));
       cityPlaneRig.position.set(strip.x,strip.y,strip.z);
       cityPlaneHome={x:strip.x,y:strip.y,z:strip.z,heading:strip.heading};
       cityPlaneRig.rotation.y=strip.heading;
@@ -9892,6 +10001,7 @@ function spawnCitySpecialVehicles() {
       planeHeading=strip.heading;
       scene.add(cityPlaneRig);
       mountSuppliedAircraftModel(cityPlaneRig,aircraftSpec.id);
+      planeDamage?.onAircraftBuilt?.(cityPlaneRig);
     }
   }
 }
@@ -13112,12 +13222,13 @@ function applySelectedAircraft() {
   const rotation = cityPlaneRig.rotation.clone();
   scene.remove(cityPlaneRig);
   const spec = selectedPlaneSpec();
-  cityPlaneRig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery });
+  cityPlaneRig = createAircraftModel(aircraftPaintFor(spec));
   cityPlaneRig.position.copy(position);
   cityPlaneRig.rotation.copy(rotation);
   cityPlaneRig.visible = true;
   scene.add(cityPlaneRig);
   mountSuppliedAircraftModel(cityPlaneRig, spec.id);
+  planeDamage?.onAircraftBuilt?.(cityPlaneRig);
   resetAircraftToRunway();
   // A smaller aircraft cannot honour a four-seat VIP charter. Dispatch swaps
   // the job rather than leaving an impossible contract on the board.
@@ -13552,6 +13663,7 @@ function resetAircraftToRunway(spawnOverride = null) {
   citySpeedMps = 0;
   actualSpeed = 0;
   warfare?.resetPlayer();
+  planeDamage?.onAircraftReset?.();
 }
 // --- crash ragdoll -----------------------------------------------------------
 // A crash no longer snaps the aircraft back to the runway. The wreck stays where
@@ -13709,6 +13821,9 @@ function finishFlightCrashRagdoll() {
 }
 
 function crashCityAircraft(reason) {
+  // The crash-physics layer owns the crash: soft-body breakup, slow motion,
+  // results card and replay. Without it the old ragdoll path still works.
+  if (planeDamage?.handleCrash?.(reason)) return;
   cameraShake = Math.max(cameraShake, 1.1);
   playTone(110, 0.4, 'sawtooth', 0.07);
   // One ragdoll per crash: a second report while the body is still moving is
@@ -15713,13 +15828,22 @@ function flightWindAt() {
     0.15 * Math.sin(flightTime * 2.10 + 0.4);
   const speed = base * (1 + 0.4 * gust);
   const from = 4.35 + 0.16 * Math.sin(flightTime * 0.041) + heightFactor * 0.14;
-  return {
+  const wind = {
     x: -Math.sin(from) * speed,
     z: -Math.cos(from) * speed,
     y: 0.12 * Math.sin(flightTime * 1.7 + 0.9),
     speed,
     from
   };
+  // Storms and tornadoes add their own wind (the crash-physics weather layer).
+  const extra = planeDamage?.windAt?.(aboveSea, flightTime);
+  if (extra) {
+    wind.x += extra.x || 0;
+    wind.y += extra.y || 0;
+    wind.z += extra.z || 0;
+    wind.speed = Math.hypot(wind.x, wind.z);
+  }
+  return wind;
 }
 function flightWindLabel() {
   const wind = flightWindAt();
@@ -15743,7 +15867,8 @@ function flightThrust(tas, rho) {
   const engineLevel = 1 + planeUpgradeLevels.engine * 0.07;
   const aircraft = selectedPlaneSpec();
   return flightThrottle * Math.min(FLIGHT.staticThrust, available) *
-    (rho / FLIGHT_RHO0) * engineLevel * aircraft.thrust;
+    (rho / FLIGHT_RHO0) * engineLevel * aircraft.thrust *
+    (planeDamage?.thrustFactor?.() ?? 1);
 }
 function flightIas() {
   return planeTas * Math.sqrt(flightAirDensity(planeAltitude) / FLIGHT_RHO0);
@@ -15783,9 +15908,11 @@ function updateCityAircraft(dt, stats) {
   // Keyboard keys are full deflection; the phone stick is analog, so a small
   // push gives a small input and the aircraft does not snap left and right.
   const stick = flightStickState;
-  const steer = THREE.MathUtils.clamp((keys.right ? 1 : 0) - (keys.left ? 1 : 0) + (stick.active ? stick.nx : 0), -1, 1);
-  const pitchInput = THREE.MathUtils.clamp((keys.pitchUp ? 1 : 0) - (keys.pitchDown ? 1 : 0) + (stick.active ? stick.ny : 0), -1, 1);
-  const rudder = (keys.rudderRight ? 1 : 0) - (keys.rudderLeft ? 1 : 0);
+  // Part damage (tail loss, heavy controls, lost wings) scales the controls.
+  const controlScale = planeDamage?.controlFactor?.() ?? 1;
+  const steer = THREE.MathUtils.clamp((keys.right ? 1 : 0) - (keys.left ? 1 : 0) + (stick.active ? stick.nx : 0), -1, 1) * controlScale;
+  const pitchInput = THREE.MathUtils.clamp((keys.pitchUp ? 1 : 0) - (keys.pitchDown ? 1 : 0) + (stick.active ? stick.ny : 0), -1, 1) * controlScale;
+  const rudder = ((keys.rudderRight ? 1 : 0) - (keys.rudderLeft ? 1 : 0)) * controlScale;
   if (keys.accelerate) setFlightThrottle(flightThrottle + 0.55 * dt);
   if (keys.brake) setFlightThrottle(flightThrottle - 0.8 * dt);
   flightTime += dt;
@@ -15797,7 +15924,7 @@ function updateCityAircraft(dt, stats) {
 
   if (planeGrounded) {
     // --- ground roll: thrust, rolling friction, wheel brakes -----------------
-    const thrust = flightThrottle * FLIGHT.staticThrust * (rho / FLIGHT_RHO0);
+    const thrust = flightThrottle * FLIGHT.staticThrust * (rho / FLIGHT_RHO0) * (planeDamage?.thrustFactor?.() ?? 1);
     // Thrust reversers: a jet can slow after touchdown and push back from the
     // gate, but it cannot taxi backwards at speed. A little over half of
     // static thrust covers both and leaves the wheel brakes authoritative.
@@ -15958,6 +16085,8 @@ function updateCityAircraft(dt, stats) {
     planePitchRate = THREE.MathUtils.damp(planePitchRate, THREE.MathUtils.clamp(pitchRateTarget, -0.75, 0.75), 4.5, dt);
     planePitch += planePitchRate * dt;
     if (planeStalled) planePitch -= 0.30 * dt;
+    // A missing tail or a broken nose adds its own pitch torque.
+    planePitch += (planeDamage?.pitchBias?.() || 0) * dt;
     planePitch = THREE.MathUtils.clamp(planePitch, -0.55, FLIGHT.maxPitch);
     // Holding A/D rolls toward the bank limit (A banks left, D banks right);
     // centring the ailerons lets the dihedral bring the wings back, slowly
@@ -15991,6 +16120,8 @@ function updateCityAircraft(dt, stats) {
       planeRoll = THREE.MathUtils.clamp(planeRoll, -FLIGHT.maxBank, FLIGHT.maxBank);
       planeRollRate *= 0.35;
     }
+    // Lost lift on one wing, asymmetric thrust and tornado winds roll the plane.
+    planeRoll = THREE.MathUtils.clamp(planeRoll + (planeDamage?.rollBias?.() || 0) * dt, -FLIGHT.maxBank * 1.08, FLIGHT.maxBank * 1.08);
 
     // --- wing ----------------------------------------------------------------
     const stallAlpha = FLIGHT.alphaStall + planeFlaps * 0.025 + planeUpgradeLevels.airframe * 0.006;
@@ -16043,7 +16174,7 @@ function updateCityAircraft(dt, stats) {
       FLIGHT.flapCd * planeFlaps       + inducedK * cl * cl +
       Math.abs(planeBeta) * 0.12 +
       (planeStalled ? 0.055 + separation * 0.7 : 0);
-    const lift = q * FLIGHT.wingArea * cl * (1 + 0.04 * groundEffect);
+    const lift = q * FLIGHT.wingArea * cl * (1 + 0.04 * groundEffect) * (planeDamage?.liftFactor?.() ?? 1);
     const drag = q * FLIGHT.wingArea * cd * selectedPlaneSpec().drag;
     const thrust = flightThrust(planeTas, rho);
     planeLoadG = lift / weight;
@@ -16066,7 +16197,7 @@ function updateCityAircraft(dt, stats) {
     const turnRate = (lift * Math.sin(planeRoll) - sideForce) /
       (FLIGHT.mass * Math.max(planeTas, 16) * Math.max(0.45, cosG)) *
       (pilotAssist ? 1.16 : 1) * selectedPlaneSpec().handling;
-    planeHeading = wrapAngle(planeHeading + (turnRate + rudder * 0.22 * rudderAuthority) * dt);
+    planeHeading = wrapAngle(planeHeading + (turnRate + rudder * 0.22 * rudderAuthority + (planeDamage?.yawBias?.() || 0)) * dt);
     // Adverse yaw: rolling into a turn drags the nose slightly the other way.
     planeHeading = wrapAngle(planeHeading - planeRollRate * 0.02 * dt);
     planeVerticalSpeed = planeTas * Math.sin(planeGamma);
@@ -16074,8 +16205,13 @@ function updateCityAircraft(dt, stats) {
     flightAirborneGrace = Math.max(0, flightAirborneGrace - dt);
 
     if (planeLoadG > FLIGHT.gLimit) {
-      crashCityAircraft('AIRFRAME OVERSTRESS');
-      return;
+      // In the crash-physics mode a hard pull bends or tears a wing first.
+      if (planeDamage) {
+        if (planeDamage.onOverG(planeLoadG)) return;
+      } else {
+        crashCityAircraft('AIRFRAME OVERSTRESS');
+        return;
+      }
     }
     if (planeStalled) {
       cameraShake = Math.max(cameraShake, 0.08 + Math.min(0.16, separation * 0.7));
@@ -16122,6 +16258,9 @@ function updateCityAircraft(dt, stats) {
       planeGamma = Math.min(0, planeGamma);
       planeVerticalSpeed = Math.min(0, planeVerticalSpeed);
     }
+    // The destructible city is tested by the crash-physics layer before the
+    // static wall grid: buildings break and let the plane plough on through.
+    if (planeDamage?.structureHit?.(rig, planeAltitude, planeTas)) return;
     if (cityStructureBlockedAt(rig.position.x, planeAltitude, rig.position.z, 2.4)) {
       crashCityAircraft('STRUCTURE IMPACT');
       return;
@@ -16162,6 +16301,8 @@ function updateCityAircraft(dt, stats) {
       // Level flight into an island cliff leaves the aircraft below the plateau
       // it just found; snapping up was a free landing on rock.
       if (planeAltitude < landingY - 0.8) { crashCityAircraft('TERRAIN IMPACT'); return; }
+      // Wheels up: a runway or field arrival is a belly landing.
+      if (!planeGearDown) { crashCityAircraft('BELLY LANDING'); return; }
       // A real touchdown is judged in feet per minute: a light single greases
       // under about 180 fpm, a firm arrival is 600 fpm and past 1000 fpm the
       // gear gives up. Sideload is judged too, because rolling sideways onto
@@ -16249,6 +16390,7 @@ function updateCityAircraft(dt, stats) {
   const gearVisible = planeGearDown || planeGrounded;
   for (const part of rig.userData.gearParts || []) part.visible = gearVisible;
   for (const hinge of rig.userData.flapParts || []) hinge.rotation.x = -planeFlaps * 0.62;
+  planeDamage?.afterPose?.(dt, rig);
   updateFlightVapour(rig, dt);
   actualSpeed = planeSpeedMps * 3.6;
   cityHeading = planeHeading;
@@ -16791,6 +16933,200 @@ window.__phoneDebug = () => ({
   selectedCar
 });
 
+// --- crash-physics flight control --------------------------------------------
+// These functions connect the Real Plane Damage layer to the flight model. They
+// live here because the flight state is private to this module.
+function rpdPlacePlane(options = {}) {
+  const rig = cityPlaneRig;
+  if (!rig) return false;
+  const x = Number.isFinite(options.x) ? options.x : -20;
+  const z = Number.isFinite(options.z) ? options.z : 1358;
+  const alt = Number.isFinite(options.alt) ? options.alt : 220;
+  const heading = Number.isFinite(options.heading) ? options.heading : Math.PI;
+  const speed = Number.isFinite(options.speed) ? options.speed : 78;
+  const grounded = options.grounded === true;
+  planeHeading = heading;
+  planeAltitude = alt;
+  planeGrounded = grounded;
+  planeOnWater = false;
+  flightAirborneGrace = grounded ? 0 : 3;
+  planePitch = grounded ? 0 : 0.025;
+  planeRoll = 0;
+  planePitchRate = 0;
+  planeRollRate = 0;
+  planeBeta = 0;
+  planeGamma = grounded ? 0 : 0.005;
+  planeAlpha = 0.045;
+  planeTrim = 0.16;
+  planeLoadG = 1;
+  planeStalled = false;
+  planeOverspeed = false;
+  planeTas = speed;
+  planeSpeedMps = speed;
+  planeGs = speed;
+  planeVerticalSpeed = 0;
+  planeVelX = speed * Math.sin(heading);
+  planeVelZ = speed * Math.cos(heading);
+  flightThrottle = options.grounded ? 0 : 0.65;
+  flightWrecked = false;
+  clearFlightCrashRagdoll();
+  rig.visible = true;
+  rig.position.set(x, alt + FLIGHT_VISUAL_LIFT + (rig.userData.gearDrop || 0), z);
+  rig.rotation.set(-planePitch, heading, -planeRoll);
+  player.position.copy(rig.position);
+  player.rotation.y = heading;
+  return true;
+}
+function rpdStartFlight(options = {}) {
+  arenaModeActive = false;
+  if (arenaBarrier) arenaBarrier.visible = false;
+  running = false;
+  paused = false;
+  if (flightModeActive) leaveFlightSim();
+  showPage('');
+  // Rebuild the aircraft so every sortie starts with an intact airframe.
+  if (cityWorldReady && cityPlaneRig) applySelectedAircraft();
+  startGame();
+  if (!flightModeActive) return false;
+  if (options.airborne !== false) {
+    rpdPlacePlane({ x: -20, z: 1358, alt: 220, heading: Math.PI, speed: 78, grounded: false });
+  } else {
+    rpdPlacePlane({ x: cityPlaneRig?.position.x || 0, z: cityPlaneRig?.position.z || 0, alt: cityPlaneRig?.position.y || 0, heading: planeHeading, speed: 0, grounded: true });
+  }
+  ensureWarfare()?.setPvp(options.pvp === true);
+  return true;
+}
+function rpdStopFlight() {
+  running = false;
+  paused = false;
+  leaveFlightSim();
+  updateHealthHudVisibility();
+  showPage('');
+  actualSpeed = 0;
+  Object.keys(keys).forEach((key) => { keys[key] = false; });
+  silenceEngine();
+}
+function rpdResumeFlight() {
+  if (paused) togglePause();
+  else showPage('');
+}
+function rpdPauseSilent(value) {
+  paused = !!value;
+  if (paused) Object.keys(keys).forEach((key) => { keys[key] = false; });
+}
+function rpdFreezeFlight() {
+  const info = {
+    x: cityPlaneRig?.position.x || 0,
+    y: cityPlaneRig?.position.y || 0,
+    z: cityPlaneRig?.position.z || 0,
+    alt: planeAltitude,
+    vx: planeVelX,
+    vy: planeVerticalSpeed,
+    vz: planeVelZ,
+    speed: planeTas,
+    heading: planeHeading,
+    pitch: planePitch,
+    roll: planeRoll
+  };
+  planeSpeedMps = 0;
+  planeTas = 0;
+  planeGs = 0;
+  planeVerticalSpeed = 0;
+  planeVelX = 0;
+  planeVelZ = 0;
+  planeGrounded = true;
+  planeStalled = false;
+  Object.keys(keys).forEach((key) => { keys[key] = false; });
+  return info;
+}
+function rpdSetGear(down) {
+  if (!flightModeActive || planeGrounded) return false;
+  planeGearDown = !!down;
+  return true;
+}
+function rpdSetDayPhase(phase) {
+  dayPhase = ((Number(phase) || 0) % 1 + 1) % 1;
+  applyDynamicLighting();
+}
+function rpdSetPvp(on) {
+  try { ensureWarfare()?.setPvp(!!on); } catch { /* optional */ }
+}
+function rpdFleet() {
+  return PLANES.map((plane) => ({
+    id: plane.id, name: plane.name, style: plane.style, category: plane.category || 'AIRCRAFT',
+    cost: plane.cost || 0, tagline: plane.tagline || '',
+    color: plane.color, accent: plane.accent, thrust: plane.thrust, handling: plane.handling,
+    drag: plane.drag, seats: plane.seats || 1, jet: !!plane.jet,
+    owned: isPlaneUnlocked(plane), selected: selectedPlane === plane.id,
+    limited: Boolean(plane.limitedUntil), eventEnded: Boolean(plane.limitedUntil) && !planeEventActive(plane)
+  }));
+}
+function rpdSelectPlane(id) {
+  const plane = PLANES.find((entry) => entry.id === id);
+  if (!plane) return { ok: false, reason: 'UNKNOWN AIRCRAFT' };
+  if (plane.limitedUntil && !planeEventActive(plane)) return { ok: false, reason: 'EVENT ENDED' };
+  let bought = false;
+  if (!isPlaneUnlocked(plane)) {
+    if (credits < plane.cost) return { ok: false, reason: 'NEED $' + (plane.cost - credits).toLocaleString() + ' MORE', need: plane.cost - credits };
+    credits -= plane.cost;
+    ownedPlanes.add(plane.id);
+    save('tr-credits', credits);
+    save('tr-planes-owned', JSON.stringify([...ownedPlanes]));
+    bought = true;
+  }
+  selectedPlane = plane.id;
+  save('tr-plane-selected', selectedPlane);
+  applySelectedAircraft();
+  refreshWallet();
+  return { ok: true, bought, credits, plane: plane.name };
+}
+function rpdBuyUpgrade(key) {
+  if (!Object.prototype.hasOwnProperty.call(planeUpgradeLevels, key)) return { ok: false, reason: 'UNKNOWN UPGRADE' };
+  const level = planeUpgradeLevels[key];
+  if (level >= 5) return { ok: false, reason: 'MAXED' };
+  const cost = PLANE_UPGRADE_COSTS[Math.min(level, PLANE_UPGRADE_COSTS.length - 1)];
+  if (credits < cost) return { ok: false, reason: 'NEED $' + (cost - credits).toLocaleString() + ' MORE', need: cost - credits };
+  credits -= cost;
+  planeUpgradeLevels[key]++;
+  save('tr-credits', credits);
+  save('tr-plane-upgrades', JSON.stringify(planeUpgradeLevels));
+  refreshWallet();
+  return { ok: true, level: planeUpgradeLevels[key], credits, cost };
+}
+function rpdUpgrades() { return { ...planeUpgradeLevels }; }
+function rpdSettings() {
+  return { graphics: graphicsSetting, sound: soundEnabled && gameAudioAllowed(), assist: pilotAssist, name: multiplayerName || 'PILOT', quality: graphicsQuality };
+}
+function rpdSetGraphics(value) { applyGraphicsQuality(value); syncSettings(); return graphicsSetting; }
+function rpdSetSound(on) {
+  soundEnabled = !!on;
+  save('tr-sound', soundEnabled);
+  applyGameAudio();
+  syncSettings();
+  return soundEnabled && gameAudioAllowed();
+}
+function rpdSetAssist(on) {
+  pilotAssist = !!on;
+  save('tr-pilot-assist', pilotAssist);
+  syncSettings();
+  if (flightModeActive) updateFlightHud();
+  return pilotAssist;
+}
+function rpdState() {
+  const rig = cityPlaneRig;
+  return {
+    running, paused, flightActive: flightModeActive, grounded: planeGrounded, onWater: planeOnWater,
+    speedKt: Math.abs(flightIas()) * 1.94384, tas: planeTas,
+    altFt: Math.max(0, planeAltitude - CITY_SEA_LEVEL) * 3.28084, altitude: planeAltitude,
+    heading: planeHeading, pitch: planePitch, roll: planeRoll,
+    vsFpm: planeVerticalSpeed * 196.85, throttlePct: Math.round(flightThrottle * 100),
+    gearDown: planeGearDown, loadG: planeLoadG, stalled: planeStalled,
+    x: rig ? rig.position.x : 0, y: rig ? rig.position.y : 0, z: rig ? rig.position.z : 0,
+    planeId: selectedPlaneSpec().id, planeName: selectedPlaneSpec().name,
+    credits, selection: selectedPlane, pvp: !!warfare?.getStats && arenaModeActive
+  };
+}
+
 syncSettings();
 createEnvironment();
 createPlayer();
@@ -16806,6 +17142,63 @@ refreshWallet();
 resize();
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+
+// Attach the crash-physics layer before the first frame. Everything it needs is
+// reached through this small engine bridge so game.js stays the single source
+// of the flight model.
+planeDamage = initPlaneDamage({
+  THREE, scene, camera, renderer, canvas,
+  getRig: () => cityPlaneRig,
+  getCityRoot: () => cityRoot,
+  addCityGroup: (group) => { if (cityRoot && group) cityRoot.add(group); },
+  addGroundMesh: (mesh) => { addCityGroundMesh(mesh); cityGroundHeightCache.clear(); },
+  groundY: (x, z) => {
+    const ground = cityGroundHeightAt(x, z);
+    if (ground !== null) return ground;
+    const water = cityWaterHeightAt(x, z);
+    return water !== null ? water : CITY_SEA_LEVEL;
+  },
+  safeGroundY: (x, z) => citySafeGroundY(x, z),
+  isWorldReady: () => cityWorldReady && !!cityAirport && !!cityPlaneRig,
+  getState: rpdState,
+  getVelocity: () => ({ x: planeVelX, y: planeVerticalSpeed, z: planeVelZ, heading: planeHeading, speed: planeTas }),
+  startFlight: rpdStartFlight,
+  stopFlight: rpdStopFlight,
+  resumeFlight: rpdResumeFlight,
+  pauseSilent: rpdPauseSilent,
+  freezeFlight: rpdFreezeFlight,
+  placePlane: rpdPlacePlane,
+  setGear: rpdSetGear,
+  setPvp: rpdSetPvp,
+  setDayPhase: rpdSetDayPhase,
+  rebuildAircraft: () => { applySelectedAircraft(); },
+  resetAircraft: () => { resetFlightAircraft(); },
+  crash: (reason) => crashCityAircraft(reason || 'CRASH'),
+  togglePause: () => togglePause(),
+  shake: (amount) => { cameraShake = Math.max(cameraShake, Number(amount) || 0); },
+  scaleSpeed: (factor) => {
+    const scale = Math.max(0.1, Math.min(1.2, Number(factor) || 1));
+    planeTas *= scale;
+    planeSpeedMps = planeTas;
+    planeGs = Math.abs(planeTas);
+  },
+  showMenu: () => showMenu(),
+  hideLegacyOverlays: () => { showPage(''); },
+  getCredits: () => credits,
+  addCredits: (amount) => awardCredits(amount),
+  getFleet: rpdFleet,
+  selectPlane: rpdSelectPlane,
+  buyUpgrade: rpdBuyUpgrade,
+  getUpgrades: rpdUpgrades,
+  getSettings: rpdSettings,
+  setGraphics: rpdSetGraphics,
+  setSound: rpdSetSound,
+  setAssist: rpdSetAssist,
+  showHint: (text, ms) => showCityHint(text, ms),
+  playTone: (freq, dur, type, vol) => { try { playTone(freq, dur, type, vol); } catch { /* audio optional */ } },
+  forceResize: () => resize()
+});
+
 animate();
 
 // Debug hook used by automated checks; it only reads state.

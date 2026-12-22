@@ -1,6 +1,38 @@
-## Open Sky Arena
+# Real Plane Damage — Crash Physics
 
-A free browser flight-combat game. The 3D archipelago, the aircraft and the flight model are the ones from the Open Sky build; everything around them is new.
+A browser crash sandbox in the style of Roblox “Real Plane Damage”, built on the Open Sky flight engine. It is a fan-made mode and is not affiliated with Roblox or the original game.
+
+### Crash-physics mode
+
+- **Destructible downtown.** A city slab north of the main airport holds 22 buildings (skyscrapers, office towers and houses), a park with trees, three wind turbines, a suspension bridge and promenade trees. Each target has hit points and a cash reward. Destroyed targets break into physics chunks, raise dust and smoke, and the city crew rebuilds them after 45 seconds.
+- **Soft-body parts.** Every aircraft is split into fuselage, nose, left wing, right wing, tail, engines and landing gear. Damaged parts droop, sag and bend; at zero health they tear off as debris with sparks and smoke, and the flight model loses lift, thrust and control authority. Over-G bends the wings.
+- **Failures menu.** Press `H` (or FAILURES) for engine fire, engine cut-out, engine fall-off, all engines out, heavy controls, left/right wing snap, left/right fuel leak, tail snap and landing gear jam. It also has SURPRISE ME and FIX ALL.
+- **Weather.** Clear, rain, storm with lightning, a moving tornado, snow, blizzard and night. Set it from the menu or in flight with `T` (WEATHER). The tornado throws aircraft around and adds strong wind.
+- **Crash results and slow-motion replay.** Every crash slows down, breaks the aircraft apart, orbits the wreck and opens a crash report with payout, targets down, top speed and airframe damage. REPLAY CRASH opens a free-camera replay of the last seconds in flight and the impact: drag to orbit, wheel or pinch to zoom, scrub the timeline, change speed, rewind 2 seconds, play or pause.
+- **Hangar.** 29 RPD-named aircraft (26 free, 2 premium, 1 limited event FROST 57), liveries and smoke-trail colours saved per aircraft, and five-level engine, wings and airframe upgrades. Cash is shared with the existing Credits wallet.
+- **Setup.** CASUAL SANDBOX or PVP DOGFIGHT (adds the arena missile rules), airborne approach or runway takeoff, and weather. Progress and preferences use the existing save system.
+
+### Controls (crash-physics mode)
+
+| Action | Key |
+| --- | --- |
+| Pitch / roll / rudder | W/S, A/D, Q/E |
+| Power | Hold Shift to raise power, hold Ctrl to lower it, or press 0-9 for 10-90% detents (0 = idle) |
+| Dogfight weapons (PVP) | J cannon, K missile, V flares |
+| Reset aircraft | F |
+| Flight chart / minimap size | M / P |
+| Landing gear | G |
+| Failures menu | H |
+| Weather menu | T |
+| Pause | Esc |
+| Replay | Drag orbit, wheel/pinch zoom, Space play/pause, ←/→ step, Esc exit |
+| Touch devices | Existing flight stick and pedals stay; HUD buttons give Failures, Weather, Gear and Pause |
+
+---
+
+## Base game — Open Sky Arena
+
+A free browser flight-combat game. The 3D archipelago, the aircraft and the flight model are the ones from the Open Sky build; everything around them is the crash-physics layer described above.
 
 ### What you can do
 
