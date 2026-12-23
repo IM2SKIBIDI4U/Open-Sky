@@ -1222,7 +1222,7 @@ export function createWarfare(options) {
         try { bulletHoles.scatter(p.rig, holeKind === 'missile' ? 4 : holeKind === 'flak' ? 2 : 1, { kind: holeKind }); } catch { /* decals optional */ }
       }
     }
-    if (onPlayerHit) onPlayerHit(amount);
+    if (onPlayerHit) onPlayerHit(amount, holeKind || 'bullet');
     if (state.hull <= 0) {
       if (onPlayerDown) onPlayerDown('SHOT DOWN OVER OPEN SKY ISLE');
     }
@@ -1241,8 +1241,8 @@ export function createWarfare(options) {
     // Single-player is a little easier: enemy fighters hit less often and for
     // less damage, so a new pilot can learn the fight without being swarmed.
     const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.35, 0.94);
-    if (Math.random() < (1 - missChance) * 0.28) {
-      hitPlayer(0.7 + Math.random() * 1.1, 'bullet');
+    if (Math.random() < (1 - missChance) * 0.5) {
+      hitPlayer(1.0 + Math.random() * 1.4, 'bullet');
       if (playTone) playTone(300 + Math.random() * 120, 0.05, 'square', 0.02);
       if (onHint && Math.random() < 0.16) onHint('HIT · EVADE · HULL ' + Math.round(state.hull) + '%', 1800);
     } else {

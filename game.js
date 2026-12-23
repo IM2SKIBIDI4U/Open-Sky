@@ -5,10 +5,10 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
-import { createWarfare } from './warfare.js?v=23';
+import { createWarfare } from './warfare.js?v=24';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=10';
-import { initPlaneDamage } from './plane-damage.js?v=39';
+import { initPlaneDamage } from './plane-damage.js?v=40';
 import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=5';
 import { bulletHoles } from './bullet-holes.js?v=3';
 
@@ -4420,7 +4420,7 @@ function applyActiveGraphicsQuality() {
   applySurfaceAnisotropy(true);
   applyQualityToSceneObjects();
   applyCloudQuality();
-  if(flightModeActive) { scene.fog.near = cheap ? 420 : 900; scene.fog.far = cheap ? 800 : 3400; }
+  if(flightModeActive) { scene.fog.near = cheap ? 600 : 1300; scene.fog.far = cheap ? 1400 : 4600; }
   if(dynamicLighting) applyDynamicLighting();
   if(skyHdriUnlocked) installSkyHdri();
   syncSettings();
@@ -5010,7 +5010,7 @@ skyUniforms.uSunColor.value.set(0xfff1d6);
 if (player?.userData.headlamp) player.userData.headlamp.intensity = 0;
 const fogScale=GRAPHICS_QUALITY_PRESETS[graphicsQuality].fogScale;
 // Flight needs the long view; the low driving fog would swallow the islands.
-if (flightModeActive) { scene.fog.near = graphicsQuality === 'low' ? 420 : 900; scene.fog.far = graphicsQuality === 'low' ? 800 : 3400; }
+if (flightModeActive) { scene.fog.near = graphicsQuality === 'low' ? 600 : 1300; scene.fog.far = graphicsQuality === 'low' ? 1400 : 4600; }
 else { scene.fog.near=140*fogScale; scene.fog.far=340*fogScale; }
 roadMat.roughness = 0.94;
 roadMat.metalness = 0.02;
@@ -7108,7 +7108,7 @@ function buildOpenOceanMinimap() {
   if (!ctx) return;
   const sx = (x) => (x - bounds.minX) * scale;
   const sy = (z) => (bounds.maxZ - z) * scale;
-  ctx.fillStyle = '#143d57';
+  ctx.fillStyle = '#062a45';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   // Terrain tile: one pixel per ~10 m cell, then stretched over the chart
   // with smoothing. Water stays transparent so the deep sea shows through and
@@ -7140,12 +7140,18 @@ function buildOpenOceanMinimap() {
         const patch = islandFbm(x * 0.004 + 2.2, z * 0.004 + 5.5, 3);
         const grain = islandFbm(x * 0.018 + 7.1, z * 0.018 + 1.9, 2);
         r = 96 + (patch - 0.5) * 30; g = 138 + (patch - 0.5) * 34; b = 74 + (patch - 0.5) * 14;
-        const forest = islandForestDensity(x, z) * (1 - islandSmooth(115, 170, h));
+        const forest = islandForestDensity(x, z) * (1 - islandSmooth(95, 140, h));
         if (forest > 0) { r += (38 - r) * forest * 0.68; g += (66 - g) * forest * 0.68; b += (40 - b) * forest * 0.68; }
         r += (grain - 0.5) * 16; g += (grain - 0.5) * 18; b += (grain - 0.5) * 12;
-        const rockMix = islandSmooth(85, 155, h + (grain - 0.5) * 50);
+        if (forest < 0.25 && h > 6.5 && h < 95 && !islandInAirstripPad(x, z)) {
+          const field = islandFieldColor(x, z);
+          if (field !== null) {
+            r += (((field >> 16) & 255) - r) * 0.72; g += (((field >> 8) & 255) - g) * 0.72; b += ((field & 255) - b) * 0.72;
+          }
+        }
+        const rockMix = islandSmooth(70, 125, h + (grain - 0.5) * 45);
         r += (138 - r) * rockMix; g += (128 - g) * rockMix; b += (116 - b) * rockMix;
-        const snowMix = islandSmooth(228, 262, h + (grain - 0.5) * 50);
+        const snowMix = islandSmooth(150, 190, h + (grain - 0.5) * 45);
         r += (244 - r) * snowMix; g += (248 - g) * snowMix; b += (252 - b) * snowMix;
       }
       img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
@@ -10457,6 +10463,25 @@ function islandFbm(x, z, octaves = 4) {
   }
   return sum / norm;
 }
+// Farmland: a patchwork of crop fields on the low open plains, the way the
+// island reads in Real Plane Damage: wheat, young crops, ploughed soil and
+// pasture in large beds edged by dark hedgerows. Returns null off the fields.
+const ISLAND_CROPS = [0xc9b464, 0x99a957, 0x7f9a4d, 0x9a7550, 0xd2c377, 0x5e7f3f, 0xb9a24e];
+function islandFieldColor(x, z) {
+  const fx = x / 140, fz = z / 140;
+  const ix = Math.floor(fx), iz = Math.floor(fz);
+  const lx = fx - ix, lz = fz - iz;
+  if (islandHash2(ix * 7 + 113, iz * 5 + 71) < 0.3) return null;   // some beds stay pasture
+  if (Math.min(lx, 1 - lx, lz, 1 - lz) < 0.03) return 0x33502e;   // hedgerow / farm track
+  return ISLAND_CROPS[Math.floor(islandHash2(ix + 17, iz + 29) * ISLAND_CROPS.length)];
+}
+function islandInAirstripPad(x, z, margin = 1.08) {
+  for (const spec of CITY_ISLAND_SPECS) {
+    const dx = x - spec.x, dz = z - spec.z;
+    if (dx * dx + dz * dz < spec.radius * spec.radius * margin * margin) return true;
+  }
+  return false;
+}
 function buildIslandFlattenZones() {
   islandFlattenZones.length = 0;
   const addRect = (x, z, heading, halfW, halfL, target, blend) => islandFlattenZones.push({ x, z, sin: Math.sin(heading), cos: Math.cos(heading), halfW, halfL, target, blend });
@@ -10632,8 +10657,8 @@ function buildIslandTerrain() {
     const z = bounds.minZ + iz * stepZ;
     for (let ix = 0; ix < nx; ix++) heights[iz * nx + ix] = islandHeightAt(bounds.minX + ix * stepX, z);
   }
-  const cSand = new THREE.Color(0xe3d2a6), cSandDark = new THREE.Color(0xac9872), cMeadow = new THREE.Color(0x648244),
-cLush = new THREE.Color(0x375a32), cDry = new THREE.Color(0x868a4e), cForest = new THREE.Color(0x243f26);
+  const cSand = new THREE.Color(0xe3d2a6), cSandDark = new THREE.Color(0xac9872), cMeadow = new THREE.Color(0x5a7b3e),
+cLush = new THREE.Color(0x2f532e), cDry = new THREE.Color(0x868a4e), cForest = new THREE.Color(0x1f3a24);
   const cRock = new THREE.Color(0x877e72), cRockDark = new THREE.Color(0x5e574f), cSnow = new THREE.Color(0xf2f6f9);
   const c = new THREE.Color(), c2 = new THREE.Color();
   const positions = new Float32Array(nx * nz * 3);
@@ -10660,11 +10685,17 @@ cLush = new THREE.Color(0x375a32), cDry = new THREE.Color(0x868a4e), cForest = n
         c.lerp(cSand, (1 - islandSmooth(2.7, 4.2, h)) * 0.7);
         // Wet sand just above the water line reads darker than the dry beach.
         c.multiplyScalar(0.78 + 0.22 * islandSmooth(3.25, 4.4, h));
-        const forest = islandForestDensity(x, z) * (1 - islandSmooth(115, 170, h));
+        const forest = islandForestDensity(x, z) * (1 - islandSmooth(95, 140, h));
         if (forest > 0) c.lerp(cForest, forest * 0.68);
-        const rockMix = Math.max(islandSmooth(85, 155, h + (grain - 0.5) * 50), islandSmooth(0.54, 1.05, slope + (grain - 0.5) * 0.18));
+        // Crop fields on the open plains (kept off the airstrips and out of the hills).
+        if (slope < 0.3 && forest < 0.25 && h > 6.5 && h < 95 && !islandInAirstripPad(x, z)) {
+          const field = islandFieldColor(x, z);
+          if (field !== null) { c2.setHex(field); c.lerp(c2, 0.72); }
+        }
+        const rockMix = Math.max(islandSmooth(70, 125, h + (grain - 0.5) * 45), islandSmooth(0.58, 1.08, slope + (grain - 0.5) * 0.18));
         if (rockMix > 0) { c2.copy(cRock).lerp(cRockDark, islandSmooth(0.3, 0.7, grain)); c.lerp(c2, rockMix); }
-        const snowMix = islandSmooth(228, 262, h + (grain - 0.5) * 50) * (1 - islandSmooth(0.8, 1.25, slope) * 0.85);
+        // Snow line low enough that the whole summit range reads as snow-capped.
+        const snowMix = islandSmooth(150, 190, h + (grain - 0.5) * 45) * (1 - islandSmooth(0.85, 1.3, slope) * 0.6);
         if (snowMix > 0) c.lerp(cSnow, snowMix);
       }
       colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
@@ -10968,8 +10999,8 @@ function buildCitySea() {
       uSunPower: { value: 1 },
       uSkyTop: { value: new THREE.Color(0x2f6fae) },
       uSkyHorizon: { value: new THREE.Color(0xb9d4e1) },
-      uDeep: { value: new THREE.Color(0x062a40) },
-      uShallow: { value: new THREE.Color(0x1d8c9c) },
+      uDeep: { value: new THREE.Color(0x041c33) },
+      uShallow: { value: new THREE.Color(0x0f7690) },
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
       uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
@@ -10980,8 +11011,8 @@ function buildCitySea() {
       uMapScale: { value: new THREE.Vector2(1, 1) },
       uShoreReady: { value: 0 },
       uFogColor: { value: new THREE.Color(0xb9d4e1) },
-      uFogNear: { value: 320 },
-      uFogFar: { value: 1500 },
+      uFogNear: { value: 1300 },
+      uFogFar: { value: 4600 },
       uNormalTex: { value: waterNormalTexture }
     },
     vertexShader: `
@@ -11075,14 +11106,14 @@ function buildCitySea() {
           foam *= clamp(0.72 + 0.30 * lace, 0.0, 1.0);
         }
         float ndv = max(dot(N, V), 0.0);
-        float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        float fresnel = 0.02 + 0.5 * pow(1.0 - ndv, 5.0);
         vec3 R = reflect(-V, N);
         float ry = clamp(R.y, 0.0, 1.0);
-        vec3 skyRefl = mix(uSkyHorizon, uSkyTop, pow(ry, 0.45));
+        vec3 skyRefl = mix(mix(uSkyHorizon, uSkyTop, 0.35), uSkyTop, pow(ry, 0.45));
         // Far water settles into one calm sea colour instead of thousands of
         // tiny wave reflections fighting each other on the horizon.
         float farSea = smoothstep(350.0, 1600.0, camDist);
-        skyRefl = mix(skyRefl, mix(uSkyHorizon, uSkyTop, 0.22), farSea * 0.85);
+        skyRefl = mix(skyRefl, mix(uSkyHorizon, uSkyTop, 0.45), farSea * 0.85);
         float sunAmt = max(dot(R, sunDir), 0.0);
         skyRefl += uSunColor * (pow(sunAmt, 12.0) * 0.22 + pow(sunAmt, 140.0) * 1.6) * uSunPower * (1.0 - farSea * 0.6);
         // Moonlight lays a cool glitter path across the swell at night.
@@ -14978,7 +15009,12 @@ function ensureWarfare() {
     isActive: () => flightModeActive && !!cityPlaneRig,
     isPaused: () => paused || flightChartOpen,
     onPlayerDown: (reason) => crashCityAircraft(reason),
-    onPlayerHit: () => { cameraShake = Math.max(cameraShake, 0.35); },
+    onPlayerHit: (amount, kind) => {
+      cameraShake = Math.max(cameraShake, 0.35);
+      // A bot or rival pilot hit is real airframe damage: show it in the AIRFRAME
+      // panel, bend the part, and let it fail or tear off if it takes enough hits.
+      try { planeDamage?.externalHit?.(amount, kind || 'bullet'); } catch { /* optional */ }
+    },
     onHint: (text, ms) => showCityHint(text, ms),
     onComplete: () => {
       credits += 2500;
@@ -15422,12 +15458,12 @@ function enterFlightSim() {
   if (!arenaModeActive && !rpdOnlineHold && !roomConnectionReady()) ensureMultiplayerConnection();
   // The driving camera is clipped at 220 m; from the air the city has to stay
   // visible, so flight mode opens the far plane and the fog with it.
-  camera.far = 3400;
+  camera.far = 5200;
   camera.updateProjectionMatrix();
   // Keep the next islands readable from the runway and let only the far chain
   // melt into the horizon haze.
-  scene.fog.near = graphicsQuality === 'low' ? 420 : 900;
-  scene.fog.far = graphicsQuality === 'low' ? 800 : 3400;
+  scene.fog.near = graphicsQuality === 'low' ? 600 : 1300;
+  scene.fog.far = graphicsQuality === 'low' ? 1400 : 4600;
   ensurePilotContract();
   pilotContractCooldown = 0;
   pilotBoost = 0;

@@ -1829,6 +1829,25 @@ export function initPlaneDamage(engine) {
     if (hullHealth() <= 0 && !crashed && !pendingCrash) pendingCrash = 'AIRFRAME DESTROYED';
   }
 
+  // Damage from outside sources: enemy fighters, flak, missiles and rival
+  // pilots. A hit lands on a random part of the airframe, weighted like the
+  // hull, so the same part can fail, bend, burn or tear off as in a crash.
+  function externalHit(amount, kind = 'bullet') {
+    if (crashed || pendingCrash) return 0;
+    const dmg = Math.max(0.1, Number(amount) || 1);
+    const keys = PART_KEYS.filter((k) => parts[k] && !detached.has(k) && (partWeights[k] || 0) > 0);
+    if (!keys.length) return 0;
+    let total = 0;
+    for (const k of keys) total += partWeights[k];
+    let r = Math.random() * total;
+    let pick = keys[0];
+    for (const k of keys) { r -= partWeights[k]; if (r <= 0) { pick = k; break; } }
+    const scale = kind === 'missile' ? 2.6 : kind === 'flak' ? 1.8 : 3.2;
+    const partDmg = dmg * scale;
+    applyDamage(pick, partDmg, { silent: partDmg < 3 });
+    return partDmg;
+  }
+
   // --- part visual bend / droop ------------------------------------------------
   function updatePartVisuals(dt) {
     if (!currentRig) return;
@@ -4088,8 +4107,8 @@ export function initPlaneDamage(engine) {
     const X = (wx) => cx + (wx - px) * scale;
     const Y = (wz) => cy - (wz - pz) * scale;
     // Open ocean, chart bounds and a 500 m graticule.
-    g.fillStyle = '#07161f'; g.fillRect(0, 0, W, H);
-    g.fillStyle = '#0d2c3e';
+    g.fillStyle = '#04121d'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#062a47';
     g.fillRect(X(b.minX), Y(b.maxZ), (b.maxX - b.minX) * scale, (b.maxZ - b.minZ) * scale);
     g.strokeStyle = 'rgba(140,200,230,.08)'; g.lineWidth = 1;
     for (let gx = Math.ceil(b.minX / 500) * 500; gx <= b.maxX; gx += 500) { g.beginPath(); g.moveTo(X(gx), Y(b.minZ)); g.lineTo(X(gx), Y(b.maxZ)); g.stroke(); }
@@ -4950,7 +4969,7 @@ export function initPlaneDamage(engine) {
 
   return {
     paintFor, windAt, thrustFactor, controlFactor, liftFactor,
-    rollBias, yawBias, pitchBias, onOverG, structureHit,
+    rollBias, yawBias, pitchBias, onOverG, structureHit, externalHit,
     afterPose, handleCrash, toggleGear, toggleFailures, toggleWeather,
     onAircraftBuilt, onAircraftReset, onShowMenu, onPauseChange
   };
