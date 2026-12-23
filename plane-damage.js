@@ -1615,6 +1615,7 @@ export function initPlaneDamage(engine) {
       const pivot = groupMap[key].position;
       for (const child of buckets[key]) {
         child.position.sub(pivot);
+        child.updateMatrix();
         groupMap[key].add(child);
       }
     }

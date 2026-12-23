@@ -6,6 +6,7 @@
 // and needs no extra downloads.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from './vendor/meshoptimizer/meshopt-decoder.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 
@@ -1847,23 +1848,23 @@ const TEMPLATE_LIMIT = 14;
 // next to the runway.
 export const REAL_SIZE = Object.freeze({
   skyhawk: 8.3, cub: 6.9, seafarer: 9.2, sailplane: 8.0, corsair: 35.0,
-  barnstormer: 9.5, ironsidef4: 19.2, aerobat: 7.5, meridian: 14.8,
+  barnstormer: 9.5, ironsidef4: 20.5, aerobat: 7.5, meridian: 14.8,
   brutea10: 16.3, hammerfa18: 18.3, airliner: 39.5, longhaul777: 73.9,
   jumbo747: 70.7, starfighter: 18.9, ocelotf14: 19.1, kestrelf16: 15.0,
   lynxf35: 15.7, talonf15e: 19.4, colossus380: 72.7, longbowb52: 48.5,
-  freighter: 66.7, titan225: 84.0, shadowb2: 21.0, frost57: 12.0,
-  umbrasr71: 32.7, trijet: 63.7, concorde: 61.7, yf23: 20.6, darkstar: 15.0
+  freighter: 66.7, titan225: 69.0, shadowb2: 21.0, frost57: 16.0,
+  umbrasr71: 32.7, trijet: 63.7, concorde: 61.7, yf23: 19.7, darkstar: 20.1
 });
 
 // Real-world wingspan of every airframe in metres.
 export const REAL_SPAN = Object.freeze({
   skyhawk: 11.0, cub: 10.7, seafarer: 14.6, sailplane: 17.0, corsair: 35.1,
-  barnstormer: 11.2, ironsidef4: 11.7, aerobat: 8.0, meridian: 12.0,
+  barnstormer: 11.2, ironsidef4: 12.15, aerobat: 8.0, meridian: 12.0,
   brutea10: 17.5, hammerfa18: 13.6, airliner: 35.8, longhaul777: 64.8,
-  jumbo747: 64.4, starfighter: 13.6, ocelotf14: 19.5, kestrelf16: 9.96,
-  lynxf35: 10.7, talonf15e: 13.1, colossus380: 79.8, longbowb52: 56.4,
-  freighter: 97.5, titan225: 88.4, shadowb2: 52.4, frost57: 9.0,
-  umbrasr71: 16.9, trijet: 60.3, concorde: 25.6, yf23: 13.3, darkstar: 9.0
+  jumbo747: 64.4, starfighter: 13.56, ocelotf14: 19.5, kestrelf16: 9.96,
+  lynxf35: 10.75, talonf15e: 13.1, colossus380: 79.8, longbowb52: 56.4,
+  freighter: 97.5, titan225: 73.3, shadowb2: 52.4, frost57: 10.95,
+  umbrasr71: 16.9, trijet: 60.3, concorde: 25.6, yf23: 14.0, darkstar: 13.2
 });
 
 // FLIGHT_VISUAL_LIFT + gearDrop in game.js: how high the rig origin sits above
@@ -1872,18 +1873,25 @@ const GROUND_CLEAR = 1.046;
 const FLIGHT_LIFT = 0.62;
 
 // --- web aircraft models ----------------------------------------------------
-// Sixteen fleet planes use real 3D models downloaded from the web and stored
-// in assets/models/real/<id>.glb (see README for the credits and licences):
+// Every fleet plane except the Visitor saucer uses a real 3D aircraft model
+// stored in assets/models/real/<id>.glb (see README for the credits and
+// licences):
 //  - CC0 models from mint.gg: skyhawk, cub, seafarer, sailplane, aerobat,
-//    meridian, freighter, shadowb2, starfighter, lynxf35;
+//    meridian, freighter;
+//  - CC0 models by mgg8 / aviationgazetteer (airmuseums.co.uk): barnstormer,
+//    ironsidef4, brutea10, hammerfa18, ocelotf14, kestrelf16, talonf15e,
+//    longbowb52, starfighter, umbrasr71, concorde, lynxf35, titan225,
+//    shadowb2, yf23, darkstar, frost57;
 //  - lite models from "Japan Airliners 3D" by Tabisora (aviation3d.jp), free
 //    for commercial use with credit: corsair, airliner, longhaul777,
 //    jumbo747, colossus380, trijet.
-// Each download is centred, turned nose to +Z, scaled to its real length and
-// cut into RPD damage parts (nose, fuselage, wings, tail, gear).
+// Each model is centred, turned nose to +Z, scaled to its real length and
+// cut into RPD damage parts (nose, fuselage, wings, tail, engines, gear).
 export const WEB_AIRCRAFT = Object.freeze([
-  'skyhawk', 'cub', 'seafarer', 'sailplane', 'aerobat', 'meridian',
-  'freighter', 'shadowb2', 'starfighter', 'lynxf35',
+  'skyhawk', 'cub', 'seafarer', 'sailplane', 'aerobat', 'meridian', 'freighter',
+  'barnstormer', 'ironsidef4', 'brutea10', 'hammerfa18', 'ocelotf14', 'kestrelf16',
+  'talonf15e', 'longbowb52', 'starfighter', 'umbrasr71', 'concorde', 'lynxf35',
+  'titan225', 'shadowb2', 'yf23', 'darkstar', 'frost57',
   'corsair', 'airliner', 'longhaul777', 'jumbo747', 'colossus380', 'trijet'
 ]);
 const WEB_BASE = new URL('./assets/models/real/', import.meta.url).href;
@@ -1911,6 +1919,9 @@ function ensureWebLoader() {
   draco.setDecoderPath(new URL('./vendor/draco/', import.meta.url).href);
   webLoader = new GLTFLoader();
   webLoader.setDRACOLoader(draco);
+  // Some downloaded GLBs use EXT_meshopt_compression (the CC0 airmuseums
+  // models); the decoder is vendored next to the DRACO decoder.
+  webLoader.setMeshoptDecoder(MeshoptDecoder);
   return webLoader;
 }
 
@@ -1955,9 +1966,11 @@ function webNoseFlip(root) {
   root.traverse((o) => {
     if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
     const pos = o.geometry.attributes.position;
+    const ip = 1 / attrDiv(pos);
+    const raw = webRawReader(pos);
     const step = Math.max(1, Math.floor(pos.count / 500));
     for (let i = 0; i < pos.count; i += step) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      v.set(raw(i, 0), raw(i, 1), raw(i, 2)).multiplyScalar(ip).applyMatrix4(o.matrixWorld);
       pts.push(v.x, v.y, v.z);
       if (v.z < minZ) minZ = v.z;
       if (v.z > maxZ) maxZ = v.z;
@@ -1992,6 +2005,8 @@ function webPartHint(name) {
   if (/engine[_\s-]*r/.test(n)) return 'engineR';
   if (/engine[_\s-]*c/.test(n)) return 'engineC';
   if (/gear/.test(n)) return 'gear';
+  if (/(nacelle|nozzle|exhaust|turbine|engine)/.test(n)) return 'engine';
+  if (/(^|[^a-z])fin([^a-z]|$)|rudder|stabil|elevator|tailplane|tail_fin/.test(n)) return 'tail';
   if (/(wing|flap|aileron|slat|spoiler|winglet)[_\s-]*l\b/.test(n)) return 'wingL';
   if (/(wing|flap|aileron|slat|spoiler|winglet)[_\s-]*r\b/.test(n)) return 'wingR';
   return '';
@@ -2010,6 +2025,53 @@ function classifyWebPoint(cx, cy, cz, dims, allowGear) {
   return 'fuselage';
 }
 
+// Three.js loads quantized glTF data (KHR_mesh_quantization, EXT_meshopt
+// compression) as integers with normalized = true: the GPU divides them by
+// the type maximum, but the raw arrays keep the integer values. attrDiv
+// returns that divisor, and webRawReader reads the raw integers of a plain
+// or interleaved attribute, so the template always gets real coordinates,
+// normals, UVs and colours.
+function attrDiv(attr) {
+  if (!attr || !attr.normalized) return 1;
+  const buf = attr.isInterleavedBufferAttribute ? attr.data.array : attr.array;
+  if (buf instanceof Int8Array) return 127;
+  if (buf instanceof Uint8Array) return 255;
+  if (buf instanceof Int16Array) return 32767;
+  if (buf instanceof Uint16Array) return 65535;
+  return 1;
+}
+
+function webRawReader(attr) {
+  if (!attr) return null;
+  if (attr.isInterleavedBufferAttribute) {
+    const d = attr.data, arr = d.array, stride = d.stride, off = attr.offset;
+    return (i, k) => arr[off + i * stride + k];
+  }
+  const arr = attr.array, size = attr.itemSize;
+  return (i, k) => arr[i * size + k];
+}
+
+// Measure a loaded GLB in world space. Box3.setFromObject reads the raw
+// integer buffer of a normalized attribute, which gives wrong sizes for
+// quantized models, so the bounds are measured from the real coordinates.
+function webSceneBounds(root) {
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+    const pos = o.geometry.attributes.position;
+    const ip = 1 / attrDiv(pos);
+    const raw = webRawReader(pos);
+    const step = Math.max(1, Math.floor(pos.count / 2000));
+    for (let i = 0; i < pos.count; i += step) {
+      v.set(raw(i, 0), raw(i, 1), raw(i, 2)).multiplyScalar(ip).applyMatrix4(o.matrixWorld);
+      box.expandByPoint(v);
+    }
+  });
+  return box;
+}
+
 // Turn a loaded GLB into a template: every mesh is baked into rig space in
 // metres, real size, wheels on the ground line, split into damage parts and
 // merged by material so a rig is only a handful of draw calls.
@@ -2018,7 +2080,7 @@ function buildWebTemplate(id, scene) {
   root.add(scene);
   if (webNoseFlip(scene)) root.rotation.y = Math.PI;
   root.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(root);
+  const box = webSceneBounds(root);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
   if (!(size.z > 0.0001)) throw new Error('empty model');
@@ -2084,15 +2146,17 @@ function buildWebTemplate(id, scene) {
     local.multiplyMatrices(toRig, mesh.matrixWorld);
     normalMat.getNormalMatrix(local);
     const hasNormal = !!nor;
+    const ip = 1 / attrDiv(pos), inr = 1 / attrDiv(nor), iu = 1 / attrDiv(uv), ic = 1 / attrDiv(colAttr);
+    const pRaw = webRawReader(pos), nRaw = webRawReader(nor), uRaw = webRawReader(uv), cRaw = webRawReader(colAttr);
     for (let t = 0; t < triCount; t++) {
       const i0 = idx ? idx[t * 3] : t * 3;
       const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
       const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
-      a.fromBufferAttribute(pos, i0).applyMatrix4(local);
-      b.fromBufferAttribute(pos, i1).applyMatrix4(local);
-      c.fromBufferAttribute(pos, i2).applyMatrix4(local);
+      a.set(pRaw(i0, 0), pRaw(i0, 1), pRaw(i0, 2)).multiplyScalar(ip).applyMatrix4(local);
+      b.set(pRaw(i1, 0), pRaw(i1, 1), pRaw(i1, 2)).multiplyScalar(ip).applyMatrix4(local);
+      c.set(pRaw(i2, 0), pRaw(i2, 1), pRaw(i2, 2)).multiplyScalar(ip).applyMatrix4(local);
       const cx = (a.x + b.x + c.x) / 3, cy = (a.y + b.y + c.y) / 3, cz = (a.z + b.z + c.z) / 3;
-      const part = hint || classifyWebPoint(cx, cy, cz, dims, allowGear);
+      const part = hint === 'engine' ? (cx < 0 ? 'engineL' : 'engineR') : (hint || classifyWebPoint(cx, cy, cz, dims, allowGear));
       const key = part + '|' + material.uuid + '|' + (uv ? 'uv' : 'x') + '|' + (hasNormal ? 'n' : 'x') + '|' + (colAttr ? 'c' : 'x');
       let bucket = buckets.get(key);
       if (!bucket) {
@@ -2104,9 +2168,9 @@ function buildWebTemplate(id, scene) {
       // winding then still light and cull exactly like the source model.
       let n0x = 0, n0y = 1, n0z = 0, n1x = 0, n1y = 1, n1z = 0, n2x = 0, n2y = 1, n2z = 0;
       if (hasNormal) {
-        na.fromBufferAttribute(nor, i0).applyMatrix3(normalMat).normalize(); n0x = na.x; n0y = na.y; n0z = na.z;
-        na.fromBufferAttribute(nor, i1).applyMatrix3(normalMat).normalize(); n1x = na.x; n1y = na.y; n1z = na.z;
-        na.fromBufferAttribute(nor, i2).applyMatrix3(normalMat).normalize(); n2x = na.x; n2y = na.y; n2z = na.z;
+        na.set(nRaw(i0, 0), nRaw(i0, 1), nRaw(i0, 2)).multiplyScalar(inr).applyMatrix3(normalMat).normalize(); n0x = na.x; n0y = na.y; n0z = na.z;
+        na.set(nRaw(i1, 0), nRaw(i1, 1), nRaw(i1, 2)).multiplyScalar(inr).applyMatrix3(normalMat).normalize(); n1x = na.x; n1y = na.y; n1z = na.z;
+        na.set(nRaw(i2, 0), nRaw(i2, 1), nRaw(i2, 2)).multiplyScalar(inr).applyMatrix3(normalMat).normalize(); n2x = na.x; n2y = na.y; n2z = na.z;
       }
       e1.set(b.x - a.x, b.y - a.y, b.z - a.z);
       e2.set(c.x - a.x, c.y - a.y, c.z - a.z);
@@ -2121,16 +2185,16 @@ function buildWebTemplate(id, scene) {
         const ax = n1x, ay = n1y, az = n1z;
         n1x = n2x; n1y = n2y; n1z = n2z; n2x = ax; n2y = ay; n2z = az;
         if (uv) {
-          const u1x = uv.getX(i1), u1y = uv.getY(i1), u2x = uv.getX(i2), u2y = uv.getY(i2);
-          bucket.uv.push(uv.getX(i0), uv.getY(i0), u2x, u2y, u1x, u1y);
+          const u1x = uRaw(i1, 0) * iu, u1y = uRaw(i1, 1) * iu, u2x = uRaw(i2, 0) * iu, u2y = uRaw(i2, 1) * iu;
+          bucket.uv.push(uRaw(i0, 0) * iu, uRaw(i0, 1) * iu, u2x, u2y, u1x, u1y);
         }
       } else if (uv) {
-        bucket.uv.push(uv.getX(i0), uv.getY(i0), uv.getX(i1), uv.getY(i1), uv.getX(i2), uv.getY(i2));
+        bucket.uv.push(uRaw(i0, 0) * iu, uRaw(i0, 1) * iu, uRaw(i1, 0) * iu, uRaw(i1, 1) * iu, uRaw(i2, 0) * iu, uRaw(i2, 1) * iu);
       }
       bucket.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
       if (hasNormal) bucket.nor.push(n0x, n0y, n0z, n1x, n1y, n1z, n2x, n2y, n2z);
       if (colAttr) {
-        bucket.col.push(colAttr.getX(i0), colAttr.getY(i0), colAttr.getZ(i0), colAttr.getX(i1), colAttr.getY(i1), colAttr.getZ(i1), colAttr.getX(i2), colAttr.getY(i2), colAttr.getZ(i2));
+        bucket.col.push(cRaw(i0, 0) * ic, cRaw(i0, 1) * ic, cRaw(i0, 2) * ic, cRaw(i1, 0) * ic, cRaw(i1, 1) * ic, cRaw(i1, 2) * ic, cRaw(i2, 0) * ic, cRaw(i2, 1) * ic, cRaw(i2, 2) * ic);
       }
     }
   }
@@ -2153,7 +2217,6 @@ function buildWebTemplate(id, scene) {
     mesh.userData.rpdPart = bucket.part;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    mesh.matrixAutoUpdate = false;
     group.add(mesh);
   }
   if (webTemplates.has(id)) webTemplates.delete(id);

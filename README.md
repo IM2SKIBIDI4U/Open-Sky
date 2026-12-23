@@ -11,7 +11,7 @@ A browser crash sandbox in the style of Roblox “Real Plane Damage”, built on
 - **Weather.** Clear, rain, storm with lightning, a moving tornado, snow, blizzard and night. Set it from the menu or in flight with `T` (WEATHER), or cycle it from the replay screen. The tornado throws aircraft around and adds strong wind.
 - **RPD-style HUD.** A top-centre dial cluster shows speed (km/h), altitude (m), power (%) and gear (UP/DOWN with bars). A PvP switch and cash chip sit top right, a control hint list sits on the left on desktop, the airframe and part bars sit top right, and a circular minimap sits on the right.
 - **Crash results and slow-motion replay.** Every crash slows down, breaks the aircraft apart, orbits the wreck and opens a crash overlay: a left card lists each part as intact or LOST, plus payout, buildings down, top speed (km/h), airframe damage and run total; cash with a green `+$` payout shows top right; HANGAR, REPLAY and the blue FLY AGAIN buttons sit bottom right. REPLAY opens a free-camera replay of the last seconds in flight and the impact: `Replay m:ss.s / m:ss.s` timer, timeline with a red crash marker, speeds 0.1× to 2×, TO THE CRASH, WEATHER (cycles), RESPAWN and CLOSE, drag to orbit, wheel or pinch to zoom, Space play or pause.
-- **Hangar.** 29 RPD-named aircraft (26 free, 2 premium, 1 limited event FROST 57), liveries and smoke-trail colours saved per aircraft, and five-level engine, wings and airframe upgrades. Cash is shared with the existing Credits wallet.
+- **Hangar.** 29 RPD-named aircraft (26 free, 2 premium, 1 limited event FROST TYPHOON), liveries and smoke-trail colours saved per aircraft, and five-level engine, wings and airframe upgrades. Cash is shared with the existing Credits wallet.
 - **Play.** PVP DOGFIGHT matchmaking (1v1, 2v2 or 3v3) and PUBLIC SERVERS (10 rooms of 20 pilots: ALPHA to JULIET). Parties let friends fly on one team, with party chat and an invite link (`?party=CODE`). Weather is picked on the Play tab. Progress and preferences use the existing save system.
 
 ### Controls (crash-physics mode)
@@ -120,16 +120,17 @@ Large model textures are still redrawn smaller on phones at LOW. Phones skip the
 - `game.js`, `warfare.js`, `multiplayer.js` — the 3D engine, weapons and room transport
 - `aircraft-models.js` — real-aircraft 3D models for the whole fleet and the 3D missile models
 - `bullet-holes.js` — impact decal bullet holes for aircraft and ships
-- `assets/models/real/` — downloaded 3D aircraft models used by 16 fleet planes (see Credits)
+- `assets/models/real/` — downloaded 3D aircraft models used by 30 fleet planes (see Credits)
 - `crazygames.js` — CrazyGames SDK hooks, portal mute setting, the hangar reward offer and portal multiplayer room data
 - `vendor/mqtt/mqtt.bundle.js` — bundled MQTT browser client
 
 ### Aircraft model credits
 
-Every plane is built at its real-world size (metres). Sixteen fleet planes use
+Every plane is built at its real-world size (metres). Thirty fleet planes use
 models downloaded from the web:
 
-- `skyhawk`, `cub`, `seafarer`, `sailplane`, `aerobat`, `meridian`, `freighter`, `shadowb2`, `starfighter`, `lynxf35`: free CC0 models from [mint.gg](https://mint.gg/free-3d-models/category/aircraft).
+- `skyhawk`, `cub`, `seafarer`, `sailplane`, `aerobat`, `meridian`, `freighter`: free CC0 models from [mint.gg](https://mint.gg/free-3d-models/category/aircraft).
+- `barnstormer` (Spitfire), `ironsidef4` (F-101 Voodoo), `brutea10` (A-10), `hammerfa18` (F/A-18E), `ocelotf14` (F-14), `kestrelf16` (F-16), `talonf15e` (F-15E), `longbowb52` (B-52), `starfighter` (F-22A Raptor), `umbrasr71` (SR-71), `concorde` (Concorde), `lynxf35` (F-35A), `titan225` (An-124), `shadowb2` (B-2), `yf23` (Su-57), `darkstar` (F-117), `frost57` (Eurofighter Typhoon): CC0 1.0 models by mgg8 / aviationgazetteer from [airmuseums.co.uk](https://airmuseums.co.uk/), resized and simplified for the game.
 - `corsair`, `airliner`, `longhaul777`, `jumbo747`, `colossus380`, `trijet`: lite models from Japan Airliners 3D by Tabisora — 3D Model: 旅客機3D図鑑 by 旅そら (https://aviation3d.jp). Free for commercial use with this credit.
 
 Dm me at im2skibidi4u on discord for update requests.
