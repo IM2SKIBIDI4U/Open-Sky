@@ -5,10 +5,12 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
-import { createWarfare } from './warfare.js?v=18';
+import { createWarfare } from './warfare.js?v=22';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=9';
-import { initPlaneDamage } from './plane-damage.js?v=36';
+import { createPhotographicPipeline } from './photographic.js?v=10';
+import { initPlaneDamage } from './plane-damage.js?v=39';
+import { buildRealAircraftModel } from './aircraft-models.js?v=3';
+import { bulletHoles } from './bullet-holes.js?v=2';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
 // crash results and slow-motion replay). It is attached at the end of this
@@ -561,6 +563,14 @@ const skyDome = new THREE.Mesh(
           vec3 cloudCol = mix(uHorizon * 0.82, vec3(1.0, 0.99, 0.97), lit);
           cloudCol = mix(cloudCol, uSunColor * 1.12, pow(sunDot, 6.0) * 0.5);
           cloudCol *= mix(1.0, 0.32, uNight) * (1.0 - uNight * 0.55);
+          if (uCheap < 0.5) {
+            // High cirrus: thin wind-stretched streaks above the cumulus deck.
+            vec2 cpRip = d.xz / (h + 0.42) * vec2(1.7, 0.5) + vec2(uTime * 0.0035, 0.6);
+            float cirrus = smoothstep(0.5, 0.84, skyFbm(cpRip + skyFbm(cpRip * 0.6 + 3.1) * 0.9));
+            cirrus *= smoothstep(0.05, 0.42, h) * (1.0 - smoothstep(0.8, 1.0, h) * 0.5) * (1.0 - cloudCover * 0.7);
+            vec3 cirrusCol = mix(vec3(1.0, 0.985, 0.96), uSunColor * 1.08, pow(sunDot, 4.0) * 0.55) * mix(1.0, 0.32, uNight);
+            col = mix(col, cirrusCol, cirrus * 0.30 * (1.0 - uNight * 0.55));
+          }
           col = mix(col, cloudCol, cloudCover * 0.76);
         }
         // Stars come out at night, only above the horizon haze, and only while
@@ -949,66 +959,71 @@ const PILOT_MISSION_SAVE_INTERVAL = 4;
 // different airframes: high wing, taildragger, biplane, floatplane, glider,
 // airliner, four-engine freighter, delta, trijet and supersonic delta.
 // The fleet follows Real Plane Damage: trainers, airliners, fighters, bombers,
-// cargo planes and specials. Every airframe reuses one of the sculpted 3D
-// shapes (plus the new saucer), with its own paint, size and handling.
+// cargo planes and specials. Every plane names a real aircraft (or concept
+// aircraft, or the Visitor saucer) built by aircraft-models.js; the legacy
+// sculpted shapes in AIRCRAFT_SHAPES remain only as a fallback.
 const PLANES = [
-  { id: 'skyhawk', style: 'prop', name: 'ZENITH 144', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, category: 'TRAINER', tagline: 'Starter trainer · 160 KT',
+  { id: 'skyhawk', style: 'prop', name: 'ZENITH 144', airframe: 'CESSNA 172 SKYHAWK', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, category: 'TRAINER', tagline: 'Starter trainer · 160 KT',
     desc: 'A friendly single-engine trainer with soft handling and a tough airframe. The best aircraft to learn takeoffs, landings and first crashes.', has: ['Single propeller', '3 seats', 'Fixed tricycle gear', 'Forgiving low-speed handling'] },
-  { id: 'cub', style: 'taildragger', name: 'TAIGA 23', cost: 700, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, category: 'TRAINER', tagline: 'Taildragger · short strips',
+  { id: 'cub', style: 'taildragger', name: 'TAIGA 23', airframe: 'PIPER J-3 CUB', cost: 700, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, category: 'TRAINER', tagline: 'Taildragger · short strips',
     desc: 'A classic two-seat taildragger built for short, rough strips. It lifts off in a short run and lands almost anywhere.', has: ['Tailwheel landing gear', '2 seats', 'Short takeoff and landing', 'Light on the controls'] },
-  { id: 'seafarer', style: 'seaplane', name: 'TUNDRA 160', cost: 1100, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, category: 'SPECIAL', tagline: 'Floatplane · water landings',
+  { id: 'seafarer', style: 'seaplane', name: 'TUNDRA 160', airframe: 'DHC-2 BEAVER', cost: 1100, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, category: 'SPECIAL', tagline: 'Floatplane · water landings',
     desc: 'A rugged floatplane that starts and lands on water. Taxi off the sea, pick up friends and splash down beside any island.', has: ['Twin floats for water landings', '4 seats', 'Single propeller', 'Stable at low speed'] },
-  { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine',
+  { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', airframe: 'SCHLEICHER ASK 21', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine',
     desc: 'A long-winged glider with no engine. It trades thrust for glide, so keep the nose down and ride the wind.', has: ['No engine · glides', '1 seat', 'Long wings · very low drag', 'Very light controls'] },
-  { id: 'corsair', style: 'jet', name: 'CARAVELLE', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner',
+  { id: 'corsair', style: 'jet', name: 'CARAVELLE', airframe: 'SUD AVIATION CARAVELLE', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner',
     desc: 'A classic twin-jet airliner with a clean, fast airframe. It flies like a big jet but stays easy to handle.', has: ['Twin jet engines', '12 seats', 'Retractable landing gear', 'Fast, smooth cruiser'] },
-  { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile',
+  { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', airframe: 'SUPERMARINE SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile',
     desc: 'A classic propeller fighter with sharp, responsive controls. It turns tight and rolls fast in a dogfight.', has: ['Single propeller fighter', '1 seat', 'Very high roll rate', 'Tight turning circle'] },
-  { id: 'ironsidef4', style: 'jet', name: 'IRONSIDE F-4', cost: 1600, color: 0x77838a, accent: 0xb94a32, thrust: 1.52, handling: 1.22, drag: 0.9, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy twin-engine interceptor',
+  { id: 'ironsidef4', style: 'jet', name: 'IRONSIDE F-4', airframe: 'F-4 PHANTOM II', cost: 1600, color: 0x77838a, accent: 0xb94a32, thrust: 1.52, handling: 1.22, drag: 0.9, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy twin-engine interceptor',
     desc: 'A heavy twin-engine interceptor that brings speed and a strong airframe in exchange for a little agility.', has: ['Twin jet engines', '2 seats', 'High top speed', 'Heavy, strong airframe'] },
-  { id: 'aerobat', style: 'stunt', name: 'SQUALL EF', cost: 1700, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, category: 'FIGHTER', tagline: 'Aerobatic light fighter',
+  { id: 'aerobat', style: 'stunt', name: 'SQUALL EF', airframe: 'EXTRA 330SC', cost: 1700, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, category: 'FIGHTER', tagline: 'Aerobatic light fighter',
     desc: 'A light aerobatic fighter. It rolls and loops on command, ideal for close dogfights and reckless stunts.', has: ['Single propeller', '1 seat', 'Aerobatic controls', 'Light and quick to turn'] },
-  { id: 'meridian', style: 'jet', name: 'DASH 35', cost: 1800, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, category: 'AIRLINER', tagline: 'Fast twin-engine business jet',
+  { id: 'meridian', style: 'jet', name: 'DASH 35', airframe: 'LEARJET 35', cost: 1800, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, category: 'AIRLINER', tagline: 'Fast twin-engine business jet',
     desc: 'A fast twin-engine business jet with lively handling for its size. Good for quick trips and formation flying.', has: ['Twin jet engines', '10 seats', 'Business jet agility', 'Retractable landing gear'] },
-  { id: 'brutea10', style: 'highwing', name: 'BRUTE A-10', cost: 1900, color: 0x66756a, accent: 0xd9c25a, thrust: 1.32, handling: 1.02, drag: 0.96, seats: 1, jet: true, category: 'FIGHTER', tagline: 'High-wing ground attacker',
+  { id: 'brutea10', style: 'highwing', name: 'BRUTE A-10', airframe: 'A-10C THUNDERBOLT II', cost: 1900, color: 0x66756a, accent: 0xd9c25a, thrust: 1.32, handling: 1.02, drag: 0.96, seats: 1, jet: true, category: 'FIGHTER', tagline: 'High-wing ground attacker',
     desc: 'A high-wing ground attacker with a wide, steady stance. It is slow to turn but very stable on an attack run.', has: ['Twin jet engines', '1 seat', 'High wing · stable gun platform', 'Strong low-speed control'] },
-  { id: 'hammerfa18', style: 'jet', name: 'HAMMER F/A-18', cost: 2000, color: 0x8a979f, accent: 0x2b4f8a, thrust: 1.62, handling: 1.3, drag: 0.88, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Carrier strike fighter',
+  { id: 'hammerfa18', style: 'jet', name: 'HAMMER F/A-18', airframe: 'F/A-18E SUPER HORNET', cost: 2000, color: 0x8a979f, accent: 0x2b4f8a, thrust: 1.62, handling: 1.3, drag: 0.88, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Carrier strike fighter',
     desc: 'A carrier strike fighter with a great balance of speed and handling. A strong all-round dogfighter.', has: ['Twin jet engines', '2 seats', 'High thrust', 'Balanced turning and roll'] },
-  { id: 'airliner', style: 'airliner', name: 'SHUTTLE 737', cost: 2200, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 160, jet: true, category: 'AIRLINER', tagline: 'Short-haul twin-jet airliner',
+  { id: 'airliner', style: 'airliner', name: 'SHUTTLE 737', airframe: 'BOEING 737-800', cost: 2200, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 160, jet: true, category: 'AIRLINER', tagline: 'Short-haul twin-jet airliner',
     desc: 'A short-haul twin-jet airliner with room for 160. It is fast and heavy, so plan every turn early.', has: ['Twin jet engines', '160 seats', 'Large airliner wings', 'Retractable landing gear'] },
-  { id: 'longhaul777', style: 'airliner', name: 'LONGHAUL 777', cost: 2600, color: 0xf2f5f8, accent: 0x1c3f7a, thrust: 1.52, handling: 0.9, drag: 0.87, seats: 320, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet',
+  { id: 'longhaul777', style: 'airliner', name: 'LONGHAUL 777', airframe: 'BOEING 777-300ER', cost: 2600, color: 0xf2f5f8, accent: 0x1c3f7a, thrust: 1.52, handling: 0.9, drag: 0.87, seats: 320, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet',
     desc: 'A long-range widebody twinjet. It carries 320 passengers and keeps high speed with smooth, heavy controls.', has: ['Twin jet engines', '320 seats', 'Long-range cruiser', 'Heavy widebody airframe'] },
-  { id: 'jumbo747', style: 'airliner', name: 'JUMBO 747', cost: 3000, color: 0xf7f8fa, accent: 0xd8412f, thrust: 1.55, handling: 0.88, drag: 0.89, seats: 420, jet: true, category: 'AIRLINER', tagline: 'Four-engine widebody queen',
+  { id: 'jumbo747', style: 'airliner', name: 'JUMBO 747', airframe: 'BOEING 747-400', cost: 3000, color: 0xf7f8fa, accent: 0xd8412f, thrust: 1.55, handling: 0.88, drag: 0.89, seats: 420, jet: true, category: 'AIRLINER', tagline: 'Four-engine widebody queen',
     desc: 'The four-engine queen of the skies. It is huge, fast and slow to roll, so give it room to turn.', has: ['Four jet engines', '420 seats', 'High speed', 'Slow but steady controls'] },
-  { id: 'starfighter', style: 'delta', name: 'WRAITH F-22', cost: 4200, color: 0x4b5560, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth air-dominance fighter',
+  { id: 'starfighter', style: 'delta', name: 'WRAITH F-22', airframe: 'F-22A RAPTOR', cost: 4200, color: 0x4b5560, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth air-dominance fighter',
     desc: 'A stealth air-dominance fighter with a delta wing. It is fast, sharp and built to win dogfights.', has: ['Twin jet engines', '1 seat', 'Delta wing', 'Top speed and high roll rate'] },
-  { id: 'ocelotf14', style: 'jet', name: 'OCELOT F-14', cost: 3400, color: 0x8f9aa3, accent: 0xb33a34, thrust: 1.7, handling: 1.28, drag: 0.86, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Variable-sweep fleet defender',
+  { id: 'ocelotf14', style: 'jet', name: 'OCELOT F-14', airframe: 'F-14D TOMCAT', cost: 3400, color: 0x8f9aa3, accent: 0xb33a34, thrust: 1.7, handling: 1.28, drag: 0.86, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Variable-sweep fleet defender',
     desc: 'A fleet defender with long range and heavy thrust. It hunts fast targets and still turns well.', has: ['Twin jet engines', '2 seats', 'Long-range interceptor', 'Strong high-speed turn'] },
-  { id: 'kestrelf16', style: 'delta', name: 'KESTREL F-16', cost: 3800, color: 0x98a3aa, accent: 0xe05a2f, thrust: 1.74, handling: 1.46, drag: 0.85, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Lightweight multirole fighter',
+  { id: 'kestrelf16', style: 'delta', name: 'KESTREL F-16', airframe: 'F-16C FIGHTING FALCON', cost: 3800, color: 0x98a3aa, accent: 0xe05a2f, thrust: 1.74, handling: 1.46, drag: 0.85, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Lightweight multirole fighter',
     desc: 'A lightweight multirole fighter with the sharpest handling in the fleet. It turns on a coin.', has: ['Single jet engine', '1 seat', 'Delta wing', 'Best-in-class agility'] },
-  { id: 'lynxf35', style: 'jet', name: 'LYNX F-35', cost: 4600, color: 0x6f7a82, accent: 0x5aa6d6, thrust: 1.76, handling: 1.38, drag: 0.86, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth multirole strike fighter',
+  { id: 'lynxf35', style: 'jet', name: 'LYNX F-35', airframe: 'F-35A LIGHTNING II', cost: 4600, color: 0x6f7a82, accent: 0x5aa6d6, thrust: 1.76, handling: 1.38, drag: 0.86, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth multirole strike fighter',
     desc: 'A stealth multirole strike fighter. It blends high thrust with smooth, predictable handling.', has: ['Single jet engine', '1 seat', 'Stealth airframe', 'Balanced speed and control'] },
-  { id: 'talonf15e', style: 'jet', name: 'TALON F-15E', cost: 4800, color: 0x525f55, accent: 0xd7a23c, thrust: 1.8, handling: 1.32, drag: 0.84, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy long-range strike fighter',
+  { id: 'talonf15e', style: 'jet', name: 'TALON F-15E', airframe: 'F-15E STRIKE EAGLE', cost: 4800, color: 0x525f55, accent: 0xd7a23c, thrust: 1.8, handling: 1.32, drag: 0.84, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy long-range strike fighter',
     desc: 'A heavy long-range strike fighter. It has the most thrust of the twin-engine fighters and a solid turn.', has: ['Twin jet engines', '2 seats', 'Very high thrust', 'Strong strike airframe'] },
-  { id: 'colossus380', style: 'airliner', name: 'COLOSSUS 380', cost: 5500, color: 0xf8f9fb, accent: 0x1d5fa8, thrust: 1.58, handling: 0.84, drag: 0.9, seats: 560, jet: true, category: 'AIRLINER', tagline: 'Full-length double-deck giant',
+  { id: 'colossus380', style: 'airliner', name: 'COLOSSUS 380', airframe: 'AIRBUS A380-800', cost: 5500, color: 0xf8f9fb, accent: 0x1d5fa8, thrust: 1.58, handling: 0.84, drag: 0.9, seats: 560, jet: true, category: 'AIRLINER', tagline: 'Full-length double-deck giant',
     desc: 'The biggest airliner in the sky. It carries 560 passengers and needs wide turns and a long runway.', has: ['Four jet engines', '560 seats', 'Full double-deck size', 'Very heavy · plan ahead'] },
-  { id: 'longbowb52', style: 'cargo', name: 'LONGBOW B-52', cost: 5000, color: 0x6d7770, accent: 0xd1b24e, thrust: 1.55, handling: 0.8, drag: 0.94, seats: 6, jet: true, category: 'BOMBER', tagline: 'Eight-engine strategic bomber',
+  { id: 'longbowb52', style: 'cargo', name: 'LONGBOW B-52', airframe: 'B-52H STRATOFORTRESS', cost: 5000, color: 0x6d7770, accent: 0xd1b24e, thrust: 1.55, handling: 0.8, drag: 0.94, seats: 6, jet: true, category: 'BOMBER', tagline: 'Eight-engine strategic bomber',
     desc: 'A strategic bomber with long wings and a huge airframe. It flies far and steady but turns slowly.', has: ['Eight jet engines', '6 crew seats', 'Long-range bomber', 'Wide, steady wings'] },
-  { id: 'freighter', style: 'cargo', name: 'SPRUCE GOOSE', cost: 3200, color: 0xc8d0d4, accent: 0x2d5f9a, thrust: 1.28, handling: 0.86, drag: 0.98, seats: 8, jet: true, category: 'CARGO', tagline: 'Huge flying-boat cargo hauler',
+  { id: 'freighter', style: 'cargo', name: 'SPRUCE GOOSE', airframe: 'HUGHES H-4 SPRUCE GOOSE', cost: 3200, color: 0xc8d0d4, accent: 0x2d5f9a, thrust: 1.28, handling: 0.86, drag: 0.98, seats: 8, jet: true, category: 'CARGO', tagline: 'Huge flying-boat cargo hauler',
     desc: 'A giant flying-boat cargo hauler. It is slow to turn but carries a full load and lands on water.', has: ['Four jet engines', '8 seats', 'Cargo hold', 'Heavy and durable'] },
-  { id: 'titan225', style: 'cargo', name: 'TITAN 225', cost: 6500, color: 0xeef2f5, accent: 0x2d74b8, thrust: 1.62, handling: 0.8, drag: 0.92, seats: 12, jet: true, category: 'CARGO', tagline: 'Six-engine heavy lifter',
+  { id: 'titan225', style: 'cargo', name: 'TITAN 225', airframe: 'ANTONOV AN-225 MRIYA', cost: 6500, color: 0xeef2f5, accent: 0x2d74b8, thrust: 1.62, handling: 0.8, drag: 0.92, seats: 12, jet: true, category: 'CARGO', tagline: 'Six-engine heavy lifter',
     desc: 'A six-engine heavy lifter with huge wings. It is big, fast for its size and hard to stop turning.', has: ['Six jet engines', '12 seats', 'Heavy cargo lifter', 'Strong thrust and long range'] },
-  { id: 'shadowb2', style: 'delta', name: 'SHADOW B-2', cost: 6000, color: 0x24282d, accent: 0x8a96a0, thrust: 1.58, handling: 0.98, drag: 0.82, seats: 2, jet: true, category: 'BOMBER', tagline: 'Flying-wing stealth bomber',
+  { id: 'shadowb2', style: 'delta', name: 'SHADOW B-2', airframe: 'B-2A SPIRIT', cost: 6000, color: 0x24282d, accent: 0x8a96a0, thrust: 1.58, handling: 0.98, drag: 0.82, seats: 2, jet: true, category: 'BOMBER', tagline: 'Flying-wing stealth bomber',
     desc: 'A flying-wing stealth bomber. Its delta shape is fast and smooth in a straight line but slow to roll.', has: ['Flying-wing delta', '2 seats', 'Stealth bomber', 'Smooth high-speed glide'] },
-  { id: 'frost57', style: 'jet', livery: 'cottoncandy', name: 'FROST 57', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.42, handling: 1.34, drag: 0.87, seats: 2, jet: true, limitedUntil: '2027-01-15T23:59:59Z', category: 'FIGHTER', tagline: 'Limited winter event jet · free',
+  { id: 'frost57', style: 'jet', livery: 'cottoncandy', name: 'FROST 57', airframe: 'FROST 57 (CONCEPT)', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.42, handling: 1.34, drag: 0.87, seats: 2, jet: true, limitedUntil: '2027-01-15T23:59:59Z', category: 'FIGHTER', tagline: 'Limited winter event jet · free',
     desc: 'A limited winter-event jet with cotton-candy paint. It is quick, agile and free while the event runs.', has: ['Twin jet engines', '2 seats', 'Event livery', 'Quick and agile fighter'] },
-  { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird',
+  { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', airframe: 'SR-71 BLACKBIRD', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird',
     desc: 'A Mach 3 reconnaissance blackbird. It is one of the fastest aircraft in the game and very hard to catch.', has: ['Twin jet engines', '2 seats', 'Mach 3 top speed', 'Long delta wings'] },
-  { id: 'trijet', style: 'airliner', name: 'TRIJET 900', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range three-engine jet',
+  { id: 'trijet', style: 'airliner', name: 'TRIJET 900', airframe: 'MCDONNELL DOUGLAS MD-11', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range three-engine jet',
     desc: 'A long-range three-engine jet. It carries 220 passengers with good speed and steady handling.', has: ['Three jet engines', '220 seats', 'Long-range airliner', 'Smooth, stable controls'] },
-  { id: 'concorde', style: 'sst', name: 'CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner',
+  { id: 'concorde', style: 'sst', name: 'CONCORDE', airframe: 'AEROSPATIALE CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner',
     desc: 'The supersonic delta airliner. It is the top aircraft in the hangar: the fastest, with a sleek delta wing.', has: ['Four jet engines', '120 seats', 'Supersonic delta wing', 'Top-tier speed and range'] },
-  { id: 'visitor', style: 'saucer', name: 'VISITOR', cost: 15000, color: 0xd7dde3, accent: 0x62ffb0, thrust: 0.95, handling: 1.5, drag: 0.8, seats: 4, jet: true, category: 'SPECIAL', tagline: 'Extraterrestrial flying saucer',
+  { id: 'yf23', style: 'delta', name: 'YF-23 BLACK WIDOW', airframe: 'YF-23 BLACK WIDOW (CONCEPT)', cost: 7000, color: 0x3b4147, accent: 0x8d99a3, thrust: 1.84, handling: 1.44, drag: 0.83, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Concept stealth fighter · V-tail',
+    desc: 'A concept stealth fighter from the Advanced Tactical Fighter contest. It is very fast, very smooth and hard to see on radar.', has: ['Concept airframe', 'Twin buried engines', 'Diamond wing · V-tail', 'Top speed and smooth handling'] },
+  { id: 'darkstar', style: 'sst', name: 'DARKSTAR SR-72', airframe: 'SR-72 DARKSTAR (CONCEPT)', cost: 9000, color: 0x23272c, accent: 0xd8412f, thrust: 1.98, handling: 1.08, drag: 0.8, seats: 1, jet: true, category: 'SPECIAL', tagline: 'Concept hypersonic jet · Mach 5+',
+    desc: 'A concept hypersonic demonstrator built for speed above Mach 5. It is the fastest aircraft in the hangar and turns like a rocket.', has: ['Concept airframe', 'Hypersonic top speed', 'Long needle nose', 'Twin canted fins'] },
+  { id: 'visitor', style: 'saucer', name: 'VISITOR', airframe: 'VISITOR SAUCER', cost: 15000, color: 0xd7dde3, accent: 0x62ffb0, thrust: 0.95, handling: 1.5, drag: 0.8, seats: 4, jet: true, category: 'SPECIAL', tagline: 'Extraterrestrial flying saucer',
     desc: 'An extraterrestrial flying saucer. It has no wings, no propeller and the best handling in the hangar.', has: ['Unknown jet engine', '4 seats', 'No wings · saucer disc', 'Extreme agility'] }
 ];
 // Backwards-compatible alias: the winter event aircraft was called COTTON CANDY.
@@ -2325,6 +2340,9 @@ function flushSuppliedPlacements() {
 
 function mountSuppliedAircraftModel(rig, planeId) {
   if (!rig || rig.userData.suppliedModel) return;
+  // Real-aircraft models are built from code with full detail; never cover
+  // them with a low-poly supplied GLB.
+  if (rig.userData.realModel) return;
   // Only a plane that names its own file gets a supplied GLB. The fallback file
   // used to replace every airframe with the same model, which erased the shapes
   // of the newer fleet.
@@ -2507,7 +2525,7 @@ function finishLoadingScreen() {
         cityMapRetryButton.addEventListener('click', () => {
           cityMapRetryButton.style.display = 'none';
           cityMapLoadFailed = false;
-          $('loading-message').textContent = 'Preparing the ocean and airports…';
+          $('loading-message').textContent = 'Raising Open Sky Isle…';
           if (cityRoot?.parent) cityRoot.parent.remove(cityRoot);
           cityRoot = null;
           createOpenCityWorld();
@@ -3107,24 +3125,6 @@ function decimateVehicleMeshes(root, cellSize) {
   });
   if (before) console.info('Decimated vehicle model:', Math.round(before), '->', Math.round(after), 'triangles');
   return root;
-}
-// The map's tree and hedge meshes carry about 800k triangles. Welding them onto
-// a small grid keeps the same silhouettes and materials for a fraction of the
-// vertex load, which is what makes the streets run at a steady frame rate.
-function decimateCityVegetation(cellSize) {
-  if (!(cellSize > 0)) return;
-  let before = 0, after = 0;
-  for (const chunk of cityVegetationChunks) {
-    const mesh = chunk.mesh;
-    const geometry = mesh?.geometry;
-    if (!geometry) continue;
-    const triangles = (geometry.index ? geometry.index.count : (geometry.attributes.position?.count || 0)) / 3;
-    before += triangles;
-    const simplified = simplifyGeometryWithMeshopt(geometry, 0.45, 0.02) || decimateGeometryByGrid(geometry, cellSize);
-    if (simplified !== geometry) mesh.geometry = simplified;
-    after += (simplified.index ? simplified.index.count : (simplified.attributes.position?.count || 0)) / 3;
-  }
-  if (before) console.info('Decimated city vegetation:', Math.round(before), '->', Math.round(after), 'triangles');
 }
 function prepareStarterModel(source) {
 const model = source.clone(true);
@@ -4417,9 +4417,9 @@ function applyActiveGraphicsQuality() {
   scene.environment=cheap?null:skyEnvironmentTexture;
   skyUniforms.uCheap.value=cheap?1:0;
   if(citySeaMaterial?.uniforms?.uCheap) citySeaMaterial.uniforms.uCheap.value=cheap?1:0;
-  cityVegetationCullTimer=0;
   applySurfaceAnisotropy(true);
   applyQualityToSceneObjects();
+  applyCloudQuality();
   if(flightModeActive) { scene.fog.near = cheap ? 420 : 900; scene.fog.far = cheap ? 800 : 3400; }
   if(dynamicLighting) applyDynamicLighting();
   if(skyHdriUnlocked) installSkyHdri();
@@ -4920,7 +4920,7 @@ function applyDynamicLighting() {
     const cloud = cityCloudBanks[0].material;
     if (cloud?.color) {
       blendDynamicColor(cloud.color, dynamicCloudDay, dynamicCloudDusk, dynamicCloudNight, dayK, duskK, nightK);
-      cloud.emissiveIntensity = 0.32 * (0.35 + 0.65 * daylight);
+      cloud.emissiveIntensity = (cloud.userData.baseEmissive || 0.32) * (0.35 + 0.65 * daylight);
     }
   }
   const lamp = player?.userData.headlamp;
@@ -6060,8 +6060,6 @@ let cityWaterSurfaceMeshes = [];
 let cityCollisionSources = [];
 let cityCeilingSources = [];
 let cityCameraHeight = 0;
-let cityVegetationChunks = [];
-let cityVegetationCullTimer = 0;
 let cityGroundFloorY = 0;
 let cityGroundCeilingY = 0;
 let cityRespawnCooldown = 0;
@@ -7056,8 +7054,6 @@ function failCityMapLoad(error) {
   cityWallBoxGrid.clear();
   cityWallCellGrid.clear();
   cityGroundHeightCache.clear();
-  cityVegetationChunks = [];
-  cityVegetationCullTimer = 0;
   cityCameraHeight = 0;
   if (cityRoot?.parent) cityRoot.parent.remove(cityRoot);
   cityRoot = null;
@@ -7066,12 +7062,14 @@ function failCityMapLoad(error) {
 }
 
 // --- open ocean world --------------------------------------------------------
-// The old city GLB (streets, blocks, shops) is gone. The world is open sea, the
-// thirteen island strips, one large main airport and three international
-// airports, all built in code on reclaimed land or small islands.
-const OPEN_OCEAN_BOUNDS = { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
-// The runway points south at the island chain: the departure end faces open
-// water, and Palm Cay and Seal Point sit straight ahead after lift-off.
+// The old chain of island strips, reclaimed airport slabs and islets is gone.
+// The world is one massive island, Open Sky Isle, built in code: a 3 km
+// landmass with a mountain range in the north-west, coastal plains that carry
+// the downtown and every airfield, a sea inlet under the downtown bridge, and
+// forests, beaches and snow above the tree line.
+const OPEN_OCEAN_BOUNDS = { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 };
+// OPEN SKY INTL sits on the north-side coastal plain. The runway points north,
+// over the inlet and the mountains, with the downtown behind the tail.
 const MAIN_AIRPORT_SITE = { x: 60, y: 0, z: 760, heading: Math.PI };
 function prepareOpenOceanWorld() {
   cityCollisionGrid.clear();
@@ -7095,8 +7093,9 @@ function prepareOpenOceanWorld() {
   citySpawnPosition.set(0, CITY_SEA_LEVEL + 4, 700);
   citySpawnHeading = 0;
 }
-// The HUD minimap and the chart read one north-up picture. With no city map to
-// bake, paint it from the island specs and the runway rectangles.
+// The HUD minimap and the RPD charts read one north-up picture. It is painted
+// from the island height function itself (the same one the terrain mesh uses),
+// then the runways, aprons and the downtown go on top in sharp vector shapes.
 function buildOpenOceanMinimap() {
   const bounds = cityMinimapMapBounds;
   if (!bounds) return;
@@ -7109,6 +7108,54 @@ function buildOpenOceanMinimap() {
   if (!ctx) return;
   const sx = (x) => (x - bounds.minX) * scale;
   const sy = (z) => (bounds.maxZ - z) * scale;
+  ctx.fillStyle = '#143d57';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  // Terrain tile: one pixel per ~10 m cell, then stretched over the chart
+  // with smoothing. Water stays transparent so the deep sea shows through and
+  // the shallow shelf around the coast reads as lighter turquoise.
+  const res = 360;
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = res;
+  const tctx = tile.getContext('2d');
+  const img = tctx.createImageData(res, res);
+  for (let row = 0; row < res; row++) {
+    const z = bounds.maxZ - (row + 0.5) / res * spanZ;
+    for (let col = 0; col < res; col++) {
+      const x = bounds.minX + (col + 0.5) / res * spanX;
+      const h = islandHeightAt(x, z);
+      const i = (row * res + col) * 4;
+      if (h < CITY_SEA_LEVEL - 0.05) {
+        const shelf = 1 - Math.min(1, (CITY_SEA_LEVEL - h) / 7.5);
+        if (shelf > 0.04) {
+          img.data[i] = 26 + (38 - 26) * shelf;
+          img.data[i + 1] = 76 + (128 - 76) * shelf;
+          img.data[i + 2] = 94 + (138 - 94) * shelf;
+          img.data[i + 3] = Math.round(shelf * 235);
+        }
+        continue;
+      }
+      let r, g, b;
+      if (h < 2.7) { r = 216; g = 198; b = 150; }
+      else {
+        const patch = islandFbm(x * 0.004 + 2.2, z * 0.004 + 5.5, 3);
+        const grain = islandFbm(x * 0.018 + 7.1, z * 0.018 + 1.9, 2);
+        r = 96 + (patch - 0.5) * 30; g = 138 + (patch - 0.5) * 34; b = 74 + (patch - 0.5) * 14;
+        const forest = islandForestDensity(x, z) * (1 - islandSmooth(115, 170, h));
+        if (forest > 0) { r += (38 - r) * forest * 0.68; g += (66 - g) * forest * 0.68; b += (40 - b) * forest * 0.68; }
+        r += (grain - 0.5) * 16; g += (grain - 0.5) * 18; b += (grain - 0.5) * 12;
+        const rockMix = islandSmooth(85, 155, h + (grain - 0.5) * 50);
+        r += (138 - r) * rockMix; g += (128 - g) * rockMix; b += (116 - b) * rockMix;
+        const snowMix = islandSmooth(228, 262, h + (grain - 0.5) * 50);
+        r += (244 - r) * snowMix; g += (248 - g) * snowMix; b += (252 - b) * snowMix;
+      }
+      img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
+    }
+  }
+  tctx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(tile, 0, 0, canvas.width, canvas.height);
+  // Runways, aprons and the downtown sit sharp on top of the terrain.
   const polygon = (site, halfLength, halfWidth, fill) => {
     const sin = Math.sin(site.heading), cos = Math.cos(site.heading);
     ctx.fillStyle = fill;
@@ -7121,83 +7168,75 @@ function buildOpenOceanMinimap() {
     ctx.closePath();
     ctx.fill();
   };
-  ctx.fillStyle = '#1e587e';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  for (const spec of CITY_ISLAND_SPECS) {
-    // The land sits inland of the strip, so the chart paints it there.
-    const landX = spec.x + Math.cos(spec.heading) * spec.radius * 0.62;
-    const landZ = spec.z - Math.sin(spec.heading) * spec.radius * 0.62;
-    ctx.fillStyle = 'rgba(225,210,165,.95)';
-    ctx.beginPath();
-    ctx.arc(sx(landX), sy(landZ), Math.max(3, spec.radius * 0.9 * scale), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(84,120,84,.92)';
-    ctx.beginPath();
-    ctx.arc(sx(landX + Math.cos(spec.heading) * spec.radius * 0.12), sy(landZ - Math.sin(spec.heading) * spec.radius * 0.12), Math.max(2, spec.radius * 0.6 * scale), 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (const islet of cityIsletRequests) {
-    ctx.fillStyle = 'rgba(150,150,120,.9)';
-    ctx.beginPath();
-    ctx.arc(sx(islet.x), sy(islet.z), Math.max(1.4, islet.radius * 1.15 * scale), 0, Math.PI * 2);
-    ctx.fill();
-  }
   for (const airport of cityIntlAirports) {
-    polygon(airport.site, airport.halfLength, airport.halfWidth, 'rgba(196,188,160,.96)');
-    polygon(airport.site, airport.halfLength * 0.94, airport.halfWidth * 0.94, 'rgba(104,120,92,.95)');
+    polygon(airport.site, airport.halfLength, airport.halfWidth, 'rgba(158,170,152,.94)');
+    polygon({ x: airport.site.x, z: airport.site.z, heading: airport.site.heading }, airport.runway / 2 + 6, airport.width / 2, 'rgba(66,74,82,.96)');
   }
   if (cityAirport) {
     const start = cityAirport.group.position;
     const heading = cityAirport.heading;
-    // The land slab spans local x -155..35 and z -42..306 around the threshold.
+    // The grass shoulder spans local x -155..35 and z -42..306 around the threshold.
     const cx = start.x - 60 * Math.cos(heading) + 132 * Math.sin(heading);
     const cz = start.z + 60 * Math.sin(heading) + 132 * Math.cos(heading);
-    polygon({ x: cx, z: cz, heading }, 176, 98, 'rgba(196,188,160,.96)');
-    polygon({ x: cx, z: cz, heading }, 168, 90, 'rgba(104,120,92,.95)');
+    polygon({ x: cx, z: cz, heading }, 174, 96, 'rgba(158,170,152,.94)');
+    polygon({ x: start.x + Math.sin(heading) * 140, z: start.z + Math.cos(heading) * 140, heading }, CITY_AIRPORT_LENGTH / 2, CITY_AIRPORT_WIDTH / 2, 'rgba(66,74,82,.96)');
   }
   for (const site of cityLandingSites) {
-    polygon(site, (site.length || 160) / 2, Math.max(8, (site.width || 30) / 2), 'rgba(190,198,202,.95)');
+    if (!site.island) continue;
+    polygon({ x: site.x, z: site.z, heading: site.heading }, site.length / 2 + 4, site.width / 2 + 3, 'rgba(150,158,156,.95)');
+    polygon({ x: site.x, z: site.z, heading: site.heading }, site.length / 2, site.width / 2, 'rgba(62,70,78,.96)');
+  }
+  // Downtown slab and its avenues. The numbers mirror RPD's CITY grid: centre
+  // (-20, 1015), 560 x 300 m slab, 6 x 4 lots of 56 x 44 m with 14 m streets.
+  const DOWNTOWN = { x: -20, z: 1015, halfW: 280, halfD: 150, x0: -223, z0: 906, cols: 6, rows: 4, lotW: 56, lotD: 44, gap: 14 };
+  ctx.fillStyle = 'rgba(96,108,120,.95)';
+  ctx.fillRect(sx(DOWNTOWN.x - DOWNTOWN.halfW), sy(DOWNTOWN.z + DOWNTOWN.halfD), DOWNTOWN.halfW * 2 * scale, DOWNTOWN.halfD * 2 * scale);
+  ctx.strokeStyle = 'rgba(214,202,142,.6)';
+  ctx.lineWidth = Math.max(1, 7 * scale);
+  for (let i = 1; i < DOWNTOWN.cols; i++) {
+    const wx = DOWNTOWN.x0 + i * DOWNTOWN.lotW + (i - 0.5) * DOWNTOWN.gap;
+    ctx.beginPath(); ctx.moveTo(sx(wx), sy(DOWNTOWN.z + DOWNTOWN.halfD)); ctx.lineTo(sx(wx), sy(DOWNTOWN.z - DOWNTOWN.halfD)); ctx.stroke();
+  }
+  for (let j = 1; j < DOWNTOWN.rows; j++) {
+    const wz = DOWNTOWN.z0 + j * DOWNTOWN.lotD + (j - 0.5) * DOWNTOWN.gap;
+    ctx.beginPath(); ctx.moveTo(sx(DOWNTOWN.x - DOWNTOWN.halfW), sy(wz)); ctx.lineTo(sx(DOWNTOWN.x + DOWNTOWN.halfW), sy(wz)); ctx.stroke();
   }
   cityMinimapMap = canvas;
   cityMinimapTimer = 0;
-  console.info('Prepared open ocean minimap:', { width: canvas.width, height: canvas.height });
+  console.info('Prepared Open Sky Isle map:', { width: canvas.width, height: canvas.height });
 }
+
 function createOpenCityWorld() {
   if (cityWorldReady || cityWorldLoading) return;
   cityWorldLoading = true;
   cityWorldGeneration++;
-  // A rebuilt world gets a fresh archipelago.
+  // A rebuilt world gets a fresh island.
   cityIslands.length = 0;
   cityIntlAirports.length = 0;
   cityLandingSites.length = 0;
   cityIslandBeacons.length = 0;
-  cityIslets.length = 0;
   cityWindsocks.length = 0;
   cityLandFields.length = 0;
-  cityIsletRequests.length = 0;
-  cityIslandLandformsLoaded.length = 0;
   citySuppliedPlacements.length = 0;
   staticRegions.clear();
   staticCollapseBuckets.clear();
   citySeaGroup = null;
   cityAirport = null;
   cityPlaneHome = null;
-  cityVegetationChunks = [];
-  cityVegetationCullTimer = 0;
   for (const object of [...roads, ...scenery, ...grounds]) object.visible = false;
-  $('loading-message').textContent = 'Preparing the ocean and airports…';
+  $('loading-message').textContent = 'Raising Open Sky Isle…';
   cityRoot = new THREE.Group();
   cityRoot.name = 'open_ocean_world';
   scene.add(cityRoot);
   try {
     prepareOpenOceanWorld();
-    // Sea first, then the thirteen island strips.
+    // Sea first, then the island: terrain, airstrips, forest and summit mast.
     buildCityIslands();
-    // One large main airport on its own reclaimed land in open water.
+    // OPEN SKY INTL on the coastal plain, with the downtown just to the south.
     const deckY = CITY_SEA_LEVEL + 2.6;
     cityPlaneHome = { ...MAIN_AIRPORT_SITE, y: deckY };
     buildCityAirport();
-    // Three massive reclaimed-land international airports beyond the islands.
+    // Three international airports on graded plains of the same island.
     buildCityInternationalAirports();
     // Fold the static supplied models (terminals, towers, hangars, parked
     // aircraft) into one merged mesh per material before the first frame.
@@ -7233,7 +7272,7 @@ function createOpenCityWorld() {
         applySurfaceAnisotropy(true);
         console.info('Open ocean world ready:', {
           airports: ['OPEN SKY INTL', ...cityIntlAirports.map((airport) => airport.name)],
-          islands: cityIslands.map((island) => island.name)
+          airstrips: cityIslands.map((island) => island.name)
         });
       } catch (extrasError) {
         console.warn('Open ocean extras could not be placed:', extrasError);
@@ -7779,21 +7818,9 @@ function updateCityMinimap(dt) {
     x: centre + (wx - focus.x) * pixelsPerUnit,
     y: centre - (wz - focus.z) * pixelsPerUnit
   });
+  // The baked island picture already paints the land; the strips go on top as
+  // bright runway lines so they are easy to line up.
   for (const island of cityIslands) {
-    // The land model sits inland of the strip, so the chart draws it there.
-    const landX = island.x + Math.cos(island.heading) * island.radius * 0.62;
-    const landZ = island.z - Math.sin(island.heading) * island.radius * 0.62;
-    const point = mapPoint(landX, landZ);
-    const radiusPx = island.radius * 0.8 * pixelsPerUnit;
-    if (point.x + radiusPx < 0 || point.y + radiusPx < 0 || point.x - radiusPx > size || point.y - radiusPx > size) continue;
-    ctx.beginPath();
-    ctx.arc(point.x, point.y, Math.max(3, radiusPx), 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(60,96,70,.95)';
-    ctx.fill();
-    ctx.lineWidth = 1.4;
-    ctx.strokeStyle = 'rgba(170,210,178,.55)';
-    ctx.stroke();
-    // Pale line for the paved strip so the runway is easy to line up.
     const sin = Math.sin(island.heading), cos = Math.cos(island.heading);
     const half = island.strip / 2 * pixelsPerUnit;
     const start = mapPoint(island.x - sin * half, island.z - cos * half);
@@ -7802,7 +7829,7 @@ function updateCityMinimap(dt) {
     ctx.moveTo(start.x, start.y);
     ctx.lineTo(end.x, end.y);
     ctx.lineWidth = Math.max(1.5, island.stripWidth * pixelsPerUnit * 0.5);
-    ctx.strokeStyle = 'rgba(226,232,228,.85)';
+    ctx.strokeStyle = 'rgba(232,238,234,.9)';
     ctx.stroke();
   }
   // International airports read as paved rectangles with their runway drawn in,
@@ -8033,7 +8060,7 @@ function updateCityMinimap(dt) {
 }
 
 // --- enroute chart -----------------------------------------------------------
-// The minimap is a tactical crop. This is the whole archipelago: every strip,
+// The minimap is a tactical crop. This is the whole island: every strip,
 // its runway heading, the active contract and the observed wind on one page,
 // opened with M and frozen while it is up so it can be read in cruise.
 let flightChartOpen = false;
@@ -8413,19 +8440,6 @@ function deinterleaveGeometry(geometry) {
   return changed ? next : geometry;
 }
 
-function updateCityVegetation(dt) {
-  if (!cityVegetationChunks.length || !player) return;
-  cityVegetationCullTimer -= dt;
-  if (cityVegetationCullTimer > 0) return;
-  cityVegetationCullTimer = 0.5;
-  const position = cityOnFoot && cityAvatar ? cityAvatar.position : player.position;
-  const vegetationDistance=GRAPHICS_QUALITY_PRESETS[graphicsQuality].vegetationDistance;
-  const maxDistanceSq = vegetationDistance * vegetationDistance;
-  for (const chunk of cityVegetationChunks) {
-    const dx=chunk.center.x-position.x,dz=chunk.center.z-position.z;
-    chunk.mesh.visible=dx*dx+dz*dz<=maxDistanceSq;
-  }
-}
 let cityStuckTimer=0;
 // Nearest standable ground for a body whose ground path keeps failing. Walks
 // outward until it finds a spot with real ground and no wall, so a car that
@@ -8449,7 +8463,6 @@ function cityRescueToGround(x, z, referenceY) {
 let cityFootStuckTimer=0;
 function updateOpenCity(dt,stats) {
   cityRespawnCooldown=Math.max(0,cityRespawnCooldown-dt);
-  updateCityVegetation(dt);
   updateCityPhoneSystems(dt);
   // Keep the room alive while walking: the parked aircraft is still published,
   // so the other pilots keep seeing it where you left it.
@@ -9795,6 +9808,22 @@ function wingPanelGeometry(span, rootChord, tipChord, thickness, sweep) {
 }
 
 function createAircraftModel(options = {}) {
+  // Real-aircraft models come first: every fleet plane (and the concept jets)
+  // has its own airframe builder in aircraft-models.js. The Visitor saucer and
+  // any id without a builder fall through to the legacy sculpted shapes below.
+  const realModel = buildRealAircraftModel({
+    ...options,
+    id: options.id || options.aircraftId || null,
+    scale: VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE,
+    glowTexture: navGlowTexture,
+    skinMaps: aircraftSkinMaps
+  });
+  if (realModel) {
+    realModel.userData.collisionHalfWidth = Math.max(CITY_PLANE_HALF_WIDTH, realModel.userData.collisionHalfWidth || 0);
+    realModel.userData.collisionHalfLength = Math.max(CITY_PLANE_HALF_LENGTH, realModel.userData.collisionHalfLength || 0);
+    realModel.userData.gearDrop = FLIGHT_VISUAL_LIFT * (CITY_PLANE_SHOW_SCALE - 1) / CITY_PLANE_SHOW_SCALE;
+    return realModel;
+  }
   const style = options.style && Object.prototype.hasOwnProperty.call(AIRCRAFT_SHAPES, options.style) ? options.style : 'prop';
   const shape = AIRCRAFT_SHAPES[style];
   const group = new THREE.Group();
@@ -10307,10 +10336,10 @@ function aircraftPaintFor(spec) {
   try {
     const custom = planeDamage?.paintFor?.(spec.id);
     if (custom && Number.isFinite(custom.color) && Number.isFinite(custom.accent)) {
-      return { color: custom.color, accent: custom.accent, livery: custom.livery ?? spec.livery, jet: spec.jet, style: spec.style };
+      return { id: spec.id, color: custom.color, accent: custom.accent, livery: custom.livery ?? spec.livery, jet: spec.jet, style: spec.style };
     }
   } catch { /* fall back to the fleet paint */ }
-  return { color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery };
+  return { id: spec.id, color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery };
 }
 function spawnCitySpecialVehicles() {
   if (!cityWorldReady) return;
@@ -10334,181 +10363,342 @@ function spawnCitySpecialVehicles() {
   }
 }
 
-// --- islands -----------------------------------------------------------------
-// The world is open sea with a chain of island airstrips and reclaimed-land
-// airports built on it. The sea is a real water level for the flight model
-// (ditching, landing checks), and every runway slab is registered as a ground
-// surface, so the same touchdown code works on every strip.
+// --- Open Sky Isle -----------------------------------------------------------
+// The world is open sea around one massive island. The sea is a real water
+// level for the flight model (ditching, landing checks), every runway slab is
+// a registered ground surface, and the island itself is a registered height
+// field, so the same touchdown code works on every strip and on the grass.
 const CITY_SEA_LEVEL = 3.16;
 const CITY_SEA_EDGE = 0.5;        // metres the sea plane overlaps the map edge
-const CITY_ISLAND_TOP = 2.5;      // default island plateau above the sea
-const CITY_ISLAND_DECK = 0.55;    // paved strip above the plateau
-// Every strip now has its own character: a wet tropical cay, a low coral atoll,
-// a high rock with a light beacon, a pine-covered point with a hangar, a dry
-// desert key with a control tower, and a dark volcanic island of ruins.
+const CITY_ISLAND_DECK = 0.55;    // paved strip above the pad
+const ISLAND_NAME = 'OPEN SKY ISLE';
+// Airfield colour themes: walls, roofs and accents for the strip buildings.
 const ISLAND_THEMES = {
-  tropical: { sand: 0xe2d2a2, grass: 0x4f7a45, rock: 0x8b8676, wall: 0xe7dfc8, roof: 0x9a5d3a, accent: 0x2f8f6b, strip: 0x4b535a, trees: 'palms' },
-  atoll:    { sand: 0xf0e6c8, grass: 0x7ea86a, rock: 0x9c9a88, wall: 0xf2ecdd, roof: 0x6d8791, accent: 0x38b6c9, strip: 0x5b6163, trees: 'palms' },
-  rocky:    { sand: 0x8f8a7d, grass: 0x5c6b52, rock: 0x6f6a61, wall: 0xb8b4a8, roof: 0x4c545c, accent: 0xd8b25a, strip: 0x4a4f55, trees: 'rocks' },
+  alpine:   { sand: 0xcfc6b0, grass: 0x4f6f4a, rock: 0x87837b, wall: 0xe6e1d5, roof: 0x5c5148, accent: 0xb5483a, strip: 0x474e55, trees: 'pines' },
   pine:     { sand: 0xb9b09a, grass: 0x33553f, rock: 0x73706a, wall: 0xdcd6c6, roof: 0x5a4632, accent: 0x9c3f32, strip: 0x424b52, trees: 'pines' },
-  desert:   { sand: 0xd9b57c, grass: 0xa78a58, rock: 0xa47f57, wall: 0xe6d7b4, roof: 0x8a6a45, accent: 0xc96b3c, strip: 0x6b5f4e, trees: 'cacti' },
-  volcanic: { sand: 0x4a4442, grass: 0x3d3a35, rock: 0x2f2c2a, wall: 0x9a9188, roof: 0x5b3a34, accent: 0xff6a3d, strip: 0x35322f, trees: 'rocks' }
+  tropical: { sand: 0xe2d2a2, grass: 0x4f7a45, rock: 0x8b8676, wall: 0xe7dfc8, roof: 0x9a5d3a, accent: 0x2f8f6b, strip: 0x4b535a, trees: 'palms' },
+  rocky:    { sand: 0x8f8a7d, grass: 0x5c6b52, rock: 0x6f6a61, wall: 0xb8b4a8, roof: 0x4c545c, accent: 0xd8b25a, strip: 0x4a4f55, trees: 'rocks' }
 };
+// Four regional airstrips sit on graded pads around the island. `elev` is the
+// pad height in world metres above the sea; the terrain is flattened to it.
 const CITY_ISLAND_SPECS = [
-  { name: 'PALM CAY',   x: -150, z: -600,  radius: 126, strip: 190, heading: Math.PI, top: 2.6, palms: 13, theme: 'tropical', landmark: 'lighthouse', lobes: 2, islets: 1 },
-  { name: 'CORAL KEY',  x: 255,  z: -720,  radius: 96,  strip: 164, heading: 0.55, top: 1.5, palms: 9,  theme: 'atoll',    landmark: 'pier',       lobes: 3, islets: 2 },
-  { name: 'GULL ROCK',  x: -430, z: -790,  radius: 114, strip: 168, heading: Math.PI / 2, top: 8.4, palms: 0, theme: 'rocky', landmark: 'beacon', hill: 16, lobes: 1, islets: 2 },
-  { name: 'SEAL POINT', x: 40,   z: -960,  radius: 146, strip: 204, heading: Math.PI, top: 3.2, palms: 4,  theme: 'pine',     landmark: 'hangar',     hill: 9, lobes: 2, islets: 1 },
-  { name: 'FAR HAVEN',  x: -310, z: -1120, radius: 112, strip: 180, heading: 0.35, top: 2.3, palms: 5,  theme: 'desert',   landmark: 'tower',      lobes: 2, islets: 2 },
-  { name: 'SUNSET KEY', x: 520,  z: -1070, radius: 134, strip: 186, heading: Math.PI - 0.3, top: 5.2, palms: 6, theme: 'volcanic', landmark: 'ruins', hill: 22, lobes: 2, islets: 1 },
-  { name: 'EMERALD CAY', x: 760,  z: -560,  radius: 118, strip: 188, heading: 0.85, top: 2.4, palms: 12, theme: 'tropical', landmark: 'pier',       lobes: 2, islets: 2 },
-  { name: 'DRIFTWOOD ISLE', x: -780, z: -520, radius: 132, strip: 196, heading: 2.35, top: 3.0, palms: 14, theme: 'pine',  landmark: 'hangar',     hill: 10, lobes: 2, islets: 2 },
-  { name: 'MIRAGE KEY', x: -1180, z: -940, radius: 128, strip: 192, heading: 0.15, top: 2.1, palms: 5,  theme: 'desert',   landmark: 'tower',      lobes: 2, islets: 2 },
-  { name: 'BASALT ROCK', x: 1180, z: -800, radius: 116, strip: 180, heading: 1.9,  top: 6.4, palms: 0,  theme: 'volcanic', landmark: 'beacon', hill: 18, lobes: 1, islets: 2 },
-  { name: 'MISTY ISLE', x: 980,  z: 120,   radius: 138, strip: 200, heading: 2.9,  top: 4.0, palms: 12, theme: 'pine',     landmark: 'lighthouse', hill: 12, lobes: 2, islets: 2 },
-  { name: 'TURTLE ATOLL', x: -1050, z: 120, radius: 100, strip: 170, heading: 0.5, top: 1.8, palms: 8,  theme: 'atoll',    landmark: 'pier',       lobes: 3, islets: 3 },
-  { name: 'SKYREEF', x: -326, z: -1560, radius: 106, strip: 178, heading: 0.9, top: 2.6, palms: 9,  theme: 'tropical', landmark: 'ruins',      lobes: 2, islets: 2 }
+  { name: 'SUNSET RIDGE', x: -390, z: -420, radius: 106, strip: 196, heading: 0.92, elev: 92, theme: 'alpine' },
+  { name: 'PINE VALLEY',  x: -455, z: 120,  radius: 100, strip: 190, heading: 2.25, elev: 12, theme: 'pine' },
+  { name: 'NORTH CAPE',   x: 60,   z: -1150, radius: 100, strip: 200, heading: Math.PI, elev: 13, theme: 'alpine' },
+  { name: 'CORAL BAY',    x: 1150, z: 380,  radius: 100, strip: 188, heading: 1.72, elev: 10, theme: 'tropical' }
 ];
-// Each strip carries a real sculpted landform (vinish.dev, CC BY 4.0) on its
-// inland shoulder. The same six files are reused for the bigger chain and each
-// file is loaded once, then cloned. The files are sized to the strip, sunk into
-// the code-built island base and stripped of their flat sea plane, so the
-// runway, the ground heights and every collision stay exactly as they are.
-const ISLAND_LANDFORMS = {
-  'PALM CAY':   { file: 'tropical-palm-island.glb' },
-  'CORAL KEY':  { file: 'coral-atoll.glb' },
-  'GULL ROCK':  { file: 'rocky-islet.glb' },
-  'SEAL POINT': { file: 'pine-lake-island.glb' },
-  'FAR HAVEN':  { file: 'desert-island-with-palm.glb' },
-  'SUNSET KEY': { file: 'volcanic-island.glb' },
-  'EMERALD CAY': { file: 'tropical-palm-island.glb' },
-  'DRIFTWOOD ISLE': { file: 'pine-lake-island.glb' },
-  'MIRAGE KEY': { file: 'desert-island-with-palm.glb' },
-  'BASALT ROCK': { file: 'rocky-islet.glb' },
-  'MISTY ISLE': { file: 'pine-lake-island.glb' },
-  'TURTLE ATOLL': { file: 'coral-atoll.glb' },
-  'SKYREEF': { file: 'tropical-palm-island.glb' }
-};
-// Every island is a supplied land model, not a shape made in code. The model is
-// fitted to its island, sunk so its waterline hides under the sea, and scanned
-// once into a height field: the ground the pilot sees is the ground the flight
-// model, the walk and the crash report all read.
-const ISLAND_LAND_SPAN = 1.3;    // model width as a multiple of the island radius
-const ISLAND_LAND_SINK = 1.1;    // metres the model's base sits under the sea
-const LAND_FIELD_CELL = 4;       // metres between height samples
+// One height field covers the whole island; its grid is sampled from the same
+// height function as the terrain mesh, so the ground the pilot sees is the
+// ground the flight model, the walk and the crash report all read.
+const LAND_FIELD_CELL = 4;       // kept for the field helpers
 const cityLandFields = [];
-const cityIsletRequests = [];
-const cityIslandLandformsLoaded = [];
-// Each landform file is fetched and parsed once; every island that uses it
-// gets a clone. The generation counter makes late model loads from a replaced
-// world drop their result instead of adding to the new one.
-const islandLandfileCache = new Map();
 let cityWorldGeneration = 0;
 function islandStripWidth(spec) {
-  return Math.min(28, Math.max(22, spec.radius * 0.26));
+  return Math.min(28, Math.max(22, spec.radius * 0.24));
 }
-// --- island bases, trees and landmarks ---------------------------------------
-// The world is open sea, so every island gets a sand-and-grass base built in
-// code. On desktop a sculpted landform model rises out of it; on phones, where
-// those heavy model files are skipped, the base, the trees and the landmark are
-// the island. The base is also a registered height field, so the water test,
-// walking, landing and crash checks all agree where the land is.
-function islandNameHash(text) {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+const ISLAND_STRIP_LAYOUT = CITY_ISLAND_SPECS.map((spec) => {
+  const stripWidth = islandStripWidth(spec);
+  const apronX = -Math.max(30, spec.radius * 0.5);
+  const padWidth = THREE.MathUtils.clamp(Math.abs(apronX) * 2 - stripWidth - 12, 30, 56);
+  const padLeft = stripWidth / 2 + 8 + padWidth + 16;
+  const padRight = stripWidth / 2 + 16;
+  return { stripWidth, apronX, padWidth, localX: (padRight - padLeft) / 2, halfW: (padLeft + padRight) / 2 + 12 };
+});
+
+// --- terrain: one height function for the mesh, the ground and the chart -----
+const ISLAND_BOUNDS = { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 };
+// The island outline is the union of a few soft ellipses: a main body and a
+// cape or plain for every airfield. Noise then roughens the whole coastline.
+const ISLAND_BLOBS = [
+  { x: 0, z: -110, rx: 1130, rz: 1130 },     // main body
+  { x: -900, z: 710, rx: 600, rz: 620 },     // west plain: Barcelona and the west coast
+  { x: 640, z: -360, rx: 520, rz: 560 },     // north-east plain: Calgary
+  { x: 900, z: 1060, rx: 580, rz: 370 },     // south-east plain: Shanghai
+  { x: 1050, z: 360, rx: 380, rz: 400 },     // east cape: Coral Bay
+  { x: -40, z: 1090, rx: 520, rz: 300 },     // south shore: the downtown beach
+  { x: 60, z: -1130, rx: 430, rz: 270 }      // north cape: North Cape strip
+];
+const ISLAND_PEAKS = [
+  { x: -760, z: -620, radius: 470, height: 300 },   // OPEN SKY PEAK, the summit
+  { x: -545, z: -815, radius: 300, height: 205 },   // the east shoulder of the range
+  { x: -260, z: -860, radius: 270, height: 175 },   // north ridge
+  { x: -580, z: 500,  radius: 190, height: 112 },   // Pine Valley hill
+  { x: -390, z: -420, radius: 330, height: 80 },    // Sunset Ridge, the strip sits on top
+  { x: 560,  z: 250,  radius: 175, height: 82 }     // east hill behind the airport
+];
+// A sea inlet runs in from the east coast and ends in a round lagoon between
+// the airport plain and the downtown. The downtown suspension bridge crosses it.
+const ISLAND_INLET = [[1700, 845], [1240, 840], [1000, 838], [700, 836], [420, 835], [250, 834], [124, 833], [-60, 832], [-190, 832], [-232, 828]];
+const ISLAND_INLET_HALF = 14;      // metres from the centre line to the water line
+const ISLAND_INLET_BANK = 16;      // bank width beyond the water line
+const ISLAND_INLET_BED = 2.42;     // bed level at the water line, just under the sea
+const ISLAND_LAGOON = { x: -266, z: 822, radius: 30 };
+const islandFlattenZones = [];
+const islandSmooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+function islandHash2(ix, iz) {
+  let h = Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263) + 0x9e3779b9;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function islandNoise2(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx), uz = fz * fz * (3 - 2 * fz);
+  const a = islandHash2(ix, iz), b = islandHash2(ix + 1, iz), c = islandHash2(ix, iz + 1), d = islandHash2(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+function islandFbm(x, z, octaves = 4) {
+  let sum = 0, amp = 0.5, norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += islandNoise2(x, z) * amp; norm += amp;
+    x = x * 2.03 + 17.1; z = z * 2.03 + 9.7; amp *= 0.5;
   }
-  return hash >>> 0;
+  return sum / norm;
 }
-function islandSeededRandom(spec, salt = 0) {
-  return seededRandom((islandNameHash(spec.name) ^ Math.imul(salt + 1, 2654435761)) >>> 0);
+function buildIslandFlattenZones() {
+  islandFlattenZones.length = 0;
+  const addRect = (x, z, heading, halfW, halfL, target, blend) => islandFlattenZones.push({ x, z, sin: Math.sin(heading), cos: Math.cos(heading), halfW, halfL, target, blend });
+  // Downtown plain: a graded coastal shelf under the city slab (slab top 5.95).
+  addRect(-20, 1015, 0, 330, 200, 5.45, 120);
+  // Main airport plain: the grass shoulder of OPEN SKY INTL spans x 25..215, z 454..802.
+  addRect(120, 628, Math.PI, 128, 206, 4.75, 100);
+  // International airports: each plateau gets its own graded plain.
+  for (const spec of CITY_INTL_AIRPORTS) addRect(spec.x, spec.z, spec.heading, 218, spec.runway / 2 + 128, 5.05, 100);
+  // Regional airstrips: the pad height is the spec elevation.
+  for (const [index, spec] of CITY_ISLAND_SPECS.entries()) {
+    const layout = ISLAND_STRIP_LAYOUT[index];
+    addRect(spec.x + Math.cos(spec.heading) * layout.localX, spec.z - Math.sin(spec.heading) * layout.localX, spec.heading, layout.halfW, spec.strip / 2 + 48, spec.elev - 0.35, 70);
+  }
 }
-function islandLandCentre(spec) {
-  return { x: spec.radius * 0.62, z: 0 };
+function islandInletDistance(x, z) {
+  let best = Infinity;
+  for (let i = 0; i < ISLAND_INLET.length - 1; i++) {
+    const ax = ISLAND_INLET[i][0], az = ISLAND_INLET[i][1], bx = ISLAND_INLET[i + 1][0], bz = ISLAND_INLET[i + 1][1];
+    const abx = bx - ax, abz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * abx + (z - az) * abz) / (abx * abx + abz * abz)));
+    const d = Math.hypot(x - (ax + abx * t), z - (az + abz * t));
+    if (d < best) best = d;
+  }
+  return best;
 }
-// An irregular coastline: a few low sine lobes, so no two islands read as a
-// perfect circle from the air.
-function islandBaseRadius(spec, angle) {
-  const seed = (islandNameHash(spec.name) % 6283) / 1000;
-  const lobes = spec.lobes || 2;
-  const shape = 1
-    + 0.12 * Math.sin(lobes * angle + seed)
-    + 0.07 * Math.sin((lobes + 1) * angle + seed * 2.3)
-    + 0.04 * Math.sin((lobes + 3) * angle + seed * 0.7);
-  return spec.radius * 0.86 * shape;
+function islandZoneWeightAt(x, z) {
+  let weight = 0;
+  for (const zone of islandFlattenZones) {
+    const dx = x - zone.x, dz = z - zone.z;
+    const lateral = dx * zone.cos - dz * zone.sin;
+    const along = dx * zone.sin + dz * zone.cos;
+    const outside = Math.max(Math.abs(lateral) - zone.halfW, Math.abs(along) - zone.halfL);
+    if (outside >= zone.blend) continue;
+    weight = Math.max(weight, 1 - islandSmooth(0, zone.blend, outside));
+  }
+  // Keep trees off the inlet banks as well as the graded pads.
+  const inlet = islandInletDistance(x, z);
+  const bankEdge = ISLAND_INLET_HALF + ISLAND_INLET_BANK;
+  if (inlet < bankEdge + 6) weight = Math.max(weight, 1 - islandSmooth(bankEdge - 2, bankEdge + 6, inlet));
+  const lagoon = Math.hypot(x - ISLAND_LAGOON.x, z - ISLAND_LAGOON.z);
+  if (lagoon < ISLAND_LAGOON.radius + 24) weight = Math.max(weight, 1 - islandSmooth(ISLAND_LAGOON.radius + 16, ISLAND_LAGOON.radius + 24, lagoon));
+  return weight;
 }
-// Local height of the code-built island base in island-group space (y = 0 is
-// the plateau top). Returns null past the shoreline; the rim slopes under the
-// sea so no island floats on the water.
-function islandBaseLocalY(spec, localX, localZ, islandTop) {
-  const centre = islandLandCentre(spec);
-  const dx = localX - centre.x, dz = localZ - centre.z;
-  const dist = Math.hypot(dx, dz);
-  const radius = islandBaseRadius(spec, Math.atan2(dz, dx));
-  const t = dist / Math.max(1, radius);
-  if (t > 1) return null;
-  if (t <= 0.66) return 0.03;
-  const k = (t - 0.66) / 0.34;
-  const smooth = k * k * (3 - 2 * k);
-  return 0.03 - (islandTop + 1.3 + 0.03) * smooth;
+function islandNaturalHeight(x, z) {
+  let inland = -Infinity;
+  for (const blob of ISLAND_BLOBS) {
+    const dx = (x - blob.x) / blob.rx, dz = (z - blob.z) / blob.rz;
+    const d = (1 - Math.sqrt(dx * dx + dz * dz)) * Math.min(blob.rx, blob.rz);
+    if (d > inland) inland = d;
+  }
+  // A rough, wobbling coastline instead of the smooth blob edge.
+  const wobble = 1 - islandSmooth(0, 520, Math.max(0, inland));
+  inland += (islandFbm(x * 0.0019 + 31.7, z * 0.0019 + 12.3, 4) - 0.5) * 132 * wobble
+    + (islandFbm(x * 0.0085 + 3.1, z * 0.0085 + 8.6, 3) - 0.5) * 38 * wobble;
+  if (inland < 0) return Math.max(-42, -0.4 + inland * 0.13);
+  // Beach, then the coastal plain, then rolling hills inland.
+  let h = islandSmooth(0, 26, inland) * 3.4 + islandSmooth(22, 185, inland) * 3.6;
+  const rolling = islandFbm(x * 0.0022 + 5.2, z * 0.0022 + 9.7, 4);
+  h += islandSmooth(150, 560, inland) * (rolling - 0.38) * 42;
+  for (const peak of ISLAND_PEAKS) {
+    const d = Math.hypot(x - peak.x, z - peak.z);
+    if (d >= peak.radius) continue;
+    const t = 1 - d / peak.radius;
+    const rise = t * t * (3 - 2 * t);
+    const grain = 0.78 + islandFbm(x * 0.0075 + peak.x * 0.01, z * 0.0075 + peak.z * 0.01, 3) * 0.44;
+    h += peak.height * Math.pow(rise, 1.55) * grain;
+  }
+  // Rolling dips never sink below the water table, so the lowland plains stay
+  // dry and the island has no stray ponds in its meadows.
+  h = Math.max(h, 4.1 - (1 - islandSmooth(50, 150, inland)) * 20);
+  return h;
 }
-function buildIslandBase(spec, island, islandTop) {
-  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.tropical;
-  const centre = islandLandCentre(spec);
-  const angles = 48;
-  const rings = [0, 0.34, 0.56, 0.66, 0.76, 0.86, 0.94, 1.0];
-  const sand = new THREE.Color(theme.sand), grass = new THREE.Color(theme.grass);
-  const seaFloor = -(islandTop + 1.3);
-  const positions = [], colors = [], indices = [];
-  const pushVertex = (x, y, z, t) => {
-    positions.push(x, y, z);
-    const color = t >= 0.88 ? sand : t <= 0.5 ? grass : grass.clone().lerp(sand, (t - 0.5) / 0.38);
-    colors.push(color.r, color.g, color.b);
-  };
-  pushVertex(centre.x, 0.03, centre.z, 0);
-  for (let ring = 1; ring < rings.length; ring++) {
-    const t = rings[ring];
-    const k = THREE.MathUtils.clamp((t - 0.66) / 0.34, 0, 1);
-    const y = 0.03 + (seaFloor - 0.03) * k * k * (3 - 2 * k);
-    for (let a = 0; a < angles; a++) {
-      const angle = (a / angles) * Math.PI * 2;
-      const radius = islandBaseRadius(spec, angle) * t;
-      pushVertex(centre.x + Math.cos(angle) * radius, y, centre.z + Math.sin(angle) * radius, t);
+function islandHeightAt(x, z) {
+  let h = islandNaturalHeight(x, z);
+  for (const zone of islandFlattenZones) {
+    const dx = x - zone.x, dz = z - zone.z;
+    const lateral = dx * zone.cos - dz * zone.sin;
+    const along = dx * zone.sin + dz * zone.cos;
+    const outside = Math.max(Math.abs(lateral) - zone.halfW, Math.abs(along) - zone.halfL);
+    if (outside >= zone.blend) continue;
+    const w = 1 - islandSmooth(0, zone.blend, outside);
+    h = h * (1 - w) + zone.target * w;
+  }
+  // The inlet and the lagoon are carved last, so their banks cut through the
+  // graded plains and the sea fills the channel under the bridge.
+  const inlet = islandInletDistance(x, z);
+  const edge = ISLAND_INLET_HALF, outer = ISLAND_INLET_HALF + ISLAND_INLET_BANK;
+  if (inlet < outer) {
+    let shape;
+    if (inlet <= edge) { const k = inlet / edge; shape = -3 + (1 - (1 - k) * (1 - k)) * (ISLAND_INLET_BED + 3); }
+    else shape = ISLAND_INLET_BED + (h - ISLAND_INLET_BED) * islandSmooth(edge, outer, inlet);
+    h = Math.min(h, shape);
+  }
+  const lagoon = Math.hypot(x - ISLAND_LAGOON.x, z - ISLAND_LAGOON.z);
+  const lagoonOuter = ISLAND_LAGOON.radius + 16;
+  if (lagoon < lagoonOuter) {
+    let shape;
+    if (lagoon <= ISLAND_LAGOON.radius) { const k = lagoon / ISLAND_LAGOON.radius; shape = -3 + (1 - (1 - k) * (1 - k)) * (ISLAND_INLET_BED + 3); }
+    else shape = ISLAND_INLET_BED + (h - ISLAND_INLET_BED) * islandSmooth(ISLAND_LAGOON.radius, lagoonOuter, lagoon);
+    h = Math.min(h, shape);
+  }
+  return h;
+}
+// Forest cover: large patches of woodland with open meadows between them.
+function islandForestDensity(x, z) {
+  return islandSmooth(0.41, 0.62, islandFbm(x * 0.0032 + 71.3, z * 0.0032 + 23.9, 3));
+}
+let terrainDetailTexture = null;
+let terrainNormalTexture = null;
+function makeTerrainDetailCanvas() {
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const rand = seededRandom(29);
+  ctx.fillStyle = '#e9e8e2';
+  ctx.fillRect(0, 0, size, size);
+  // Soft clumps of grass and dry earth.
+  for (let i = 0; i < 1500; i++) {
+    const r = 10 + rand() * 44;
+    const tone = 192 + rand() * 58 | 0;
+    ctx.fillStyle = 'rgba(' + (tone - 6) + ',' + tone + ',' + (tone - 16) + ',' + (0.06 + rand() * 0.10).toFixed(3) + ')';
+    ctx.beginPath(); ctx.arc(rand() * size, rand() * size, r, 0, Math.PI * 2); ctx.fill();
+  }
+  // Blades and grit.
+  for (let i = 0; i < 64000; i++) {
+    const tone = 148 + rand() * 107 | 0;
+    ctx.fillStyle = 'rgba(' + (tone - 10) + ',' + tone + ',' + (tone - 22) + ',0.26)';
+    ctx.fillRect(rand() * size, rand() * size, 1.4, 2 + rand() * 3.8);
+  }
+  for (let i = 0; i < 5200; i++) {
+    const tone = 118 + rand() * 62 | 0;
+    ctx.fillStyle = 'rgba(' + tone + ',' + (tone - 4) + ',' + (tone - 14) + ',0.32)';
+    ctx.fillRect(rand() * size, rand() * size, 2 + rand() * 3, 1.6 + rand() * 2);
+  }
+  return canvas;
+}
+// The island ground queries read this 8 m grid of the height function. Cells
+// under the sea are left empty so the water test sees open water there.
+function buildIslandHeightField(bounds, cell) {
+  const nx = Math.round((bounds.maxX - bounds.minX) / cell) + 1;
+  const nz = Math.round((bounds.maxZ - bounds.minZ) / cell) + 1;
+  const stepX = (bounds.maxX - bounds.minX) / (nx - 1), stepZ = (bounds.maxZ - bounds.minZ) / (nz - 1);
+  const heights = new Float32Array(nx * nz);
+  for (let iz = 0; iz < nz; iz++) {
+    const z = bounds.minZ + iz * stepZ;
+    for (let ix = 0; ix < nx; ix++) {
+      const h = islandHeightAt(bounds.minX + ix * stepX, z);
+      heights[iz * nx + ix] = h >= -0.4 ? h : NaN;
     }
   }
-  for (let a = 0; a < angles; a++) indices.push(0, 1 + (a + 1) % angles, 1 + a);
-  for (let ring = 1; ring < rings.length - 1; ring++) {
-    const inner = 1 + (ring - 1) * angles, outer = inner + angles;
-    for (let a = 0; a < angles; a++) {
-      const next = (a + 1) % angles;
-      indices.push(inner + a, inner + next, outer + a, inner + next, outer + next, outer + a);
+  cityLandFields.push({ minX: bounds.minX, minZ: bounds.minZ, nx, nz, stepX, stepZ, heights });
+  cityGroundHeightCache.clear();
+}
+function buildIslandTerrain() {
+  if (!islandFlattenZones.length) buildIslandFlattenZones();
+  if (!terrainDetailTexture) {
+    const canvas = makeTerrainDetailCanvas();
+    terrainDetailTexture = canvasTexture(canvas, { repeat: [1, 1], anisotropy: 8 });
+    terrainDetailTexture.wrapS = terrainDetailTexture.wrapT = THREE.RepeatWrapping;
+    terrainNormalTexture = normalMapFromCanvas(canvas, 1.05, 512);
+    terrainNormalTexture.wrapS = terrainNormalTexture.wrapT = THREE.RepeatWrapping;
+  }
+  const bounds = ISLAND_BOUNDS;
+  const detail = GRAPHICS_QUALITY_PRESETS[graphicsQuality].detail;
+  const step = deviceProfile.mobile ? 24 : detail >= 1 ? 12 : detail >= 0.8 ? 15 : 20;
+  const nx = Math.round((bounds.maxX - bounds.minX) / step) + 1;
+  const nz = Math.round((bounds.maxZ - bounds.minZ) / step) + 1;
+  const stepX = (bounds.maxX - bounds.minX) / (nx - 1), stepZ = (bounds.maxZ - bounds.minZ) / (nz - 1);
+  const heights = new Float32Array(nx * nz);
+  for (let iz = 0; iz < nz; iz++) {
+    const z = bounds.minZ + iz * stepZ;
+    for (let ix = 0; ix < nx; ix++) heights[iz * nx + ix] = islandHeightAt(bounds.minX + ix * stepX, z);
+  }
+  const cSand = new THREE.Color(0xe3d2a6), cSandDark = new THREE.Color(0xac9872), cMeadow = new THREE.Color(0x648244),
+cLush = new THREE.Color(0x375a32), cDry = new THREE.Color(0x868a4e), cForest = new THREE.Color(0x243f26);
+  const cRock = new THREE.Color(0x877e72), cRockDark = new THREE.Color(0x5e574f), cSnow = new THREE.Color(0xf2f6f9);
+  const c = new THREE.Color(), c2 = new THREE.Color();
+  const positions = new Float32Array(nx * nz * 3);
+  const colors = new Float32Array(nx * nz * 3);
+  const uvs = new Float32Array(nx * nz * 2);
+  for (let iz = 0; iz < nz; iz++) {
+    const z = bounds.minZ + iz * stepZ;
+    for (let ix = 0; ix < nx; ix++) {
+      const i = iz * nx + ix;
+      const h = heights[i];
+      const x = bounds.minX + ix * stepX;
+      positions[i * 3] = x; positions[i * 3 + 1] = h; positions[i * 3 + 2] = z;
+      uvs[i * 2] = x / 30; uvs[i * 2 + 1] = z / 30;
+      const hx0 = heights[iz * nx + Math.max(0, ix - 1)], hx1 = heights[iz * nx + Math.min(nx - 1, ix + 1)];
+      const hz0 = heights[Math.max(0, iz - 1) * nx + ix], hz1 = heights[Math.min(nz - 1, iz + 1) * nx + ix];
+      const slope = Math.hypot((hx1 - hx0) / (2 * stepX), (hz1 - hz0) / (2 * stepZ));
+      const patch = islandFbm(x * 0.004 + 2.2, z * 0.004 + 5.5, 3);
+      const grain = islandFbm(x * 0.021 + 9.1, z * 0.021 + 4.2, 2);
+      if (h < 0.4) c.copy(cSandDark);
+      else if (h < 2.7) { c.copy(cSand); c.lerp(cSandDark, (1 - islandSmooth(0.4, 2.7, h)) * 0.6 + (grain - 0.5) * 0.2); }
+      else {
+        c.copy(cLush).lerp(cMeadow, islandSmooth(0.3, 0.68, patch));
+        c.lerp(cDry, islandSmooth(0.55, 0.9, grain) * 0.35);
+        c.lerp(cSand, (1 - islandSmooth(2.7, 4.2, h)) * 0.7);
+        // Wet sand just above the water line reads darker than the dry beach.
+        c.multiplyScalar(0.78 + 0.22 * islandSmooth(3.25, 4.4, h));
+        const forest = islandForestDensity(x, z) * (1 - islandSmooth(115, 170, h));
+        if (forest > 0) c.lerp(cForest, forest * 0.68);
+        const rockMix = Math.max(islandSmooth(85, 155, h + (grain - 0.5) * 50), islandSmooth(0.54, 1.05, slope + (grain - 0.5) * 0.18));
+        if (rockMix > 0) { c2.copy(cRock).lerp(cRockDark, islandSmooth(0.3, 0.7, grain)); c.lerp(c2, rockMix); }
+        const snowMix = islandSmooth(228, 262, h + (grain - 0.5) * 50) * (1 - islandSmooth(0.8, 1.25, slope) * 0.85);
+        if (snowMix > 0) c.lerp(cSnow, snowMix);
+      }
+      colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+    }
+  }
+  // Only cells at or above the sea shelf are drawn: open water cells are skipped.
+  const indices = [];
+  for (let iz = 0; iz < nz - 1; iz++) {
+    for (let ix = 0; ix < nx - 1; ix++) {
+      const a = iz * nx + ix, b = a + 1, cIndex = a + nx, d = cIndex + 1;
+      if (Math.max(heights[a], heights[b], heights[cIndex], heights[d]) <= -2.5) continue;
+      indices.push(a, cIndex, b, b, cIndex, d);
     }
   }
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0, side: THREE.DoubleSide }));
-  mesh.name = 'island_base';
+  geometry.computeBoundingSphere();
+  const terrainMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true, map: terrainDetailTexture, normalMap: terrainNormalTexture,
+    normalScale: new THREE.Vector2(0.82, 0.82), roughness: 0.96, metalness: 0
+  });
+  const mesh = new THREE.Mesh(geometry, terrainMaterial);
+  mesh.name = 'island_terrain';
   mesh.receiveShadow = true;
   mesh.userData.graphicsShadowReceiver = true;
-  island.group.add(mesh);
-  island.group.updateWorldMatrix(true, true);
-  const field = buildLandHeightField(mesh, new THREE.Box3().setFromObject(mesh));
-  if (field) cityLandFields.push(field);
-  return mesh;
+  cityRoot.add(mesh);
+  buildIslandHeightField(bounds, deviceProfile.mobile ? 10 : 8);
+  console.info('Built Open Sky Isle terrain:', { vertices: nx * nz, triangles: indices.length / 3, step });
 }
-// One shared vertex-coloured material: every tree, boulder and landmark on an
-// island is merged into one mesh, so it costs one draw call per island.
-let islandSceneryMaterial = null;
-function getIslandSceneryMaterial() {
-  if (!islandSceneryMaterial) {
-    islandSceneryMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0, side: THREE.DoubleSide });
-  }
-  return islandSceneryMaterial;
-}
+// Small geometry helpers shared by the island scenery: a flat vertex colour
+// baked into a non-indexed copy, and a matrix placement into a parts list.
 function colouredGeometry(geometry, color) {
   const part = geometry.index ? geometry.toNonIndexed() : geometry.clone();
   if (part !== geometry) geometry.dispose();
@@ -10537,413 +10727,129 @@ function pushSceneryPart(parts, geometry, color, x, y, z, rx = 0, ry = 0, rz = 0
   part.applyMatrix4(sceneryMatrix);
   parts.push(part);
 }
-function palmFrondGeometry(length, width) {
-  const segments = 5;
-  const positions = [], indices = [];
-  for (let i = 0; i <= segments; i++) {
-    const t = i / segments;
-    const y = -t * t * length * 0.45;
-    const half = width * (0.15 + 0.85 * Math.sin(Math.PI * Math.min(1, t * 0.92 + 0.08))) * 0.5;
-    positions.push(-half, y, t * length, half, y, t * length);
-  }
-  for (let i = 0; i < segments; i++) {
-    const a = i * 2;
-    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-function addPalmTree(parts, random, theme, x, y, z, rotation, scale) {
-  const trunkColor = new THREE.Color(0x7a5a3a).lerp(new THREE.Color(0x5b4128), random());
-  const leafBase = new THREE.Color(theme.grass).lerp(new THREE.Color(0x2f7a3c), 0.55 + random() * 0.35);
-  const height = (5.4 + random() * 3.4) * scale;
-  const lean = (random() - 0.5) * 0.3;
-  // Trunk first, leaning from its base.
-  const trunk = colouredGeometry(new THREE.CylinderGeometry(0.17 * scale, 0.34 * scale, height, 6).translate(0, height / 2, 0), trunkColor);
-  sceneryEuler.set(0, rotation, lean);
-  sceneryQuaternion.setFromEuler(sceneryEuler);
-  sceneryPosition.set(x, y, z);
-  sceneryScale.set(1, 1, 1);
-  sceneryMatrix.compose(sceneryPosition, sceneryQuaternion, sceneryScale);
-  trunk.applyMatrix4(sceneryMatrix);
-  parts.push(trunk);
-  // Crown at the top of the leaning trunk.
-  const top = new THREE.Vector3(0, height, 0).applyQuaternion(sceneryQuaternion).add(new THREE.Vector3(x, y, z));
-  const fronds = 7;
-  for (let i = 0; i < fronds; i++) {
-    const angle = rotation + (i / fronds) * Math.PI * 2 + (random() - 0.5) * 0.35;
-    const leaf = leafBase.clone().offsetHSL(0, (random() - 0.5) * 0.08, (random() - 0.5) * 0.08);
-    const frond = colouredGeometry(palmFrondGeometry((3.5 + random() * 1.2) * scale, 1.05 * scale), leaf);
-    sceneryEuler.set(-0.18 - random() * 0.32, angle, 0);
-    sceneryQuaternion.setFromEuler(sceneryEuler);
-    sceneryPosition.copy(top);
-    sceneryScale.set(1, 1, 1);
-    sceneryMatrix.compose(sceneryPosition, sceneryQuaternion, sceneryScale);
-    frond.applyMatrix4(sceneryMatrix);
-    parts.push(frond);
-  }
-}
-function addPineTree(parts, random, theme, x, y, z, rotation, scale) {
-  const trunkColor = new THREE.Color(0x5a4029);
-  const needleBase = new THREE.Color(theme.grass).lerp(new THREE.Color(0x1f4a35), 0.4 + random() * 0.4);
-  const trunkHeight = (2.4 + random() * 1.4) * scale;
-  pushSceneryPart(parts, new THREE.CylinderGeometry(0.16 * scale, 0.3 * scale, trunkHeight, 6), trunkColor, x, y + trunkHeight / 2, z, 0, rotation, 0, 1);
-  for (let tier = 0; tier < 3; tier++) {
-    const radius = (2.5 - tier * 0.55) * scale;
-    const coneHeight = (3.1 - tier * 0.35) * scale;
-    const baseY = y + trunkHeight * 0.72 + tier * 1.45 * scale + coneHeight / 2;
-    const needle = needleBase.clone().offsetHSL(0, 0, (random() - 0.5) * 0.06);
-    pushSceneryPart(parts, new THREE.ConeGeometry(radius, coneHeight, 7), needle, x, baseY, z, 0, rotation + tier * 0.5, 0, 1);
-  }
-}
-function addCactus(parts, random, theme, x, y, z, rotation, scale) {
-  const green = new THREE.Color(0x3f7d4c).lerp(new THREE.Color(theme.grass), 0.25);
-  const height = (2.4 + random() * 2.0) * scale;
-  pushSceneryPart(parts, new THREE.CylinderGeometry(0.34 * scale, 0.44 * scale, height, 8), green, x, y + height / 2, z, 0, rotation, 0, 1);
-  const cosR = Math.cos(rotation), sinR = Math.sin(rotation);
-  const arms = 1 + Math.floor(random() * 2);
-  for (let arm = 0; arm < arms; arm++) {
-    const side = arm % 2 === 0 ? 1 : -1;
-    const armHeight = (0.95 + random() * 0.6) * scale;
-    const armY = y + height * (0.42 + 0.22 * random());
-    const reach = 0.55 * scale;
-    const ax = x + side * cosR * (reach + armHeight / 2), az = z - side * sinR * (reach + armHeight / 2);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(0.2 * scale, 0.24 * scale, armHeight, 6), green, ax, armY, az, 0, rotation, Math.PI / 2, 1);
-    const tipDistance = reach + armHeight - 0.08 * scale;
-    pushSceneryPart(parts, new THREE.CylinderGeometry(0.2 * scale, 0.22 * scale, 0.8 * scale, 6), green, x + side * cosR * tipDistance, armY + 0.38 * scale, z - side * sinR * tipDistance, 0, rotation, 0, 1);
-  }
-}
-function addBoulders(parts, random, theme, x, y, z, rotation, scale) {
-  const base = new THREE.Color(theme.rock);
-  const count = 1 + Math.floor(random() * 2.4);
-  for (let i = 0; i < count; i++) {
-    const color = base.clone().offsetHSL(0, 0, (random() - 0.5) * 0.12);
-    const sx = (0.7 + random() * 1.3) * scale, sy = (0.45 + random() * 0.7) * scale, sz = (0.7 + random() * 1.2) * scale;
-    const bx = x + (random() - 0.5) * 2.2 * scale, bz = z + (random() - 0.5) * 2.2 * scale;
-    pushSceneryPart(parts, new THREE.DodecahedronGeometry(1, 0), color, bx, y + sy * 0.45, bz, random() * 0.6, rotation + random() * 3, random() * 0.5, sx, sy, sz);
-  }
-}
-// One landmark per island, from the spec: a lighthouse, a wooden pier, a stone
-// beacon on the rock, old ruins, or the airport buildings the strip already has.
-function buildIslandLandmark(spec, island) {
-  const parts = [];
-  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.tropical;
-  const centre = islandLandCentre(spec);
-  const r = island.radius;
-  const islandTop = island.topY - CITY_SEA_LEVEL;
-  const random = islandSeededRandom(spec, 7);
-  const ground = (lx, lz) => {
-    const wx = island.x + lx * Math.cos(island.heading) + lz * Math.sin(island.heading);
-    const wz = island.z - lx * Math.sin(island.heading) + lz * Math.cos(island.heading);
-    const base = islandBaseLocalY(spec, lx, lz, islandTop);
-    const fieldY = cityLandHeightAt(wx, wz);
-    return Math.max(base === null ? 0.03 : base, fieldY === null ? -Infinity : fieldY - island.topY);
-  };
-  const stone = new THREE.Color(theme.wall), rock = new THREE.Color(theme.rock), accent = new THREE.Color(theme.accent), wood = new THREE.Color(0x8a6a45);
-  let beaconAt = null;
-  if (spec.landmark === 'lighthouse') {
-    const lx = centre.x + r * 0.46, lz = r * 0.34; const y = ground(lx, lz);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(3.4, 3.8, 1.4, 12), rock, lx, y + 0.7, lz);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(1.55, 2.35, 16, 14), stone, lx, y + 9.4, lz);
-    for (const band of [4.6, 9.0, 13.2]) {
-      const radius = 2.43 - (band - 1.4) / 16 * 0.8;
-      pushSceneryPart(parts, new THREE.CylinderGeometry(radius - 0.07, radius, 2.0, 14), accent, lx, y + band + 1.0, lz);
-    }
-    pushSceneryPart(parts, new THREE.CylinderGeometry(2.7, 2.7, 0.5, 14), new THREE.Color(theme.roof), lx, y + 17.6, lz);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(1.35, 1.35, 2.3, 12), new THREE.Color(0xbfe8f0), lx, y + 19.0, lz);
-    pushSceneryPart(parts, new THREE.ConeGeometry(1.8, 1.9, 12), accent, lx, y + 21.1, lz);
-    beaconAt = { x: lx, y: y + 22.3, z: lz, phase: island.index * 1.1 };
-  } else if (spec.landmark === 'pier') {
-    const lz = -r * 0.18;
-    const shoreX = centre.x + islandBaseRadius(spec, 0) * 0.98;
-    const deckY = -islandTop + 0.75;
-    const length = 30;
-    for (let along = 0; along < length; along += 3) {
-      pushSceneryPart(parts, new THREE.BoxGeometry(4.6, 0.22, 2.7), wood.clone().offsetHSL(0, 0, (random() - 0.5) * 0.08), shoreX - 6 + along + 1.5, deckY, lz);
-    }
-    for (let along = 0; along <= length; along += 6) {
-      for (const side of [-1, 1]) {
-        const px = shoreX - 6 + along, pz = lz + side * 2.0;
-        const depth = deckY + islandTop + 1.2;
-        pushSceneryPart(parts, new THREE.CylinderGeometry(0.18, 0.22, depth, 6), new THREE.Color(0x5d4630), px, deckY - depth / 2, pz);
-      }
-    }
-  } else if (spec.landmark === 'beacon') {
-    const lx = centre.x + r * 0.42, lz = -r * 0.36; const y = ground(lx, lz);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(2.8, 3.6, 2.6, 9), rock, lx, y + 1.3, lz);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(1.7, 2.6, 2.8, 8), rock.clone().offsetHSL(0, 0, 0.05), lx, y + 3.9, lz, 0, 0.4, 0);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(1.0, 1.6, 2.4, 8), rock.clone().offsetHSL(0, 0, 0.09), lx, y + 6.4, lz, 0, 0.9, 0);
-    pushSceneryPart(parts, new THREE.CylinderGeometry(0.18, 0.24, 5.5, 6), new THREE.Color(theme.roof), lx, y + 10.2, lz);
-    beaconAt = { x: lx, y: y + 13.1, z: lz, phase: island.index * 1.1 };
-  } else if (spec.landmark === 'ruins') {
-    const lx = centre.x + r * 0.2, lz = r * 0.36; const y = ground(lx, lz);
-    const turn = 0.2, cosT = Math.cos(turn), sinT = Math.sin(turn);
-    pushSceneryPart(parts, new THREE.BoxGeometry(15, 0.7, 11), rock, lx, y + 0.35, lz, 0, turn, 0);
-    const columnColor = stone.clone().lerp(rock, 0.4);
-    const columns = [[-5, -3.5], [-5, 0], [-5, 3.5], [5, -3.5], [5, 0], [5, 3.5]];
-    columns.forEach(([ox, oz], i) => {
-      const height = i === 5 ? 2.6 : 5.6;
-      const cx = lx + ox * cosT + oz * sinT, cz = lz - ox * sinT + oz * cosT;
-      pushSceneryPart(parts, new THREE.CylinderGeometry(0.62, 0.72, height, 9), columnColor, cx, y + 0.7 + height / 2, cz);
-    });
-    for (const ox of [-5, 5]) {
-      const cx = lx + ox * cosT, cz = lz - ox * sinT;
-      pushSceneryPart(parts, new THREE.BoxGeometry(1.5, 0.8, 8.6), rock, cx, y + 6.9, cz, 0, turn, 0);
-    }
-  }
-  if (parts.length) {
-    const merged = mergeGeometries(parts, false);
-    for (const part of parts) part.dispose();
-    if (merged) {
-      const detail = lowDetailGeometry(merged, 1200);
-      if (detail !== merged) merged.dispose();
-      const mesh = new THREE.Mesh(detail, getIslandSceneryMaterial());
-      mesh.name = 'island_landmark';
-      mesh.userData.graphicsShadowCaster = true;
-      island.group.add(mesh);
-    }
-  }
-  if (beaconAt) {
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff2b0, toneMapped: false }));
-    beacon.name = 'island_lighthouse_lamp';
-    beacon.position.set(beaconAt.x, beaconAt.y, beaconAt.z);
-    island.group.add(beacon);
-    cityIslandBeacons.push({ light: beacon, phase: beaconAt.phase });
-  }
-  console.info('Island landmark:', spec.name, spec.landmark);
-}
-function buildIslandVegetation(spec, island) {
-  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.tropical;
-  const kind = theme.trees || 'palms';
+// Two tree shapes and one boulder, each a vertex-coloured geometry rendered as
+// one InstancedMesh: the whole forest costs three draw calls.
+function buildIslandForest() {
   const detail = GRAPHICS_QUALITY_PRESETS[graphicsQuality].detail;
-  const budget = deviceProfile.mobile ? 0.55 : THREE.MathUtils.clamp(0.72 + detail * 0.34, 0.72, 1.2);
-  const random = islandSeededRandom(spec, 3);
-  const centre = islandLandCentre(spec);
-  const islandTop = island.topY - CITY_SEA_LEVEL;
-  const minX = island.stripWidth / 2 + 9;
-  const maxX = centre.x + island.radius * 0.98;
-  const parts = [];
-  const sampledGround = (lx, lz) => {
-    const base = islandBaseLocalY(spec, lx, lz, islandTop);
-    if (base === null) return null;
-    const wx = island.x + lx * Math.cos(island.heading) + lz * Math.sin(island.heading);
-    const wz = island.z - lx * Math.sin(island.heading) + lz * Math.cos(island.heading);
-    const fieldY = cityLandHeightAt(wx, wz);
-    return Math.max(base, fieldY === null ? -Infinity : fieldY - island.topY);
-  };
-  // Keep the runway corridor and both approach ends clear of trees.
-  const clearOfStrip = (lx, lz) => !(lx < island.stripWidth / 2 + 24 && Math.abs(lz) < spec.strip / 2 + 20);
-  let planted = 0, attempts = 0;
-  const treeTarget = Math.round(Math.max(4, spec.palms || 6) * budget) + 2;
-  while (planted < treeTarget && attempts < treeTarget * 18) {
-    attempts++;
-    const angle = random() * Math.PI * 2;
-    const radius = Math.sqrt(random()) * island.radius * 0.72;
-    const lx = centre.x + Math.cos(angle) * radius, lz = Math.sin(angle) * radius;
-    if (lx < minX || lx > maxX || !clearOfStrip(lx, lz)) continue;
-    const y = sampledGround(lx, lz);
-    if (y === null || y < -islandTop + 0.9) continue;
-    const rotation = random() * Math.PI * 2, scale = 0.85 + random() * 0.45;
-    if (kind === 'pines') addPineTree(parts, random, theme, lx, y - 0.1, lz, rotation, scale);
-    else if (kind === 'cacti') addCactus(parts, random, theme, lx, y - 0.1, lz, rotation, scale);
-    else addPalmTree(parts, random, theme, lx, y - 0.1, lz, rotation, scale);
-    planted++;
-  }
-  // Boulders and low rock fill the rest of the land.
-  const rockTarget = Math.round((kind === 'rocks' ? 12 : 6) * budget);
-  let rocksPlanted = 0;
-  attempts = 0;
-  while (rocksPlanted < rockTarget && attempts < rockTarget * 12) {
-    attempts++;
-    const angle = random() * Math.PI * 2;
-    const radius = Math.sqrt(random()) * island.radius * 0.78;
-    const lx = centre.x + Math.cos(angle) * radius, lz = Math.sin(angle) * radius;
-    if (lx < minX || lx > maxX || !clearOfStrip(lx, lz)) continue;
-    const y = sampledGround(lx, lz);
-    if (y === null || y < -islandTop + 0.5) continue;
-    addBoulders(parts, random, theme, lx, y - 0.1, lz, random() * Math.PI * 2, 0.8 + random() * 0.7);
-    rocksPlanted++;
-  }
-  if (parts.length) {
-    const merged = mergeGeometries(parts, false);
-    for (const part of parts) part.dispose();
-    if (merged) {
-      const detail = lowDetailGeometry(merged, 900);
-      if (detail !== merged) merged.dispose();
-      const mesh = new THREE.Mesh(detail, getIslandSceneryMaterial());
-      mesh.name = 'island_vegetation';
-      mesh.userData.graphicsShadowCaster = true;
-      island.group.add(mesh);
+  const budget = deviceProfile.mobile ? 0.4 : THREE.MathUtils.clamp(0.6 + detail * 0.45, 0.6, 1.15);
+  let seed = 0x51a7c0de;
+  const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const bounds = ISLAND_BOUNDS;
+  const coniferParts = [];
+  pushSceneryPart(coniferParts, new THREE.CylinderGeometry(0.34, 0.52, 2.6, 6, 1, true), new THREE.Color(0x5a422e), 0, 1.3, 0);
+  const coniferTones = [0x2a5034, 0x315c3a, 0x38673f, 0x427347];
+  [[3.1, 3.4, 3.3], [2.45, 3.1, 5.5], [1.8, 2.8, 7.5], [1.1, 2.4, 9.3]].forEach(([radius, height, y], tier) => {
+    pushSceneryPart(coniferParts, new THREE.ConeGeometry(radius, height, 6, 1, true), new THREE.Color(coniferTones[tier]), 0, y, 0);
+  });
+  const coniferGeometry = mergeGeometries(coniferParts, false);
+  for (const part of coniferParts) part.dispose();
+  const broadleafParts = [];
+  pushSceneryPart(broadleafParts, new THREE.CylinderGeometry(0.42, 0.66, 3.4, 6, 1, true), new THREE.Color(0x6a5138), 0, 1.7, 0);
+  const leafTones = [0x4e7d3c, 0x5b8c42, 0x6a9a49, 0x5a8a3f, 0x467636];
+  [[0, 5.2, 0, 3.5], [1.9, 4.3, 0.7, 2.7], [-1.8, 4.5, -0.6, 2.6], [0.2, 4.2, -2.0, 2.4], [-0.4, 6.2, 0.5, 2.3]].forEach(([bx, by, bz, br], i) => {
+    pushSceneryPart(broadleafParts, new THREE.IcosahedronGeometry(br, 0), new THREE.Color(leafTones[i % leafTones.length]), bx, by, bz, random() * 0.6, random() * 3, random() * 0.5, 1.05, 0.88, 1.05);
+  });
+  const broadleafGeometry = mergeGeometries(broadleafParts, false);
+  for (const part of broadleafParts) part.dispose();
+  const rockGeometry = colouredGeometry(new THREE.DodecahedronGeometry(1, 0), new THREE.Color(0x8a857c));
+  const conifers = [], broadleaves = [], boulders = [];
+  const planted = (list, x, z, h, scale, tint) => list.push({
+    x, y: h - 0.25, z, rot: random() * Math.PI * 2, sx: scale, sy: scale, sz: scale,
+    r: tint, g: tint * (0.97 + random() * 0.06), b: tint * 0.95
+  });
+  const targets = [
+    { kind: 'conifer', list: conifers, count: Math.round(1150 * budget), tries: 11000 },
+    { kind: 'broadleaf', list: broadleaves, count: Math.round(620 * budget), tries: 4600 },
+    { kind: 'rock', list: boulders, count: Math.round(170 * budget), tries: 3000 }
+  ];
+  for (const target of targets) {
+    let placed = 0, tries = 0;
+    while (placed < target.count && tries < target.tries) {
+      tries++;
+      const x = bounds.minX + random() * (bounds.maxX - bounds.minX);
+      const z = bounds.minZ + random() * (bounds.maxZ - bounds.minZ);
+      const h = islandHeightAt(x, z);
+      if (h < 3.9) continue;
+      if (islandZoneWeightAt(x, z) > 0.02) continue;
+      const slope = Math.hypot(islandHeightAt(x + 3, z) - islandHeightAt(x - 3, z), islandHeightAt(x, z + 3) - islandHeightAt(x, z - 3)) / 6;
+      if (target.kind === 'rock') {
+        if (h > 250) continue;
+        if (slope < 0.42 && h < 150) continue;
+        if (islandForestDensity(x, z) > 0.5 && h < 140) continue;
+        const size = 1.4 + random() * random() * 4.4;
+        boulders.push({ x, y: h - size * 0.28, z, rot: random() * Math.PI * 2, sx: size, sy: size * (0.55 + random() * 0.4), sz: size * (0.7 + random() * 0.4), r: 0.8 + random() * 0.3, g: 0.8 + random() * 0.28, b: 0.78 + random() * 0.26 });
+        placed++; continue;
+      }
+      const density = islandForestDensity(x, z);
+      if (target.kind === 'conifer') {
+        if (density < 0.18 || h < 10 || h > 180 || slope > 0.8) continue;
+        planted(conifers, x, z, h, 0.85 + random() * 0.95, 0.82 + random() * 0.3);
+      } else {
+        // Broadleaf woods prefer the lowlands and thin out into the meadows.
+        if (density < 0.16 && random() < 0.78) continue;
+        if (density < 0.34 && random() < 0.35) continue;
+        if (h < 4.4 || h > 96 || slope > 0.6) continue;
+        planted(broadleaves, x, z, h, 0.78 + random() * 0.72, 0.84 + random() * 0.3);
+      }
+      placed++;
     }
   }
-  console.info('Island trees:', spec.name, planted, kind, '+ boulders', rocksPlanted);
+  const treeMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
+  const rockMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.97, metalness: 0 });
+  const addInstanced = (geometry, material, items, name) => {
+    if (!geometry || !items.length) return null;
+    const mesh = new THREE.InstancedMesh(geometry, material, items.length);
+    mesh.name = name;
+    const matrix = new THREE.Matrix4(), quat = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3(), euler = new THREE.Euler(), tint = new THREE.Color();
+    items.forEach((item, i) => {
+      euler.set(0, item.rot, 0); quat.setFromEuler(euler);
+      pos.set(item.x, item.y, item.z);
+      scl.set(item.sx, item.sy, item.sz);
+      matrix.compose(pos, quat, scl);
+      mesh.setMatrixAt(i, matrix);
+      tint.setRGB(item.r, item.g, item.b);
+      mesh.setColorAt(i, tint);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
+    cityRoot.add(mesh);
+    return mesh;
+  };
+  addInstanced(coniferGeometry, treeMaterial, conifers, 'island_conifers');
+  addInstanced(broadleafGeometry, treeMaterial, broadleaves, 'island_broadleaves');
+  addInstanced(rockGeometry, rockMaterial, boulders, 'island_boulders');
+  console.info('Open Sky Isle forest:', { conifers: conifers.length, broadleaves: broadleaves.length, boulders: boulders.length });
 }
-function buildIslandDetails(spec, island) {
-  if (island.detailsBuilt) return;
-  island.detailsBuilt = true;
-  try { buildIslandLandmark(spec, island); } catch (error) { console.warn('Island landmark failed:', spec.name, error); }
-  try { buildIslandVegetation(spec, island); } catch (error) { console.warn('Island trees failed:', spec.name, error); }
-  flagStaticGroup(island.group, island.regionKey);
-  collapseStaticWorld();
-}
-// The supplied island is the land. Its flat sea disc is dropped, because the game
-// already draws one sea at one level, and the model is turned so the strip runs
-// along its coast with the island rising behind the runway.
-function loadIslandLandfile(file) {
-  if (!islandLandfileCache.has(file)) {
-    islandLandfileCache.set(file, loadModelFile('./assets/models/' + file).then((gltf) => {
-      const source = gltf.scene;
-      const seaNodes = [];
-      source.traverse((node) => {
-        if (/_Sea$/i.test(node.name || '')) seaNodes.push(node);
-        if (!node.isMesh) return;
-        node.castShadow = false;
-        node.receiveShadow = true;
-        for (const material of (Array.isArray(node.material) ? node.material : [node.material])) {
-          if (!material) continue;
-          material.envMapIntensity = 0.55;
-          if (typeof material.roughness === 'number') material.roughness = Math.min(1, material.roughness * 1.08);
-        }
-      });
-      for (const node of seaNodes) node.removeFromParent();
-      sharpenModelTextures(source);
-      return source;
-    }));
+// A red-and-white radio mast on the summit gives the peak a landmark that can
+// be seen from every airfield, and its lamp joins the nightly beacon blink.
+function buildIslandPeakMast() {
+  const peak = ISLAND_PEAKS[0];
+  const group = new THREE.Group();
+  group.name = 'island_peak_mast';
+  group.position.set(peak.x + 6, islandHeightAt(peak.x + 6, peak.z - 4) - 0.5, peak.z - 4);
+  const red = new THREE.MeshStandardMaterial({ color: 0xc8452f, roughness: 0.62, metalness: 0.2 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xe8ecef, roughness: 0.5, metalness: 0.25 });
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 5.6, 3.4, 10), material(0x8b857c, 0.9, 0.02));
+  base.position.y = 1.4; group.add(base);
+  for (let tier = 0; tier < 6; tier++) {
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(1.15 - tier * 0.13, 1.28 - tier * 0.13, 7, 8), tier % 2 ? white : red);
+    mast.position.y = 4.4 + tier * 7; group.add(mast);
+    if (tier < 5) {
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(2.4 - tier * 0.28, 2.4 - tier * 0.28, 0.4, 10), white);
+      ring.position.y = 7.9 + tier * 7; group.add(ring);
+    }
   }
-  return islandLandfileCache.get(file);
-}
-function loadCityIslandLand(spec, island) {
-  // Phones skip the heavy supplied land models; the code-built island base,
-  // the trees and the landmark are the island there.
-  if (deviceProfile.mobile) { buildIslandDetails(spec, island); return; }
-  const entry = ISLAND_LANDFORMS[spec.name];
-  if (!entry) { buildIslandDetails(spec, island); return; }
-  const generation = cityWorldGeneration;
-  Promise.all([loadIslandLandfile(entry.file), meshoptReady]).then(([source]) => {
-    if (generation !== cityWorldGeneration || !cityIslands.includes(island)) return;
-    adaptSuspendUntil = performance.now() + 2000;
-    const model = source.clone(true);
-    model.name = 'island_land_glb';
-    // The landform models reach 60k triangles; 2200 for the whole landform keeps the
-    // silhouette and the beach line while cutting about 60% of the triangles.
-    simplifyModelGeometry(model, 2200);
-    flagStaticModel(model, island.regionKey, true);
-    model.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(model);
-    if (box.isEmpty()) return;
-    const span = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
-    const scale = (spec.radius * ISLAND_LAND_SPAN) / Math.max(1, span);
-    model.scale.setScalar(scale);
-    model.updateMatrixWorld(true);
-    box.setFromObject(model);
-    const centre = box.getCenter(new THREE.Vector3());
-    model.position.set(
-      -centre.x,
-      (CITY_SEA_LEVEL - island.topY) - ISLAND_LAND_SINK - box.min.y,
-      -centre.z
-    );
-    const pivot = new THREE.Group();
-    pivot.name = 'island_land';
-    // Inland, on the side away from the apron, so the strip keeps its open
-    // approach and the island fills the view behind it.
-    pivot.position.set(spec.radius * 0.62, 0, 0);
-    pivot.rotation.y = island.index * 1.37;
-    pivot.add(model);
-    island.group.add(pivot);
-    staticRegions.get(island.regionKey)?.objects.add(pivot);
-    island.group.updateWorldMatrix(true, true);
-    const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
-    if (field) cityLandFields.push(field);
-    cityGroundHeightCache.clear();
-    if (!cityIslandLandformsLoaded.includes(entry.file)) cityIslandLandformsLoaded.push(entry.file);
-    buildIslandDetails(spec, island);
-    collapseStaticWorld();
-    console.info('Island land supplied by the model pack:', spec.name, entry.file);
-  }).catch((error) => {
-    if (generation !== cityWorldGeneration) return;
-    console.warn('Island land unavailable:', spec.name, entry.file, error);
-    buildIslandDetails(spec, island);
-  });
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.9, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff2b0, toneMapped: false }));
+  lamp.name = 'island_lighthouse_lamp';
+  lamp.position.y = 46.8;
+  group.add(lamp);
+  cityRoot.add(group);
+  cityIslandBeacons.push({ light: lamp, phase: 0.4 });
 }
 
-// One pass over a model's triangles fills a height grid. Ray-casting a model of
-// a hundred thousand triangles for every ground query would stall the game, so
-// the land is sampled once at build time and every later query is a bilinear
-// lookup in that grid.
-function buildLandHeightField(root, bounds) {
-  if (!root || !bounds || bounds.isEmpty()) return null;
-  const spanX = Math.max(LAND_FIELD_CELL, bounds.max.x - bounds.min.x);
-  const spanZ = Math.max(LAND_FIELD_CELL, bounds.max.z - bounds.min.z);
-  const nx = Math.min(256, Math.ceil(spanX / LAND_FIELD_CELL) + 1);
-  const nz = Math.min(256, Math.ceil(spanZ / LAND_FIELD_CELL) + 1);
-  const stepX = spanX / (nx - 1), stepZ = spanZ / (nz - 1);
-  const heights = new Float32Array(nx * nz).fill(NaN);
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-  root.updateWorldMatrix(true, true);
-  root.traverse((node) => {
-    const position = node.isMesh && node.geometry ? node.geometry.getAttribute('position') : null;
-    if (!position) return;
-    const index = node.geometry.getIndex();
-    const count = index ? index.count : position.count;
-    for (let corner = 0; corner + 2 < count; corner += 3) {
-      const i0 = index ? index.getX(corner) : corner;
-      const i1 = index ? index.getX(corner + 1) : corner + 1;
-      const i2 = index ? index.getX(corner + 2) : corner + 2;
-      a.fromBufferAttribute(position, i0).applyMatrix4(node.matrixWorld);
-      b.fromBufferAttribute(position, i1).applyMatrix4(node.matrixWorld);
-      c.fromBufferAttribute(position, i2).applyMatrix4(node.matrixWorld);
-      // Twice the signed area of the triangle in plan view. A wall has no area
-      // from above and cannot carry ground.
-      const area = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
-      if (Math.abs(area) < 1e-7) continue;
-      const lowX = Math.max(bounds.min.x, Math.min(a.x, b.x, c.x));
-      const highX = Math.min(bounds.max.x, Math.max(a.x, b.x, c.x));
-      const lowZ = Math.max(bounds.min.z, Math.min(a.z, b.z, c.z));
-      const highZ = Math.min(bounds.max.z, Math.max(a.z, b.z, c.z));
-      if (lowX > highX || lowZ > highZ) continue;
-      const gx0 = Math.max(0, Math.floor((lowX - bounds.min.x) / stepX));
-      const gx1 = Math.min(nx - 1, Math.ceil((highX - bounds.min.x) / stepX));
-      const gz0 = Math.max(0, Math.floor((lowZ - bounds.min.z) / stepZ));
-      const gz1 = Math.min(nz - 1, Math.ceil((highZ - bounds.min.z) / stepZ));
-      for (let gz = gz0; gz <= gz1; gz++) {
-        const pz = bounds.min.z + gz * stepZ;
-        for (let gx = gx0; gx <= gx1; gx++) {
-          const px = bounds.min.x + gx * stepX;
-          const wa = ((b.z - c.z) * (px - c.x) + (c.x - b.x) * (pz - c.z)) / area;
-          const wb = ((c.z - a.z) * (px - c.x) + (a.x - c.x) * (pz - c.z)) / area;
-          if (wa < -0.002 || wb < -0.002 || wa + wb > 1.002) continue;
-          const y = wa * a.y + wb * b.y + (1 - wa - wb) * c.y;
-          const slot = gz * nx + gx;
-          if (!(heights[slot] >= y)) heights[slot] = y;
-        }
-      }
-    }
-  });
-  // A cell between two meshes can stay empty; it takes its best neighbour so a
-  // seam does not read as a hole in the island.
-  for (let pass = 0; pass < 2; pass++) {
-    for (let gz = 0; gz < nz; gz++) {
-      for (let gx = 0; gx < nx; gx++) {
-        const slot = gz * nx + gx;
-        if (!Number.isNaN(heights[slot])) continue;
-        let best = NaN;
-        for (let oz = -1; oz <= 1; oz++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            const sx = gx + ox, sz = gz + oz;
-            if (sx < 0 || sz < 0 || sx >= nx || sz >= nz) continue;
-            const value = heights[sz * nx + sx];
-            if (!Number.isNaN(value) && !(value <= best)) best = value;
-          }
-        }
-        if (!Number.isNaN(best)) heights[slot] = best;
-      }
-    }
-  }
-  return { minX: bounds.min.x, minZ: bounds.min.z, nx, nz, stepX, stepZ, heights };
-}
 function sampleLandField(field, x, z) {
   const fx = (x - field.minX) / field.stepX;
   const fz = (z - field.minZ) / field.stepZ;
@@ -11003,14 +10909,22 @@ function islandPalette(themeName = 'tropical') {
   return palette;
 }
 const cityIslands = [];
-const cityIslets = [];
 const cityLandingSites = [];
 const cityIslandBeacons = [];
 const cityWindsocks = [];
 let cityCloudGroup = null;
 let cityCloudBounds = null;
 let cityCloudHaze = 0;
-const cityCloudBanks = [];
+var cityCloudBanks = [];
+var cityCloudMaterialSoft = null, cityCloudMaterialSolid = null;
+// The cloud look follows the live quality tier: blended, soft-edged puffs on
+// HIGH, MAX and desktop MEDIUM; solid fogged puffs on LOW and phones on MEDIUM.
+function applyCloudQuality() {
+  if (!cityCloudBanks.length || !cityCloudMaterialSoft || !cityCloudMaterialSolid) return;
+  const soft = graphicsQuality === 'high' || graphicsQuality === 'max' || (graphicsQuality === 'medium' && !deviceProfile.mobile);
+  const pick = soft ? cityCloudMaterialSoft : cityCloudMaterialSolid;
+  for (const mesh of cityCloudBanks) mesh.material = pick;
+}
 let papiUnit = null;
 let papiState = null;
 // Visited strips persist, so the 250-credit landing reward is a one-off per
@@ -11028,9 +10942,6 @@ function saveCityIslandVisits() {
 }
 let citySeaGroup = null;
 let citySeaMaterial = null;
-// Ring slots for shallow water and the foam line: one for every island first,
-// then the largest islets. Kept small so the water shader stays cheap on phones.
-const SEA_ISLAND_RING_SLOTS = 24;
 function buildCitySea() {
   if (citySeaGroup) return;
   const bounds = cityMinimapMapBounds;
@@ -11048,8 +10959,6 @@ function buildCitySea() {
   // swell, and a broken white foam ring laps at every shore. One material
   // paints all four ocean quadrants, and the sky and fog uniforms are copied
   // from the live sky every frame so sunset and night reach the water too.
-  const islandUniforms = [];
-  for (let slot = 0; slot < SEA_ISLAND_RING_SLOTS; slot++) islandUniforms.push(new THREE.Vector4(0, 0, 0, 0));
   citySeaMaterial = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -11072,7 +10981,6 @@ function buildCitySea() {
       uFogColor: { value: new THREE.Color(0xb9d4e1) },
       uFogNear: { value: 320 },
       uFogFar: { value: 1500 },
-      uIslands: { value: islandUniforms },
       uNormalTex: { value: waterNormalTexture }
     },
     vertexShader: `
@@ -11104,7 +11012,6 @@ function buildCitySea() {
       uniform vec3 uFogColor;
       uniform float uFogNear;
       uniform float uFogFar;
-      uniform vec4 uIslands[24];
       uniform sampler2D uNormalTex;
       varying vec3 vWorldPos;
       void main() {
@@ -11139,48 +11046,32 @@ function buildCitySea() {
         vec3 N = normalize(vec3(-g.x * 1.9, 1.0, -g.y * 1.9));
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 sunDir = normalize(uSunDir);
-        // Shallow water and a lapping foam ring around every island.
+        // Shallow water and a lapping surf line around the island and its
+        // inlet. The mask is baked once from the terrain height field: R is the
+        // turquoise shelf, G the surf band. All quality levels sample it, so
+        // the whole coast costs one texture fetch instead of a loop over rings.
         float shore = 0.0;
         float foam = 0.0;
-        if (uCheap > 0.5) {
-          // LOW: the shore and foam bands come from a mask baked once around
-          // the islands, so open water costs one texture fetch instead of a
-          // 24-slot loop with trigonometry.
-          if (uShoreReady > 0.5) {
-            vec2 muv = (vWorldPos.xz - uMapOrigin) * uMapScale;
-            if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
-              vec4 shoreMask = texture2D(uShoreMap, muv);
-              shore = shoreMask.r;
-              foam = shoreMask.g;
-            }
+        if (uShoreReady > 0.5) {
+          vec2 muv = (vWorldPos.xz - uMapOrigin) * uMapScale;
+          if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+            vec4 shoreMask = texture2D(uShoreMap, muv);
+            shore = shoreMask.r;
+            foam = shoreMask.g;
           }
-        } else if (camDist < 2600.0) {
-          // Only islands close to this fragment are evaluated: the shoreline
-          // wobble needs an atan and three sines per slot, so open-water pixels
-          // and far-away slots skip the whole calculation.
-          for (int i = 0; i < 24; i++) {
-            vec4 isl = uIslands[i];
-            if (isl.z > 1.0) {
-              vec2 dv = vWorldPos.xz - isl.xy;
-              float reach = isl.z * 2.4;
-              float dd2 = dot(dv, dv);
-              if (dd2 < reach * reach) {
-                float dd = sqrt(dd2);
-                float ang = atan(dv.y, dv.x);
-                // A gently wobbling shoreline keeps the lagoon from reading as a
-                // perfect circle stamped around each island.
-                float wobble = 1.0 + 0.055 * sin(ang * 3.0 + isl.z * 0.07) + 0.028 * sin(ang * 7.0 - isl.z * 0.13);
-                float rel = dd / (isl.z * wobble);
-                shore = max(shore, 1.0 - smoothstep(0.86, 1.9, rel));
-                // A thin, broken line of foam right at the beach instead of a wide
-                // white slab around the whole island.
-                float band = smoothstep(0.982, 1.02, rel) * (1.0 - smoothstep(1.045, 1.16, rel));
-                float ripple = 0.5 + 0.5 * sin(rel * 46.0 + sin(ang * 9.0 + t * 0.8) * 2.2 - t * 1.6);
-                float breakup = 0.62 + 0.38 * sin(ang * 23.0 + rel * 17.0 - t * 2.1);
-                foam = max(foam, band * smoothstep(0.5, 0.9, ripple * breakup + shore * 0.12));
-              }
-            }
-          }
+        }
+        // Animated breakers: the surf band rolls toward the beach and breaks
+        // into patches along the shore instead of a flat painted stripe.
+        if (foam > 0.01) {
+          float breaker = 0.5 + 0.5 * sin(p.x * 0.085 + p.y * 0.062 + t * 1.7 + sin(p.y * 0.17 - p.x * 0.11 - t * 0.9) * 2.2);
+          float surfPatch = 0.5 + 0.5 * sin(p.x * 0.021 - p.y * 0.017 + 1.3);
+          foam *= smoothstep(0.18, 0.78, breaker * (0.55 + 0.45 * surfPatch) + 0.12);
+        }
+        // Lace: fine wavelets break the surf band into a web of foam instead
+        // of one smooth ribbon. LOW keeps the plain band.
+        if (uCheap < 0.5 && foam > 0.001) {
+          float lace = sin(p.x * 0.41 + p.y * 0.27 - t * 1.7) * sin(p.y * 0.59 - p.x * 0.23 + t * 1.15);
+          foam *= clamp(0.72 + 0.30 * lace, 0.0, 1.0);
         }
         float ndv = max(dot(N, V), 0.0);
         float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
@@ -11199,7 +11090,17 @@ function buildCitySea() {
         float dim = 1.0 - uNight * 0.72;
         // Broad depth bands keep open water alive between the islands.
         float swell = 0.5 + 0.5 * sin(p.x * 0.0052 + p.y * 0.0071 + 1.3) * sin(p.y * 0.0034 - p.x * 0.0043);
-        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.45) * 0.62 + 0.05, 0.0, 1.0));
+        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.4) * 0.66 + 0.05, 0.0, 1.0));
+        if (uCheap < 0.5) {
+          // Reefs and sea-grass banks dapple the turquoise shelf, and sparse
+          // whitecaps pick out the wind on the open swell. Both fade with
+          // distance so they cannot shimmer near the horizon.
+          float nearDetail = 1.0 - smoothstep(900.0, 2200.0, camDist);
+          float reef = 0.5 + 0.5 * sin(p.x * 0.031 + sin(p.y * 0.027 + t * 0.06) * 2.1) * sin(p.y * 0.043 + p.x * 0.011 - t * 0.05);
+          body = mix(body, vec3(0.06, 0.48, 0.44), reef * smoothstep(0.35, 0.9, shore) * 0.34 * nearDetail);
+          float cap = smoothstep(0.74, 0.96, swell) * smoothstep(0.5, 0.86, 0.5 + 0.5 * sin(p.x * 0.092 + p.y * 0.071 + t * 0.8) * sin(p.y * 0.033 - p.x * 0.018 + 1.7));
+          body = mix(body, uFoam, cap * 0.30 * (1.0 - shore * 0.8) * nearDetail);
+        }
         body *= dim * (0.58 + 0.38 * max(sunDir.y, 0.0)) * (0.92 + 0.14 * swell);
         // Wave faces turned to the sun pick up a little light, the backs stay deep.
         body *= 0.9 + 0.22 * clamp(dot(N, sunDir) * 1.15, 0.0, 1.0);
@@ -11209,7 +11110,7 @@ function buildCitySea() {
         float spec = pow(nh, 80.0) * 0.42;
         if (uCheap < 0.5) spec += pow(nh, 420.0) * 2.6 + pow(nh, 1800.0) * 5.0;
         col += uSunColor * spec * uSunPower * (1.0 - farSea * 0.7);
-        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.56 * (0.35 + 0.65 * dim));
+        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.72 * (0.35 + 0.65 * dim));
         float fogF = smoothstep(uFogNear, uFogFar, camDist);
         col = mix(col, uFogColor, fogF);
         gl_FragColor = vec4(col, 1.0);
@@ -11223,8 +11124,8 @@ function buildCitySea() {
   // at a visible edge when a pilot ranges out past the islands. Four huge
   // planes cost four draw calls and fade into the haze like open water.
   const reach = 12000;
-  // Four quadrants around the map, so the city itself reads as the biggest
-  // island in the chain instead of floating on a hole in the world.
+  // Four quadrants around the map, so the island sits in open water instead of
+  // floating on a hole in the world.
   const addSea = (minX, maxX, minZ, maxZ) => {
     const width = maxX - minX, depth = maxZ - minZ;
     const geometry = new THREE.PlaneGeometry(width, depth);
@@ -11244,54 +11145,74 @@ function buildCitySea() {
   addSea(bounds.minX - reach, bounds.maxX + reach, bounds.maxZ - pad, bounds.maxZ + reach);
   addSea(bounds.minX - reach, bounds.minX + pad, bounds.minZ + pad, bounds.maxZ - pad);
   addSea(bounds.maxX - pad, bounds.maxX + reach, bounds.minZ + pad, bounds.maxZ - pad);
-  // One more sheet fills the whole middle of the world with water. The old city
-  // GLB supplied that area before it was removed.
+  // One more sheet fills the whole middle of the world with water; the island
+  // terrain rises through it and hides the sheet under every metre of land.
   addSea(bounds.minX + pad, bounds.maxX - pad, bounds.minZ + pad, bounds.maxZ - pad);
   cityRoot.add(group);
   citySeaGroup = group;
 }
-// Ring positions are world metres: every island's land centre and footprint,
-// plus each offshore islet. Called after the chain is built and again when the
-// islet models finish loading.
+// The shore mask is one north-up picture of the island coast, baked once from
+// the height function: R holds the turquoise shelf around the land, G holds the
+// surf band at the water line. The sea shader samples it for every quality
+// level, so the whole coastline with its inlet and lagoon costs one fetch.
 let citySeaShoreSignature = '';
-// The LOW sea shader samples this once per pixel instead of walking the island
-// ring slots: R holds the lagoon shelf, G the foam band at the beach.
-function buildSeaShoreMask(rings) {
-  const active = rings.filter((ring) => ring.w > 0.5);
-  if (!active.length) return;
-  const pad = 320;
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  for (const ring of active) {
-    const reach = ring.z * 2.4 + pad;
-    minX = Math.min(minX, ring.x - reach); maxX = Math.max(maxX, ring.x + reach);
-    minZ = Math.min(minZ, ring.y - reach); maxZ = Math.max(maxZ, ring.y + reach);
-  }
-  const size = 512;
-  const data = new Uint8Array(size * size * 4);
-  const spanX = Math.max(1, maxX - minX), spanZ = Math.max(1, maxZ - minZ);
-  const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-  for (let row = 0; row < size; row++) {
-    const z = minZ + (row + 0.5) / size * spanZ;
-    for (let col = 0; col < size; col++) {
-      const x = minX + (col + 0.5) / size * spanX;
-      let shore = 0, foam = 0;
-      for (const ring of active) {
-        const dx = x - ring.x, dz = z - ring.y;
-        const reach = ring.z * 2.4;
-        const dd2 = dx * dx + dz * dz;
-        if (dd2 >= reach * reach) continue;
-        const rel = Math.sqrt(dd2) / ring.z;
-        shore = Math.max(shore, 1 - smooth(0.86, 1.9, rel));
-        const band = smooth(0.982, 1.02, rel) * (1 - smooth(1.045, 1.16, rel));
-        foam = Math.max(foam, band * 0.8);
-      }
-      const index = (row * size + col) * 4;
-      data[index] = Math.round(shore * 255);
-      data[index + 1] = Math.round(foam * 255);
-      data[index + 3] = 255;
+function chamferDistance(field, n) {
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n; x++) {
+      const i = z * n + x;
+      let v = field[i];
+      if (x > 0) v = Math.min(v, field[i - 1] + 1);
+      if (z > 0) v = Math.min(v, field[i - n] + 1);
+      if (x > 0 && z > 0) v = Math.min(v, field[i - n - 1] + 1.4142);
+      if (x < n - 1 && z > 0) v = Math.min(v, field[i - n + 1] + 1.4142);
+      field[i] = v;
     }
   }
-  const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  for (let z = n - 1; z >= 0; z--) {
+    for (let x = n - 1; x >= 0; x--) {
+      const i = z * n + x;
+      let v = field[i];
+      if (x < n - 1) v = Math.min(v, field[i + 1] + 1);
+      if (z < n - 1) v = Math.min(v, field[i + n] + 1);
+      if (x < n - 1 && z < n - 1) v = Math.min(v, field[i + n + 1] + 1.4142);
+      if (x > 0 && z < n - 1) v = Math.min(v, field[i + n - 1] + 1.4142);
+      field[i] = v;
+    }
+  }
+}
+function buildIslandShoreMask() {
+  if (!citySeaMaterial) return;
+  const pad = 300;
+  const cx = (ISLAND_BOUNDS.minX + ISLAND_BOUNDS.maxX) / 2, cz = (ISLAND_BOUNDS.minZ + ISLAND_BOUNDS.maxZ) / 2;
+  const side = Math.max(ISLAND_BOUNDS.maxX - ISLAND_BOUNDS.minX, ISLAND_BOUNDS.maxZ - ISLAND_BOUNDS.minZ) + pad * 2;
+  const res = deviceProfile.mobile ? 320 : 400;
+  const cell = side / res;
+  const half = side / 2;
+  const land = new Uint8Array(res * res);
+  for (let row = 0; row < res; row++) {
+    const z = cz - half + (row + 0.5) * cell;
+    for (let col = 0; col < res; col++) {
+      const x = cx - half + (col + 0.5) * cell;
+      land[row * res + col] = islandHeightAt(x, z) >= CITY_SEA_LEVEL ? 1 : 0;
+    }
+  }
+  const INF = 1e6;
+  const toWater = new Float32Array(res * res), toLand = new Float32Array(res * res);
+  for (let i = 0; i < land.length; i++) { toWater[i] = land[i] ? INF : 0; toLand[i] = land[i] ? 0 : INF; }
+  chamferDistance(toWater, res);
+  chamferDistance(toLand, res);
+  const data = new Uint8Array(res * res * 4);
+  for (let i = 0; i < land.length; i++) {
+    const signed = land[i] ? toWater[i] * cell : -toLand[i] * cell;
+    const shelf = 1 - islandSmooth(0, 260, -signed);
+    const foam = islandSmooth(-30, -7, signed) * (1 - islandSmooth(-1, 6, signed));
+    const o = i * 4;
+    data[o] = Math.round(Math.max(0, Math.min(1, shelf)) * 255);
+    data[o + 1] = Math.round(Math.max(0, Math.min(1, foam)) * 255);
+    data[o + 2] = 0;
+    data[o + 3] = 255;
+  }
+  const texture = new THREE.DataTexture(data, res, res, THREE.RGBAFormat);
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.wrapS = THREE.ClampToEdgeWrapping;
@@ -11300,27 +11221,18 @@ function buildSeaShoreMask(rings) {
   const uniforms = citySeaMaterial.uniforms;
   uniforms.uShoreMap.value?.dispose?.();
   uniforms.uShoreMap.value = texture;
-  uniforms.uMapOrigin.value.set(minX, minZ);
-  uniforms.uMapScale.value.set(1 / spanX, 1 / spanZ);
+  uniforms.uMapOrigin.value.set(cx - half, cz - half);
+  uniforms.uMapScale.value.set(1 / side, 1 / side);
   uniforms.uShoreReady.value = 1;
+  citySeaShoreSignature = ISLAND_NAME;
+  console.info('Baked the island shore mask:', { resolution: res, span: Math.round(side) });
 }
 function updateSeaIslandRings() {
-  if (!citySeaMaterial || !citySeaMaterial.uniforms.uIslands) return;
-  const rings = citySeaMaterial.uniforms.uIslands.value;
-  for (const ring of rings) ring.set(0, 0, 0, 0);
-  let slot = 0;
-  const put = (x, z, radius) => { if (slot < rings.length) rings[slot++].set(x, z, radius, 1); };
-  for (const island of cityIslands) {
-    put(island.x + Math.cos(island.heading) * island.radius * 0.62, island.z - Math.sin(island.heading) * island.radius * 0.62, island.radius * 0.84);
-  }
-  const islets = [...cityIslets].sort((a, b) => b.radius - a.radius);
-  for (const islet of islets) put(islet.x, islet.z, islet.radius * 1.15);
-  const signature = rings.map((ring) => `${ring.x.toFixed(1)},${ring.y.toFixed(1)},${ring.z.toFixed(1)},${ring.w}`).join('|');
-  if (signature !== citySeaShoreSignature) {
-    citySeaShoreSignature = signature;
-    try { buildSeaShoreMask(rings); } catch (error) { console.warn('Sea shore mask unavailable:', error); }
-  }
+  if (!citySeaMaterial || !citySeaMaterial.uniforms.uShoreReady) return;
+  if (citySeaMaterial.uniforms.uShoreReady.value > 0.5) return;
+  try { buildIslandShoreMask(); } catch (error) { console.warn('Sea shore mask unavailable:', error); }
 }
+
 function runwayNumber(heading) {
   const degrees = ((heading * 180 / Math.PI) % 360 + 360) % 360;
   const number = Math.round(degrees / 10) % 36 || 36;
@@ -11423,11 +11335,28 @@ function createCityClouds() {
   cityCloudGroup.visible = false;
   const base = new THREE.SphereGeometry(1, 10, 7);
   // A little emissive lift keeps the shaded underside of a cumulus from
-  // reading as a storm cell against the bright sky.
-  const material = new THREE.MeshStandardMaterial({
+  // reading as a storm cell against the bright sky. Soft-edged puffs fade to
+  // clear at their silhouette, so overlapping spheres fuse into one billowing
+  // mass instead of a pile of balls; the solid look keeps the fog and depth
+  // write that LOW and phone GPUs can afford. applyCloudQuality() picks one.
+  cityCloudMaterialSoft = new THREE.MeshStandardMaterial({
+    color: 0xf8fbfd, roughness: 1, metalness: 0, vertexColors: true,
+    emissive: 0x8fa6ba, emissiveIntensity: 0.22,
+    transparent: true, depthWrite: false, fog: false
+  });
+  cityCloudMaterialSoft.userData.baseEmissive = 0.22;
+  cityCloudMaterialSoft.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float cloudFacing = abs(dot(normalize(normal), normalize(vViewPosition)));
+      diffuseColor.a *= smoothstep(0.04, 0.62, cloudFacing);
+      #include <opaque_fragment>
+    `);
+  };
+  cityCloudMaterialSolid = new THREE.MeshStandardMaterial({
     color: 0xf8fbfd, roughness: 1, metalness: 0, vertexColors: true,
     emissive: 0x93a8b8, emissiveIntensity: 0.32
   });
+  cityCloudMaterialSolid.userData.baseEmissive = 0.32;
   let seed = 20261202;
   const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
   const bounds = cityCloudBounds;
@@ -11448,6 +11377,8 @@ function createCityClouds() {
   }
   if (detail >= 1) {
     anchors.push({ x: centreX + 1040, z: centreZ - 880 });
+    anchors.push({ x: centreX - 260, z: centreZ + 520 });
+    anchors.push({ x: centreX + 460, z: centreZ + 720 });
   }
   const matrix = new THREE.Matrix4();
   const quaternion = new THREE.Quaternion();
@@ -11455,10 +11386,10 @@ function createCityClouds() {
   const scale = new THREE.Vector3();
   const white = new THREE.Color(0xffffff);
   for (const anchor of anchors) {
-    const puffs = Math.max(6, Math.round((8 + random() * 5) * (0.75 + detail * 0.4)));
+    const puffs = Math.max(6, Math.round((10 + random() * 6) * (0.75 + detail * 0.4)));
     const spread = 48 + random() * 52;
-    const height = 24 + random() * 16;
-    const radius = 24 + random() * 16;
+    const height = 26 + random() * 18;
+    const radius = 26 + random() * 18;
     const clusterY = 290 + random() * 300;
     const parts = [];
     for (let puff = 0; puff < puffs; puff++) {
@@ -11488,7 +11419,7 @@ function createCityClouds() {
     }
     const merged = mergeGeometries(parts, false);
     if (!merged) continue;
-    const mesh = new THREE.Mesh(merged, material);
+    const mesh = new THREE.Mesh(merged, cityCloudMaterialSolid);
     mesh.name = 'cloud_bank';
     mesh.visible = false;
     mesh.castShadow = false;
@@ -11505,6 +11436,7 @@ function createCityClouds() {
     cityCloudBanks.push(mesh);
     cityCloudGroup.add(mesh);
   }
+  applyCloudQuality();
   scene.add(cityCloudGroup);
   console.info('Built the cumulus layer:', cityCloudBanks.length, 'banks');
 }
@@ -11794,30 +11726,42 @@ function buildIslandAirport(spec, group, palette, stripWidth, apronX) {
   requestSuppliedAircraft(node, buildingModelBox(padX + padWidth * 0.06, padTop, padDepth * 0.22, 9, 3, 11), 'corsair');
   return node;
 }
-function buildCityIsland(spec, index) {
-  // The pavement height no longer has to clear a hill: the land is a model, and
-  // the strip sits just above the sea like a causeway, so the island itself is
-  // never cut by a floating deck.
-  const islandTop = Math.min(spec.top ?? CITY_ISLAND_TOP, 2.2);
-  const topY = CITY_SEA_LEVEL + islandTop;
+// --- regional airstrips -------------------------------------------------------
+// Each airstrip is a paved runway on a graded pad of its plain, with an apron,
+// stand lines, a windsock, edge lights and the same supplied terminal, tower
+// and hangar models as the big airports. The island terrain is the land.
+function buildIslandAirstrip(spec, index) {
+  const topY = spec.elev;
+  const layout = ISLAND_STRIP_LAYOUT[index];
+  const stripWidth = layout.stripWidth;
   const group = new THREE.Group();
-  group.name = 'city_island_' + spec.name.toLowerCase().replace(/\s+/g, '_');
+  group.name = 'city_airstrip_' + spec.name.toLowerCase().replace(/\s+/g, '_');
   group.position.set(spec.x, topY, spec.z);
   group.rotation.y = spec.heading;
-  // The group joins the map first: every ground grid and hitbox below is indexed
-  // in world space, and the supplied models need that same space.
   cityRoot.add(group);
   group.updateWorldMatrix(true, true);
   const region = getStaticRegion('island_' + index, spec.x, spec.z, spec.radius * 2.7);
   region.objects.add(group);
   group.userData.collapseRegion = region.key;
+  const theme = ISLAND_THEMES[spec.theme] || ISLAND_THEMES.alpine;
   const palette = islandPalette(spec.theme);
-  const { concrete, dark, strip, sock, edgeLight: edgeLightMaterial } = palette;
-  const stripWidth = islandStripWidth(spec);
+  const { dark, strip, sock, edgeLight: edgeLightMaterial } = palette;
+  const padBase = 0.15;
+  // The graded pad: grass on a low kerb so the pavement never floats on a slope.
+  const padLeft = stripWidth / 2 + 8 + layout.padWidth + 16;
+  const padRight = stripWidth / 2 + 16;
+  const padMaterial = new THREE.MeshStandardMaterial({ color: theme.grass, map: tiledTexture(groundDetailTexture, 9, 14), normalMap: tiledTexture(groundNormalTexture, 9, 14), roughness: 0.97, metalness: 0 });
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(padLeft + padRight, 2.4, spec.strip + 26), padMaterial);
+  pad.name = 'island_pad';
+  pad.position.set(layout.localX, padBase - 1.2, 0);
+  pad.receiveShadow = true;
+  pad.userData.cityGroundSurface = true;
+  group.add(pad);
+  addCityGroundMesh(pad);
   // The paved strip is the one surface the flight model needs flat.
   const deck = new THREE.Mesh(new THREE.BoxGeometry(stripWidth, CITY_ISLAND_DECK, spec.strip), strip);
   deck.name = 'island_runway';
-  deck.position.y = CITY_ISLAND_DECK / 2;
+  deck.position.y = padBase + CITY_ISLAND_DECK / 2;
   deck.userData.cityGroundSurface = true;
   group.add(deck);
   addCityGroundMesh(deck);
@@ -11827,22 +11771,15 @@ function buildCityIsland(spec, index) {
   );
   paint.name = 'island_runway_paint';
   paint.rotation.x = -Math.PI / 2;
-  paint.position.y = CITY_ISLAND_DECK + 0.012;
+  paint.position.y = padBase + CITY_ISLAND_DECK + 0.012;
   group.add(paint);
-  const apronX = -Math.max(30, spec.radius * 0.5);
-  const apron = new THREE.Mesh(new THREE.BoxGeometry(28, CITY_ISLAND_DECK * 0.8, 22), concrete);
-  apron.name = 'island_apron';
-  apron.position.set(apronX, CITY_ISLAND_DECK * 0.4, 6);
-  apron.userData.cityGroundSurface = true;
-  group.add(apron);
-  addCityGroundMesh(apron);
   // One windsock, so the strip shows the wind.
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 6, 8), dark);
   pole.name = 'island_windsock_pole';
   pole.position.set(-stripWidth / 2 - 4, 3, spec.strip * 0.32);
   group.add(pole);
   makeWindsock(group, pole.position.x, pole.position.y + 2.9, pole.position.z, sock, spec.heading);
-  buildIslandAirport(spec, group, palette, stripWidth, apronX);
+  buildIslandAirport(spec, group, palette, stripWidth, layout.apronX);
   const lightCount = 2 * (Math.floor(spec.strip / 18) + 2);
   const edgeLights = new THREE.InstancedMesh(
     new THREE.SphereGeometry(0.2, 6, 5),
@@ -11854,7 +11791,7 @@ function buildCityIsland(spec, index) {
   let lit = 0;
   for (const side of [-1, 1]) {
     for (let along = -spec.strip / 2 + 6; along <= spec.strip / 2 - 6 && lit < lightCount; along += 18) {
-      matrix.makeTranslation(side * (stripWidth / 2 + 1.2), CITY_ISLAND_DECK + 0.08, along);
+      matrix.makeTranslation(side * (stripWidth / 2 + 1.2), padBase + CITY_ISLAND_DECK + 0.08, along);
       edgeLights.setMatrixAt(lit++, matrix);
     }
   }
@@ -11863,113 +11800,24 @@ function buildCityIsland(spec, index) {
   group.add(edgeLights);
   const site = {
     name: spec.name, island: true, radius: spec.radius,
-    x: spec.x, z: spec.z, y: topY + CITY_ISLAND_DECK,
+    x: spec.x, z: spec.z, y: topY + padBase + CITY_ISLAND_DECK,
     heading: spec.heading, length: spec.strip, width: stripWidth
   };
   cityLandingSites.push(site);
-  const island = { ...spec, index, topY, group, site, stripWidth, regionKey: region.key };
+  const island = { ...spec, index, topY, group, site, stripWidth, regionKey: region.key, top: topY - CITY_SEA_LEVEL };
   cityIslands.push(island);
-  // Sand-and-grass island base first: the landform model, the trees and the
-  // landmark sit on it, and the water test has real land from the first frame.
-  buildIslandBase(spec, island, islandTop);
   cityGroundHeightCache.clear();
-  loadCityIslandLand(spec, island);
-  // Small offshore islets: each one is the supplied rock model, so the chart has
-  // stepping stones that are real land.
-  const isletCount = spec.islets ?? 0;
-  let isletSeed = index * 211 + 7;
-  const isletRandom = () => { isletSeed = (isletSeed * 9301 + 49297) % 233280; return isletSeed / 233280; };
-  for (let isletIndex = 0; isletIndex < isletCount; isletIndex++) {
-    const angle = 1.2 + isletIndex * 2.2 + index * 0.9 + isletRandom() * 0.6;
-    const distance = spec.radius * (1.9 + isletRandom() * 0.5);
-    const isletRadius = spec.radius * (0.14 + isletRandom() * 0.1);
-    const localX = Math.cos(angle) * distance;
-    const localZ = Math.sin(angle) * distance;
-    cityIsletRequests.push({
-      x: spec.x + localX * Math.cos(spec.heading) + localZ * Math.sin(spec.heading),
-      z: spec.z - localX * Math.sin(spec.heading) + localZ * Math.cos(spec.heading),
-      radius: isletRadius,
-      spin: index * 0.9 + isletIndex * 1.7,
-      islandKey: index
-    });
-  }
   flagStaticGroup(group, region.key);
   return group;
-}
-// Vegetation follows each island's theme: palms on the tropical keys, pines on
-// Seal Point, saguaro on the desert key, boulders on the rock and volcano.
-// Everything is instanced, so the whole chain costs only a handful of draw calls.
-
-// The islets are the supplied rock model, scaled to each spot. Each one gets its
-// own height field, so a forced landing on an islet is survivable. Phones get a
-// low rock dome instead of the model file, so they still have stepping stones.
-function buildCityIsletModels() {
-  if (!cityIsletRequests.length) return;
-  if (deviceProfile.mobile) {
-    for (const islet of cityIsletRequests) {
-      const pivot = new THREE.Group();
-      pivot.name = 'island_islet';
-      pivot.position.set(islet.x, CITY_SEA_LEVEL - 0.6, islet.z);
-      pivot.rotation.y = islet.spin;
-      const dome = new THREE.Mesh(
-        new THREE.SphereGeometry(islet.radius, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2),
-        new THREE.MeshStandardMaterial({ color: 0x77746a, roughness: 0.96, metalness: 0 })
-      );
-      dome.name = 'island_islet_rock';
-      dome.scale.y = 0.4;
-      pivot.add(dome);
-      cityRoot.add(pivot);
-      cityRoot.updateWorldMatrix(true, true);
-      const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
-      if (field) cityLandFields.push(field);
-      cityIslets.push({ x: islet.x, z: islet.z, radius: islet.radius });
-    }
-    cityGroundHeightCache.clear();
-    updateSeaIslandRings();
-    return;
-  }
-  const generation = cityWorldGeneration;
-  Promise.all([loadIslandLandfile('rocky-islet.glb'), meshoptReady]).then(([source]) => {
-    if (generation !== cityWorldGeneration) return;
-    for (const islet of cityIsletRequests) {
-      const model = source.clone(true);
-      model.name = 'island_islet_glb';
-      // 250 triangles per material part: about 1,250 for a whole rock islet.
-      simplifyModelGeometry(model, 420);
-      model.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(model);
-      const span = Math.max(1, Math.max(box.max.x - box.min.x, box.max.z - box.min.z));
-      model.scale.setScalar((islet.radius * 2) / span);
-      model.updateMatrixWorld(true);
-      box.setFromObject(model);
-      const centre = box.getCenter(new THREE.Vector3());
-      model.position.set(-centre.x, (CITY_SEA_LEVEL - 0.7) - box.min.y, -centre.z);
-      const pivot = new THREE.Group();
-      pivot.name = 'island_islet';
-      pivot.position.set(islet.x, 0, islet.z);
-      pivot.rotation.y = islet.spin;
-      pivot.add(model);
-      flagStaticModel(model, 'island_' + islet.islandKey);
-      cityRoot.add(pivot);
-      staticRegions.get('island_' + islet.islandKey)?.objects.add(pivot);
-      cityRoot.updateWorldMatrix(true, true);
-      const field = buildLandHeightField(pivot, new THREE.Box3().setFromObject(pivot));
-      if (field) cityLandFields.push(field);
-      cityIslets.push({ x: islet.x, z: islet.z, radius: islet.radius });
-    }
-    collapseStaticWorld();
-    cityGroundHeightCache.clear();
-    updateSeaIslandRings();
-    console.info('Islets supplied by the model pack: rocky-islet.glb');
-  }).catch((error) => console.warn('Islet model unavailable:', error));
 }
 function buildCityIslands() {
   if (cityIslands.length) return;
   buildCitySea();
+  buildIslandTerrain();
   for (const [index, spec] of CITY_ISLAND_SPECS.entries()) {
-    try { buildCityIsland(spec, index); } catch (error) { console.warn('Island could not be built:', spec.name, error); }
+    try { buildIslandAirstrip(spec, index); } catch (error) { console.warn('Airstrip could not be built:', spec.name, error); }
   }
-  buildCityIsletModels();
+  try { buildIslandForest(); buildIslandPeakMast(); } catch (error) { console.warn('Island scenery failed:', error); }
   updateSeaIslandRings();
   flushSuppliedPlacements();
   cityGroundHeightCache.clear();
@@ -11978,8 +11826,9 @@ function buildCityIslands() {
   // contract here so the departure board is populated before Play is pressed.
   ensurePilotContract();
   refreshPilotMenu();
-  console.info('Built the island chain:', cityLandingSites.map((site) => site.name));
+  console.info('Built Open Sky Isle:', { airstrips: cityLandingSites.map((site) => site.name) });
 }
+
 // --- international airports --------------------------------------------------
 // Three reclaimed-land airfields out beyond the island chain, each modelled on
 // a real terminal: Calgary's low hall under a white barrel roof, Barcelona's
@@ -11987,9 +11836,9 @@ function buildCityIslands() {
 // cut down to the airport itself (runway, taxiway, apron, terminal, tower) so
 // nothing from the source models' surrounding city is drawn.
 const CITY_INTL_AIRPORTS = [
-  { name: 'CALGARY YYC',    city: 'Calgary, Canada',    x: -760, z: -1520, heading: Math.PI,        runway: 520, width: 45, style: 'calgary' },
-  { name: 'BARCELONA BCN',  city: 'Barcelona, Spain',   x: 200,  z: -1580, heading: 0.28,           runway: 560, width: 45, style: 'barcelona' },
-  { name: 'SHANGHAI SHA',   city: 'Shanghai, China',    x: 1000, z: -1450, heading: Math.PI - 0.30, runway: 580, width: 45, style: 'shanghai' }
+  { name: 'CALGARY YYC',    city: 'Calgary, Canada',    x: 640,  z: -330, heading: 0.42,  runway: 520, width: 45, style: 'calgary' },
+  { name: 'BARCELONA BCN',  city: 'Barcelona, Spain',   x: -960, z: 760,  heading: -0.35, runway: 560, width: 45, style: 'barcelona' },
+  { name: 'SHANGHAI SHA',   city: 'Shanghai, China',    x: 900,  z: 1080, heading: 1.5,   runway: 580, width: 45, style: 'shanghai' }
 ];
 const cityIntlAirports = [];
 let cityIntlPalette = null;
@@ -12895,7 +12744,7 @@ function buildCityAirport() {
   // the sea, so the airport stands on its own island in the open water and the
   // grass is solid ground for the walking and crash code too.
   const apronGrass = new THREE.MeshStandardMaterial({
-    color: 0x5f784c,
+    color: 0x7da35e,
     map: tiledTexture(groundDetailTexture, 22, 40),
     roughness: 0.97,
     metalness: 0
@@ -13605,7 +13454,6 @@ function ensureFlightHud() {
       '</div>' +
       '<div class="fh-counters"><span>&lozenge; <b id="fh-credits">0</b></span><span>&#9733; <b id="fh-xp">0</b></span></div>' +
     '</div>' +
-    '<div class="fh-reticle" aria-hidden="true"><i></i></div>' +
     '<div class="fh-dial fh-dial-left">' +
       '<div class="fh-dial-ring"><div><b id="fh-ias">0</b><small>KT IAS</small></div><i class="fh-needle" id="fh-needle-ias"></i></div>' +
       '<div class="fh-dial-sub"><span>ALT <b id="fh-alt">0</b></span><span>V/S <b id="fh-vs">0</b></span></div>' +
@@ -13631,6 +13479,30 @@ function ensureFlightHud() {
     '</div>' +
     '<button id="fh-chart-button" type="button" class="fh-chart-button" aria-label="Open the enroute chart">MAP</button>';
   document.body.appendChild(flightHud);
+  // The gunsight lives in its own fixed layer, so it also shows over the Real
+  // Plane Damage HUD (which replaces the legacy flight HUD panels).
+  const reticleLayer = document.createElement('div');
+  reticleLayer.id = 'flight-reticle';
+  reticleLayer.setAttribute('aria-hidden', 'true');
+  reticleLayer.innerHTML =
+    '<div class="fh-reticle" id="fh-reticle" aria-hidden="true">' +
+      '<svg class="fh-reticle-svg" viewBox="-100 -100 200 200" aria-hidden="true">' +
+        '<g class="fh-rt-lines">' +
+          '<circle class="fh-rt-ring" r="62" />' +
+          '<path class="fh-rt-ring-bold" d="M -60.6 -13 A 62 62 0 0 1 -60.6 13 M 60.6 -13 A 62 62 0 0 0 60.6 13" />' +
+          '<path class="fh-rt-arc" d="M -42.4 -45.2 A 62 62 0 0 1 -15.4 -60.1 M 42.4 -45.2 A 62 62 0 0 0 15.4 -60.1 M -42.4 45.2 A 62 62 0 0 0 -15.4 60.1 M 42.4 45.2 A 62 62 0 0 1 15.4 60.1" />' +
+          '<path class="fh-rt-cross" d="M 0 -88 V -34 M 0 34 V 88 M -88 0 H -34 M 34 0 H 88" />' +
+          '<path class="fh-rt-ladder" d="M -62 -9 H -46 M -62 0 H -42 M -62 9 H -46 M 46 -9 H 62 M 42 0 H 62 M 46 9 H 62" />' +
+          '<path class="fh-rt-diag" d="M -23 -74 l 8 15 M 23 -74 l -8 15 M -23 74 l 8 -15 M 23 74 l -8 -15 M -74 -23 l 15 8 M -74 23 l 15 -8 M 74 -23 l -15 8 M 74 23 l -15 -8" />' +
+          '<path class="fh-rt-gap" d="M -5 0 H -14 M 5 0 H 14 M 0 -5 V -14 M 0 5 V 14" />' +
+          '<circle class="fh-rt-pipper" r="2.1" />' +
+        '</g>' +
+        '<g class="fh-fpm" id="fh-fpm"><circle r="5" /><path d="M -12 0 H -5 M 5 0 H 12 M 0 -5 V -11" /></g>' +
+        '<g class="fh-lead" id="fh-reticle-lead"><circle r="7" /><path d="M 0 -7 V -12 M 0 7 V 12 M -7 0 H -12 M 7 0 H 12" /></g>' +
+      '</svg>' +
+      '<div class="fh-reticle-readout"><span id="fh-reticle-range"></span></div>' +
+    '</div>';
+  document.body.appendChild(reticleLayer);
   flightHud.querySelector('#fh-chart-button')?.addEventListener('click', (event) => {
     event.preventDefault();
     toggleFlightChart();
@@ -13661,6 +13533,10 @@ function ensureFlightHud() {
     navPapi: document.getElementById('fh-nav-papi'),
     navVisited: document.getElementById('fh-nav-visited'),
     contract: document.getElementById('fh-contract'),
+    reticle: document.getElementById('fh-reticle'),
+    reticleLead: document.getElementById('fh-reticle-lead'),
+    reticleRange: document.getElementById('fh-reticle-range'),
+    fpm: document.getElementById('fh-fpm'),
     contractLabel: document.getElementById('fh-contract-label'),
     contractRoute: document.getElementById('fh-contract-route'),
     contractReward: document.getElementById('fh-contract-reward'),
@@ -13911,8 +13787,76 @@ function updateFlightHud() {
     setFlightHudText(flightHudFields.assist, pilotAssist ? 'ASSIST' : 'MANUAL');
     flightHudFields.assist.classList.toggle('off', !pilotAssist);
   }
+  updateFlightReticle();
   updateFlightNav();
   updatePilotHud();
+}
+// --- HUD gunsight ------------------------------------------------------------
+// The reticle is a green phosphor SVG sight. The lead pipper slides toward the
+// locked target (clamped inside the sight ring), the flight path marker shows
+// where the aircraft is really going, and the readout shows the lock range.
+const reticleVec = new THREE.Vector3();
+const reticleTarget = new THREE.Vector3();
+function updateFlightReticle() {
+  const f = flightHudFields;
+  if (!f.reticle || !camera) return;
+  const sizePx = f.reticle.clientWidth || 164;
+  const kx = window.innerWidth / sizePx * 100;
+  const ky = window.innerHeight / sizePx * 100;
+  const maxR = 59;
+  const off = { x: 0, y: 0 };
+  const projectSvg = (world) => {
+    const v = reticleVec.copy(world).project(camera);
+    if (v.z < -1 || v.z > 1) return false;
+    off.x = v.x * kx;
+    off.y = -v.y * ky;
+    return true;
+  };
+  const place = (el, clampK) => {
+    const len = Math.hypot(off.x, off.y);
+    const k = len > maxR ? maxR / len : 1;
+    el.style.transform = 'translate(' + (off.x * k).toFixed(1) + 'px,' + (off.y * k).toFixed(1) + 'px)';
+    el.classList.add('on');
+    el.classList.toggle('clamped', len > maxR && !!clampK);
+  };
+  const lock = warfare && warfare.state ? warfare.state.lock : null;
+  const target = lock && lock.group ? lock.group : null;
+  if (f.reticleLead) {
+    if (target) {
+      reticleTarget.copy(target.position);
+      if (lock.isShip) reticleTarget.y += 4;
+      if (projectSvg(reticleTarget)) place(f.reticleLead, true);
+      else f.reticleLead.classList.remove('on');
+    } else {
+      f.reticleLead.classList.remove('on');
+      f.reticleLead.classList.remove('clamped');
+    }
+  }
+  if (f.reticleRange) {
+    if (target && cityPlaneRig) {
+      const dist = cityPlaneRig.position.distanceTo(target.position);
+      f.reticleRange.textContent = dist >= 1000 ? 'LOCK ' + (dist / 1000).toFixed(1) + ' KM' : 'LOCK ' + Math.round(dist) + ' M';
+      f.reticleRange.classList.add('on');
+    } else if (f.reticleRange.classList.contains('on')) {
+      f.reticleRange.classList.remove('on');
+      f.reticleRange.textContent = '';
+    }
+  }
+  if (f.fpm) {
+    if (!planeGrounded && cityPlaneRig && Math.abs(planeSpeedMps) > 8) {
+      const cp = Math.cos(planePitch);
+      reticleTarget.set(
+        cityPlaneRig.position.x + Math.sin(planeHeading) * cp * 1000,
+        cityPlaneRig.position.y + Math.sin(planePitch) * 1000 + 1.2,
+        cityPlaneRig.position.z + Math.cos(planeHeading) * cp * 1000
+      );
+      if (projectSvg(reticleTarget)) place(f.fpm, true);
+      else f.fpm.classList.remove('on');
+    } else {
+      f.fpm.classList.remove('on');
+      f.fpm.classList.remove('clamped');
+    }
+  }
 }
 // The nearest strip readout is the island chain's signpost: name, range and a
 // left/right turn hint relative to the nose.
@@ -13961,7 +13905,7 @@ function updateFlightNav() {
       fields.navPapi.textContent = '';
     }
   }
-  fields.navVisited.textContent = 'ISLANDS ' + cityVisitedIslands.size + '/' + cityIslands.length;
+  fields.navVisited.textContent = 'AIRFIELDS ' + cityVisitedIslands.size + '/' + cityIslands.length;
 }
 function resetAircraftToRunway(spawnOverride = null) {
   clearFlightCrashRagdoll();
@@ -14254,7 +14198,7 @@ function createMultiplayerRig(peer) {
   if (!peer?.hasPose) return null;
   if (multiplayerRigs.has(peer.id)) return multiplayerRigs.get(peer.id);
   const spec = PLANES.find((plane) => plane.id === peer.planeId) || PLANES[0];
-  const rig = createAircraftModel({ color: spec.color, accent: spec.accent, jet: spec.jet, style: spec.style, livery: spec.livery });
+  const rig = createAircraftModel(aircraftPaintFor(spec));
   rig.name = 'multiplayer_aircraft';
   rig.rotation.order = 'YXZ';
   rig.position.set(peer.x, peer.y, peer.z);
@@ -14271,11 +14215,11 @@ function removeMultiplayerRig(id) {
   const rig = multiplayerRigs.get(id);
   if (!rig) return;
   scene.remove(rig);
-  // The supplied GLB is a clone that shares its geometry and materials with the
-  // model pack, so only the name texture is this rig's own to free.
+  // Shared textures (the global nav-lamp glow) stay alive; only the rig's own
+  // name texture and cloned sprite material are freed.
   rig.traverse((object) => {
     if (!object.isSprite) return;
-    object.material?.map?.dispose?.();
+    if (object.material?.map && object.material.map !== navGlowTexture) object.material.map.dispose?.();
     object.material?.dispose?.();
   });
   multiplayerRigs.delete(id);
@@ -16709,9 +16653,9 @@ function updateCityAircraft(dt, stats) {
         cityVisitedIslands.add(site.name);
         saveCityIslandVisits();
         awardCredits(250);
-        message += ' · ISLAND ' + cityVisitedIslands.size + '/' + cityIslands.length + ' · +250 CR';
+        message += ' · AIRFIELD ' + cityVisitedIslands.size + '/' + cityIslands.length + ' · +250 CR';
         if (cityVisitedIslands.size >= cityIslands.length) {
-          unlockAchievement('archipelago', 'ARCHIPELAGO COMPLETE', 500);
+          unlockAchievement('archipelago', 'ISLAND AIRFIELDS COMPLETE', 500);
           message += ' · ALL STRIPS VISITED';
         }
       }
@@ -17492,10 +17436,14 @@ function rpdOnlineSend(payload) {
 }
 function rpdMapData() {
   return {
+    stamp: cityWorldGeneration,
     bounds: { ...(cityMinimapMapBounds || OPEN_OCEAN_BOUNDS) },
+    // The baked island picture: the RPD charts draw it under their own markers.
+    terrain: cityMinimapMap,
+    islandName: ISLAND_NAME,
     islands: CITY_ISLAND_SPECS.map((spec) => ({
       name: spec.name, x: spec.x, z: spec.z, radius: spec.radius, strip: spec.strip,
-      heading: spec.heading, theme: spec.theme, landmark: spec.landmark
+      heading: spec.heading, elev: spec.elev
     })),
     sites: cityLandingSites.map((site) => ({
       name: site.name, x: site.x, z: site.z, heading: site.heading,
@@ -17513,7 +17461,7 @@ function rpdMapData() {
 }
 function rpdFleet() {
   return PLANES.map((plane) => ({
-    id: plane.id, name: plane.name, style: plane.style, category: plane.category || 'AIRCRAFT',
+    id: plane.id, name: plane.name, airframe: plane.airframe || '', style: plane.style, category: plane.category || 'AIRCRAFT',
     cost: plane.cost || 0, tagline: plane.tagline || '', desc: plane.desc || '',
     has: Array.isArray(plane.has) ? plane.has.slice() : [],
     color: plane.color, accent: plane.accent, thrust: plane.thrust, handling: plane.handling,
@@ -17639,6 +17587,15 @@ planeDamage = initPlaneDamage({
   onlineLeave: rpdOnlineLeave,
   onlineSend: rpdOnlineSend,
   setWeaponHook: (fn) => { arenaWeaponHook = typeof fn === 'function' ? fn : null; },
+  // Impact decals on the player aircraft: PvP gun hits come through here as
+  // well as the single-player fire, so every hit leaves a real hole in the skin.
+  bulletHit: (kind) => {
+    if (!cityPlaneRig) return;
+    try {
+      const shell = kind === 'missile' ? 'missile' : kind === 'cannon' ? 'cannon' : 'bullet';
+      bulletHoles.scatter(cityPlaneRig, kind === 'missile' ? 3 : 1 + Math.floor(Math.random() * 2), { kind: shell });
+    } catch { /* decals are optional */ }
+  },
   // Direct weapon controls for touch screens (RPD fire buttons). They call the
   // same paths the J (gun), K (missile) and V (flares) keys use.
   setGunHeld: (held) => { const w = ensureWarfare(); if (!w) return false; w.setGunHeld(!!held); return true; },
@@ -17848,32 +17805,14 @@ window.__cityIslandInfo = () => cityIslands.map((island) => {
     const key = object.name || object.type;
     meshes.set(key, (meshes.get(key) || 0) + 1);
   });
-  const triangleCount = (node) => {
-    let tris = 0;
-    node.traverse((o) => {
-      if (o.isMesh && o.geometry) tris += (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3;
-    });
-    return Math.round(tris);
-  };
-  const land = island.group.getObjectByName('island_land');
-  const airport = island.group.getObjectByName('island_airport');
+  const terrain = island.group.getObjectByName('island_terrain');
   return {
-    name: island.name, theme: island.theme,
+    name: island.name, theme: island.theme, x: island.x, z: island.z,
     radius: island.radius, top: island.top,
-    airport: airport ? airport.children.map((child) => child.name || child.type) : [],
-    land: land ? land.children.length : 0,
-    landTriangles: land ? triangleCount(land) : 0,
-    landBox: land ? (() => {
-      const box = new THREE.Box3().setFromObject(land);
-      return { bottom: +(box.min.y - island.topY).toFixed(1), top: +(box.max.y - island.topY).toFixed(1), width: +(box.max.x - box.min.x).toFixed(1), depth: +(box.max.z - box.min.z).toFixed(1), centreX: +((box.min.x + box.max.x) / 2 - island.x).toFixed(1), centreZ: +((box.min.z + box.max.z) / 2 - island.z).toFixed(1) };
-    })() : null,
+    terrainTriangles: terrain && terrain.geometry.index ? terrain.geometry.index.count / 3 : 0,
     meshes: [...meshes.entries()]
   };
-}).concat([{
-  name: '(land models)',
-  models: cityIslandLandformsLoaded,
-  heightFields: cityLandFields.length
-}]);
+});
 window.__cityMissions = () => pilotMissions.map((mission) => ({
   id: mission.id,
   type: mission.type,
@@ -17988,6 +17927,10 @@ window.__cityPilot = () => ({
   upgrades: { ...planeUpgradeLevels },
   contract: pilotContract ? { ...pilotContract } : null
 });
+window.__isleProbe = (points = []) => points.map(([x, z]) => {
+  const ground = cityGroundHeightAt(x, z), water = cityWaterHeightAt(x, z), zone = islandZoneWeightAt(x, z);
+  return { x, z, ground: ground === null ? null : +ground.toFixed(2), water: water === null ? null : +water.toFixed(2), zone: +zone.toFixed(2) };
+});
 window.__cityWorldInfo = (step = 40) => {
   const waterBox = new THREE.Box3();
   waterBox.makeEmpty();
@@ -18019,7 +17962,7 @@ window.__cityWorldInfo = (step = 40) => {
       if (entry.model) entry.model.traverse((object) => { if (object.isMesh) modelMeshes++; });
       return { name: entry.name, standIn: entry.detail.visible, modelMeshes };
     }),
-    landingSites: (window.__cityLandingSites ? window.__cityLandingSites() : [])
+    landingSites: cityLandingSites.map((site) => ({ name: site.name, x: +site.x.toFixed(0), z: +site.z.toFixed(0), y: +site.y.toFixed(2), heading: +site.heading.toFixed(2) }))
   };
 };
 window.__citySceneRoots = () => scene.children.map((root) => {

@@ -3138,7 +3138,7 @@ export function initPlaneDamage(engine) {
       '<div id="rpd-respawn" class="rpd-layer hidden"><b id="rpd-respawn-title">SHOT DOWN</b><span id="rpd-respawn-txt">RESPAWN IN 3</span></div>',
       '<div id="rpd-queue" class="rpd-layer hidden"><div class="rpd-queue-card" id="rpd-queue-card"></div></div>',
       '<div id="rpd-match-results" class="rpd-layer hidden"><div class="rpd-mres-card" id="rpd-mres-card"></div></div>',
-      '<div id="rpd-map" class="rpd-layer hidden"><div class="rpd-map-card"><header><div><small>WORLD MAP · OPEN SKY</small><b id="rpd-map-pos">—</b></div><button class="rpd-btn ghost" data-action="map-close">✕ CLOSE · M</button></header><canvas id="rpd-map-canvas" width="1200" height="860"></canvas><footer id="rpd-map-legend"><span><i class="lg city"></i>DOWNTOWN</span><span><i class="lg island"></i>ISLAND + STRIP</span><span><i class="lg airport"></i>AIRPORT</span><span><i class="lg peer"></i>PILOT</span><span><i class="lg you"></i>YOU</span><span class="lg-note">ORANGE ARROW = NOSE · M / ESC CLOSE · P MINIMAP ZOOM</span></footer></div></div>',
+      '<div id="rpd-map" class="rpd-layer hidden"><div class="rpd-map-card"><header><div><small>WORLD MAP · OPEN SKY</small><b id="rpd-map-pos">—</b></div><button class="rpd-btn ghost" data-action="map-close">✕ CLOSE · M</button></header><canvas id="rpd-map-canvas" width="1200" height="860"></canvas><footer id="rpd-map-legend"><span><i class="lg city"></i>DOWNTOWN</span><span><i class="lg island"></i>AIRFIELD</span><span><i class="lg airport"></i>AIRPORT</span><span><i class="lg peer"></i>PILOT</span><span><i class="lg you"></i>YOU</span><span class="lg-note">ORANGE ARROW = NOSE · M / ESC CLOSE · P MINIMAP ZOOM</span></footer></div></div>',
       '<div id="rpd-toast"></div>',
       '<div id="rpd-crash-banner"><b>CRASH</b><span id="rpd-crash-reason"></span><small>IMPACT · BREAKUP · SLOW-MOTION REPLAY</small></div>',
       '<div id="rpd-modal" class="rpd-layer hidden"><div class="rpd-modal-card"><button class="rpd-modal-x" data-action="close-modal" aria-label="Close">✕</button><h3 id="rpd-modal-title"></h3><div id="rpd-modal-body"></div></div></div>',
@@ -3308,7 +3308,9 @@ export function initPlaneDamage(engine) {
       const cls = 'rpd-plane-card' + (p.selected ? ' active' : '') + (!p.owned ? ' locked' : '') + (p.eventEnded ? ' ended' : '');
       return '<button class="' + cls + '" data-plane="' + p.id + '">' +
         '<div class="rpd-plane-top">' + swatchHtml(hexCss(p.color), hexCss(p.accent)) + '<span class="rpd-plane-chip">' + p.category + '</span></div>' +
-        '<b>' + p.name + '</b><small>' + p.tagline + '</small>' +
+        '<b>' + p.name + '</b>' +
+        (p.airframe ? '<span class="rpd-plane-airframe">' + p.airframe + '</span>' : '') +
+        '<small>' + p.tagline + '</small>' +
         '<div class="rpd-plane-meta">' + statRow('SPEED', bars.speed) + statRow('HANDLING', bars.handling) + statRow('CAPACITY', bars.capacity) + '</div>' +
         planeFactsHtml(p, 4) +
         '<span class="rpd-plane-buy">' + state + '</span></button>';
@@ -3875,6 +3877,8 @@ export function initPlaneDamage(engine) {
 
   function handleIncomingDamage(info) {
     feed('HIT BY ' + String(info.from || 'PILOT').toUpperCase() + ' · −' + info.dmg + ' SHIELD · ' + Math.round(Math.max(0, info.shield)) + '%', 'bad');
+    // Leave real impact decals on the player aircraft for every incoming hit.
+    engine.bulletHit?.(info.kind || 'cannon');
     engine.shake?.(info.kind === 'missile' ? 0.55 : 0.22);
     engine.playTone?.(info.kind === 'missile' ? 140 : 240, 0.09, 'square', 0.04);
     renderHud();
@@ -4029,10 +4033,13 @@ export function initPlaneDamage(engine) {
   // of the minimap. Runways, islands, airports, downtown, the bridge, city
   // targets, the tornado and other pilots in the room all come from live data.
   function getMap() {
-    if (mapData) return mapData;
-    try { mapData = engine.getMapData(); } catch { mapData = null; }
+    // The engine bakes the island picture while the world loads, so the chart
+    // picks the fresh copy up as soon as it has a terrain image and a new stamp.
+    let fresh = null;
+    try { fresh = engine.getMapData(); } catch { fresh = null; }
+    if (fresh && (!mapData || mapData.stamp !== fresh.stamp || mapData.terrain !== fresh.terrain)) mapData = fresh;
     if (!mapData || !Array.isArray(mapData.islands)) {
-      mapData = { bounds: { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 }, islands: [], sites: [], airports: [] };
+      mapData = { bounds: { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 }, islands: [], sites: [], airports: [] };
     }
     return mapData;
   }
@@ -4077,7 +4084,7 @@ export function initPlaneDamage(engine) {
     const { W, H, cx, cy, scale, px, pz } = view;
     const names = !!view.names;
     const data = getMap();
-    const b = data.bounds || { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
+    const b = data.bounds || { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 };
     const X = (wx) => cx + (wx - px) * scale;
     const Y = (wz) => cy - (wz - pz) * scale;
     // Open ocean, chart bounds and a 500 m graticule.
@@ -4087,20 +4094,45 @@ export function initPlaneDamage(engine) {
     g.strokeStyle = 'rgba(140,200,230,.08)'; g.lineWidth = 1;
     for (let gx = Math.ceil(b.minX / 500) * 500; gx <= b.maxX; gx += 500) { g.beginPath(); g.moveTo(X(gx), Y(b.minZ)); g.lineTo(X(gx), Y(b.maxZ)); g.stroke(); }
     for (let gz = Math.ceil(b.minZ / 500) * 500; gz <= b.maxZ; gz += 500) { g.beginPath(); g.moveTo(X(b.minX), Y(gz)); g.lineTo(X(b.maxX), Y(gz)); g.stroke(); }
-    // Islands: shallow ring, sand, landform shifted inland by the heading, runway.
+    // Open Sky Isle: the baked terrain picture paints the land, its mountains
+    // and its inlet. The airstrips go on top as runways with their names.
+    const hasTerrain = !!(data.terrain && data.terrain.width);
+    if (hasTerrain) {
+      g.imageSmoothingEnabled = true;
+      g.drawImage(data.terrain, X(b.minX), Y(b.maxZ), (b.maxX - b.minX) * scale, (b.maxZ - b.minZ) * scale);
+      if (names && data.islandName) {
+        g.font = 'bold 19px system-ui, sans-serif';
+        g.textAlign = 'left';
+        g.lineWidth = 5; g.strokeStyle = 'rgba(4,12,18,.9)'; g.strokeText(data.islandName, 26, 44);
+        g.fillStyle = '#e8f4fa'; g.fillText(data.islandName, 26, 44);
+      }
+    }
     for (const isl of data.islands || []) {
       const radius = Number(isl.radius) || 100;
       const r = Math.max(4, radius * scale);
       const ix = X(isl.x), iy = Y(isl.z);
+      const h = Number(isl.heading) || 0;
+      if (hasTerrain) {
+        // The strip sits at its real place on the island; the chart already has
+        // the ground under it.
+        if (isl.strip) drawRunway(g, X, Y, isl.x, isl.z, h, isl.strip, 16, scale, '#39424a');
+        if (names) {
+          const label = String(isl.name || '').toUpperCase();
+          g.font = 'bold 15px system-ui, sans-serif';
+          g.textAlign = 'center';
+          g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.85)'; g.strokeText(label, ix, iy + 30);
+          g.fillStyle = '#ffe2b8'; g.fillText(label, ix, iy + 30);
+        }
+        continue;
+      }
+      // Fallback chart for an older engine build: circles for the island strips.
       g.fillStyle = 'rgba(58,150,170,.28)'; mapCircle(g, ix, iy, r * 1.3);
       g.fillStyle = '#d9c690'; mapCircle(g, ix, iy, r * 0.96);
-      const h = Number(isl.heading) || 0;
       const landX = isl.x + Math.cos(h) * radius * 0.62;
       const landZ = isl.z - Math.sin(h) * radius * 0.62;
       const theme = isl.theme || 'tropical';
       g.fillStyle = theme === 'rocky' || theme === 'volcanic' ? '#7b766c' : theme === 'desert' ? '#c8b078' : theme === 'pine' ? '#3f6b4c' : '#48a06a';
       mapCircle(g, X(landX), Y(landZ), r * 0.62);
-      if (theme === 'volcanic') { g.fillStyle = '#5d4a42'; mapCircle(g, X(landX), Y(landZ), r * 0.3); }
       if (isl.strip) drawRunway(g, X, Y, landX, landZ, h, isl.strip, 16, scale);
       if (names) {
         const label = String(isl.name || '').toUpperCase();
@@ -4113,7 +4145,7 @@ export function initPlaneDamage(engine) {
     // International airports and the main airport.
     for (const ap of data.airports || []) {
       const radius = Math.max(8, (Number(ap.radius) || 200) * scale);
-      g.fillStyle = 'rgba(52,64,74,.85)'; mapCircle(g, X(ap.x), Y(ap.z), radius * 0.82);
+      if (!hasTerrain) { g.fillStyle = 'rgba(52,64,74,.85)'; mapCircle(g, X(ap.x), Y(ap.z), radius * 0.82); }
       drawRunway(g, X, Y, ap.x, ap.z, ap.heading, ap.length || 420, ap.width || 45, scale, '#232a31');
       if (names) {
         g.font = 'bold 14px system-ui, sans-serif'; g.textAlign = 'center';
@@ -4224,7 +4256,7 @@ export function initPlaneDamage(engine) {
     if (!g) return;
     const W = canvas.width, H = canvas.height;
     const data = getMap();
-    const b = data.bounds || { minX: -1500, maxX: 1500, minZ: -2200, maxZ: 1400 };
+    const b = data.bounds || { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 };
     const margin = 40;
     const scale = Math.min((W - margin * 2) / (b.maxX - b.minX), (H - margin * 2) / (b.maxZ - b.minZ));
     const px = (b.minX + b.maxX) / 2, pz = (b.minZ + b.maxZ) / 2;

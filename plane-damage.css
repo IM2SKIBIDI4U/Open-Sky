@@ -263,6 +263,7 @@ body.rpd-crash::after, body.rpd-replay-active::after { bottom: 0; }
 .rpd-plane-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rpd-plane-chip { font-size: 9.5px; font-weight: 700; letter-spacing: .18em; color: #9fb0be; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 56%; text-align: right; }
 .rpd-plane-card > b { font-size: 20px; font-weight: 800; letter-spacing: .06em; line-height: 1.05; }
+.rpd-plane-airframe { display: block; margin-top: -3px; font-size: 9px; font-weight: 700; letter-spacing: .14em; color: #8fd2ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rpd-plane-card > small { font-size: 12px; line-height: 1.35; color: #9aa9b6; min-height: 32px; }
 .rpd-plane-meta { display: grid; gap: 3px; margin-top: 1px; }
 .rpd-plane-buy {

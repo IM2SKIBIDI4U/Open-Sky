@@ -1,9 +1,11 @@
-// Aerial warfare over the archipelago: enemy fighters, warships at sea, guns,
+// Aerial warfare over Open Sky Isle: enemy fighters, warships at sea, guns,
 // missiles, smoke and fire. The flight model stays in game.js; this module only
 // adds combat around it. Every mesh is built from code so it loads fast, and the
 // models use metal and glass materials to sit in the same light as the aircraft.
 import * as THREE from 'three';
 import { mergeGeometries } from './merge-safe.js?v=2';
+import { createOrdnance } from './aircraft-models.js?v=3';
+import { bulletHoles } from './bullet-holes.js?v=2';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
@@ -488,9 +490,14 @@ export function createWarfare(options) {
       wing.position.set(0, -0.2, side * 0.9);
       if (side < 0) wing.scale.z = -1;
       shell.add(wing);
-      // Red band at each wing tip and a small missile rail.
+      // Red band at each wing tip and a detailed 3D missile on the inboard rail.
       shell.add(box(2.2, 0.28, 1.1, MAT.jetRed, -3.2, 0, side * 6.2));
-      shell.add(cylinder(0.22, 4.4, MAT.missile, 0.8, -0.55, side * 4.4, 8));
+      const railMissile = createOrdnance('enemy');
+      railMissile.scale.setScalar(0.95);
+      railMissile.rotation.y = Math.PI / 2;
+      railMissile.position.set(0.8, -0.85, side * 4.4);
+      railMissile.traverse((c) => { if (c.userData && c.userData.missileFlame) c.visible = false; });
+      shell.add(railMissile);
     }
     // Twin canted tails.
     for (const side of [-1, 1]) {
@@ -997,6 +1004,45 @@ export function createWarfare(options) {
     }
   }
 
+  // Raycast the real skin of a target that passed the sphere test, so bullet
+  // holes land on the exact panel and get its true surface normal.
+  const hitRay = new THREE.Raycaster();
+  function refineHit(best, ray, maxDistance) {
+    const group = best.enemy ? best.enemy.group : best.ship ? best.ship.group : best.arena;
+    if (!group) return;
+    try {
+      // Collect opaque meshes only: ships and peer rigs carry sprites (smoke
+      // plumes, deck fires, callsign tags) that a raycaster must not touch.
+      const targets = [];
+      group.traverse((o) => {
+        if (!o.isMesh || !o.visible || (o.userData && o.userData.rpdDecal)) return;
+        const m = o.material;
+        if (m && m.transparent && m.opacity < 0.6) return;
+        targets.push(o);
+      });
+      hitRay.camera = camera;
+      hitRay.set(ray.origin, ray.direction);
+      hitRay.far = Math.min(maxDistance, best.distance + 40);
+      let bestHit = null;
+      for (const o of targets) {
+        const hits = hitRay.intersectObject(o, false);
+        if (!hits.length) continue;
+        const h = hits[0];
+        if (h.distance < best.distance - 14 || h.distance > best.distance + 40) continue;
+        if (!bestHit || h.distance < bestHit.h.distance) bestHit = { h, o };
+      }
+      if (bestHit) {
+        const { h, o } = bestHit;
+        best.point = h.point.clone();
+        best.distance = h.distance;
+        best.mesh = o;
+        best.normal = h.face ? h.face.normal.clone().transformDirection(o.matrixWorld).normalize() : ray.direction.clone().negate();
+        return;
+      }
+    } catch { /* keep the sphere estimate */ }
+    best.normal = ray.direction.clone().negate();
+  }
+
   function hitTest(origin, direction, maxDistance) {
     const ray = new THREE.Ray(origin, direction.clone().normalize());
     const point = new THREE.Vector3();
@@ -1026,7 +1072,19 @@ export function createWarfare(options) {
         if (distance <= maxDistance && (!best || distance < best.distance)) best = { arena: group, distance, point: point.clone() };
       }
     }
+    if (best) refineHit(best, ray, maxDistance);
     return best;
+  }
+
+  // Small bright sparks and a grey dust puff where a round strikes metal.
+  function impactSparks(point, normal, scale = 1, dust = true) {
+    const n = normal ? normal.clone().normalize() : new THREE.Vector3(0, 1, 0);
+    const count = Math.max(2, Math.round(4 * scale));
+    for (let i = 0; i < count; i++) {
+      const v = n.clone().multiplyScalar(8 + Math.random() * 14).add(new THREE.Vector3((Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16, (Math.random() - 0.5) * 16));
+      addParticle(point.clone().addScaledVector(n, 0.15), v, 0.16 + Math.random() * 0.2, 0.55 + Math.random() * 0.5, 1.6, 0xffd27a, 0.95, FIRE_TEXTURE, true);
+    }
+    if (dust) addParticle(point.clone().addScaledVector(n, 0.2), n.clone().multiplyScalar(2.5), 0.55, 0.7, 1.8, 0x9a9a96, 0.4, SMOKE_TEXTURE, false);
   }
 
   function fireGuns() {
@@ -1056,27 +1114,30 @@ export function createWarfare(options) {
       if (hit) {
         if (hit.enemy) damageEnemy(hit.enemy, 4);
         else if (hit.ship) damageShip(hit.ship, 3.4, hit.point);
+        const holeTarget = hit.mesh || (hit.enemy ? hit.enemy.group : hit.ship ? hit.ship.group : hit.arena);
+        const normal = hit.normal || aim.clone().negate();
+        if (holeTarget) bulletHoles.add(holeTarget, hit.point, normal, { kind: 'bullet', size: 0.36 });
+        impactSparks(hit.point, normal, 0.8);
       }
     }
     if (state.gunAmmo % 6 === 0 && playTone) playTone(220 + Math.random() * 40, 0.03, 'square', 0.015);
     if (onWeaponFire) onWeaponFire('gun');
   }
 
-  function buildMissileMesh() {
-    const group = new THREE.Group();
-    const body = cylinder(0.22, 4.2, MAT.missile, 0, 0, 0, 8);
-    body.rotation.x = Math.PI / 2;
-    group.add(body);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.9, 8), MAT.missileTip);
-    tip.rotation.x = Math.PI / 2;
-    tip.position.z = 2.5;
-    group.add(tip);
-    for (const side of [-1, 1]) {
-      const fin = box(0.9, 0.08, 0.7, MAT.missileTip, 0, 0, -1.6);
-      fin.rotation.y = side * 0.5;
-      group.add(fin);
-    }
+  // Detailed 3D missile from aircraft-models.js: ogive nose along +Z, warhead
+  // band, clipped mid fins, tail control fins, motor nozzle and a live flame.
+  function buildMissileMesh(kind = 'amraam') {
+    const group = createOrdnance(kind);
+    group.name = 'war_missile_' + kind;
     return group;
+  }
+  function pulseMissileFlame(group) {
+    group.traverse((o) => {
+      if (o.userData && o.userData.missileFlame) {
+        const s = 0.82 + Math.random() * 0.5;
+        o.scale.set(s, 1, s);
+      }
+    });
   }
 
   // Returns true when a missile left the rail, false when it could not fire
@@ -1096,7 +1157,8 @@ export function createWarfare(options) {
     const forward = flightForward(player);
     const origin = player.rig.position.clone().addScaledVector(forward, 4);
     origin.y -= 0.4;
-    const group = buildMissileMesh();
+    const group = buildMissileMesh('amraam');
+    group.scale.setScalar(1.3);
     group.position.copy(origin);
     group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), forward);
     root.add(group);
@@ -1156,13 +1218,21 @@ export function createWarfare(options) {
     return true;
   }
 
-  function hitPlayer(amount) {
+  function hitPlayer(amount, holeKind = null) {
     if (state.hull <= 0) return;
     state.hull = Math.max(0, state.hull - amount);
     state.hitFlash = 1;
+    // Real impact decals on the player aircraft: one hole per cannon hit, a
+    // cluster for flak, a torn gash group for a missile strike.
+    if (holeKind) {
+      const p = getPlayer();
+      if (p && p.rig) {
+        try { bulletHoles.scatter(p.rig, holeKind === 'missile' ? 4 : holeKind === 'flak' ? 2 : 1, { kind: holeKind }); } catch { /* decals optional */ }
+      }
+    }
     if (onPlayerHit) onPlayerHit(amount);
     if (state.hull <= 0) {
-      if (onPlayerDown) onPlayerDown('SHOT DOWN OVER THE ARCHIPELAGO');
+      if (onPlayerDown) onPlayerDown('SHOT DOWN OVER OPEN SKY ISLE');
     }
   }
 
@@ -1180,7 +1250,7 @@ export function createWarfare(options) {
     // less damage, so a new pilot can learn the fight without being swarmed.
     const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.35, 0.94);
     if (Math.random() < (1 - missChance) * 0.28) {
-      hitPlayer(0.7 + Math.random() * 1.1);
+      hitPlayer(0.7 + Math.random() * 1.1, 'bullet');
       if (playTone) playTone(300 + Math.random() * 120, 0.05, 'square', 0.02);
       if (onHint && Math.random() < 0.16) onHint('HIT · EVADE · HULL ' + Math.round(state.hull) + '%', 1800);
     } else {
@@ -1267,8 +1337,8 @@ export function createWarfare(options) {
     const origin = enemy.group.position.clone().addScaledVector(forward, 5);
     const aim = player.rig.position.clone().addScaledVector(flightForward(player), player.speed * 0.35);
     const direction = aim.sub(origin).normalize();
-    const group = buildMissileMesh();
-    group.scale.setScalar(1.15);
+    const group = buildMissileMesh('enemy');
+    group.scale.setScalar(1.5);
     group.position.copy(origin);
     group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction);
     root.add(group);
@@ -1319,6 +1389,7 @@ export function createWarfare(options) {
         missile.speed = Math.min(310, missile.speed + 140 * dt);
         pos.addScaledVector(missile.direction, missile.speed * dt);
         missile.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), missile.direction);
+        pulseMissileFlame(missile.group);
         missile.smokeTimer -= dt;
         if (missile.smokeTimer <= 0) {
           missile.smokeTimer = 0.05;
@@ -1329,7 +1400,7 @@ export function createWarfare(options) {
         }
         const distance = pos.distanceTo(player.rig.position);
         if (!missile.decoyed && distance < 11) {
-          hitPlayer(10 + Math.random() * 6);
+          hitPlayer(10 + Math.random() * 6, 'missile');
           explosion(pos, 2.2);
           if (onHint) onHint('MISSILE HIT · HULL ' + Math.round(state.hull) + '%', 2200);
           remove = true;
@@ -1370,6 +1441,7 @@ export function createWarfare(options) {
       missile.speed = Math.min(420, missile.speed + 160 * dt);
       missile.group.position.addScaledVector(missile.direction, missile.speed * dt);
       missile.group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), missile.direction);
+      pulseMissileFlame(missile.group);
       missile.smokeTimer -= dt;
       if (missile.smokeTimer <= 0) {
         missile.smokeTimer = 0.045;
@@ -1386,6 +1458,11 @@ export function createWarfare(options) {
         if (hit) {
           if (hit.enemy) damageEnemy(hit.enemy, 90);
           else if (hit.ship) damageShip(hit.ship, 150, point);
+          const holeTarget = hit.enemy ? hit.enemy.group : hit.ship ? hit.ship.group : hit.arena;
+          if (holeTarget) {
+            try { bulletHoles.scatter(holeTarget, 3, { kind: 'missile' }); } catch { /* decals optional */ }
+          }
+          impactSparks(point, missile.direction.clone().negate(), 2.0, false);
         }
         root.remove(missile.group);
         missiles.splice(i, 1);
@@ -1409,7 +1486,7 @@ export function createWarfare(options) {
     ));
     explosion(burst, 0.5);
     if (playTone) playTone(120, 0.08, 'square', 0.012);
-    if (Math.random() < 0.07) hitPlayer(0.8);
+    if (Math.random() < 0.07) hitPlayer(0.8, 'flak');
   }
 
   function updateShipSmoke(ship, dt) {
@@ -1777,7 +1854,7 @@ export function createWarfare(options) {
   }
 
   return {
-    update, setActive, setPvp, resetPlayer, getStats, state, ships, enemies, enemyMissiles,
+    update, setActive, setPvp, resetPlayer, getStats, state, ships, enemies, enemyMissiles, bulletHoles,
     // Test hooks: the same calls the mouse and the K key make.
     fireGuns, fireMissile, deployFlares, launchEnemyMissile,
     setGunHeld: (held) => { state.gunHeld = !!held; }

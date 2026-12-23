@@ -389,10 +389,37 @@ body.paused #mission-toast{display:none!important}
 #flight-hud .fh-counters{justify-self:end;display:flex;flex-direction:column;align-items:flex-end;gap:5px}
 #flight-hud .fh-counters span{min-width:86px;padding:5px 10px;border:1px solid rgba(150,220,255,.26);border-radius:8px;background:rgba(6,14,22,.8);color:#ffd166;font-size:11px;letter-spacing:.6px;font-variant-numeric:tabular-nums;text-align:right;backdrop-filter:blur(8px)}
 #flight-hud .fh-counters b{font-size:13px;color:#f4fcff}
-#flight-hud .fh-reticle{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px 0 0 -31px;border-radius:50%;border:1px solid rgba(150,235,255,.45);box-shadow:0 0 20px #5fd6ff2e;opacity:.85}
-#flight-hud .fh-reticle:before{content:'';position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;border:1px solid #a6f2ff;background:#a6f2ff33;box-shadow:0 0 10px #7fe6ff}
-#flight-hud .fh-reticle:after{content:'';position:absolute;left:13px;right:13px;top:50%;height:1px;background:linear-gradient(90deg,transparent,#a6f2ffaa,transparent)}
-#flight-hud .fh-reticle i{position:absolute;top:13px;bottom:13px;left:50%;width:1px;background:linear-gradient(180deg,transparent,#a6f2ffaa,transparent)}
+/* HUD gunsight: a green phosphor SVG sight with a ring, range arc, ladder,
+   centre pipper, lead pipper (slides to the locked target) and flight path marker.
+   It sits in its own fixed layer (#flight-reticle) so it stays visible over the
+   Real Plane Damage HUD as well as the legacy flight HUD. */
+#flight-reticle{position:fixed;inset:0;z-index:55;pointer-events:none;display:none;font-family:'Barlow Condensed','Arial Narrow',Arial,sans-serif}
+body.flight-mode #flight-reticle{display:block}
+body.paused #flight-reticle,body.flight-chart-open #flight-reticle,body.rpd-crash #flight-reticle,body.rpd-replay-active #flight-reticle,body.rpd-modal-open #flight-reticle,#flight-reticle.rpd-off{display:none}
+#flight-reticle .fh-reticle{position:absolute;left:50%;top:50%;width:164px;height:164px;margin:-82px 0 0 -82px;pointer-events:none;opacity:.94;filter:drop-shadow(0 0 4px rgba(84,255,170,.55)) drop-shadow(0 0 13px rgba(60,220,150,.26));transition:opacity .2s ease}
+#flight-reticle .fh-reticle-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+#flight-reticle .fh-reticle-svg *{vector-effect:non-scaling-stroke}
+#flight-reticle .fh-rt-ring{fill:none;stroke:#86ffc0;stroke-width:1.25;opacity:.5}
+#flight-reticle .fh-rt-ring-bold{fill:none;stroke:#b2ffd8;stroke-width:2.8}
+#flight-reticle .fh-rt-arc{fill:none;stroke:#7dffbb;stroke-width:1.5;opacity:.72}
+#flight-reticle .fh-rt-cross{fill:none;stroke:#b2ffd8;stroke-width:1.7}
+#flight-reticle .fh-rt-ladder{fill:none;stroke:#b2ffd8;stroke-width:2.4}
+#flight-reticle .fh-rt-diag{fill:none;stroke:#86ffc0;stroke-width:1.4;opacity:.68}
+#flight-reticle .fh-rt-gap{fill:none;stroke:#d2ffe8;stroke-width:1.5}
+#flight-reticle .fh-rt-pipper{fill:#e2fff2}
+#flight-reticle .fh-fpm,#flight-reticle .fh-lead{opacity:0;transition:opacity .12s linear,transform .07s linear}
+#flight-reticle .fh-fpm.on{opacity:.92}
+#flight-reticle .fh-fpm circle{fill:none;stroke:#b2ffd8;stroke-width:1.5}
+#flight-reticle .fh-fpm path{fill:none;stroke:#b2ffd8;stroke-width:1.5}
+#flight-reticle .fh-lead.on{opacity:.96}
+#flight-reticle .fh-lead circle{fill:rgba(255,214,90,.14);stroke:#ffd65a;stroke-width:1.7}
+#flight-reticle .fh-lead path{fill:none;stroke:#ffd65a;stroke-width:1.5}
+#flight-reticle .fh-lead.clamped{opacity:.62}
+#flight-reticle .fh-lead.clamped circle{stroke:#ff9a4d}
+#flight-reticle .fh-lead.clamped path{stroke:#ff9a4d}
+#flight-reticle .fh-reticle-readout{position:absolute;left:50%;top:100%;transform:translate(-50%,5px);font-size:9px;font-weight:700;letter-spacing:1.8px;color:#c2ffe0;text-shadow:0 0 8px rgba(80,255,170,.6),0 1px 3px #000;white-space:nowrap;font-variant-numeric:tabular-nums}
+#flight-reticle .fh-reticle-readout span{opacity:0;transition:opacity .15s}
+#flight-reticle .fh-reticle-readout span.on{opacity:.95}
 #flight-hud .fh-dial{position:absolute;bottom:18px;display:flex;flex-direction:column;align-items:center;gap:6px;z-index:1}
 #flight-hud .fh-dial-left{left:22px}
 #flight-hud .fh-dial-right{right:22px}
@@ -429,7 +456,8 @@ body.paused #mission-toast{display:none!important}
  #flight-hud .fh-counters b{font-size:9px}
  #flight-hud .fh-config{display:none}
  #flight-hud .fh-dial{display:none}
- #flight-hud .fh-reticle{width:44px;height:44px;margin:-22px 0 0 -22px}
+ #flight-reticle .fh-reticle{width:108px;height:108px;margin:-54px 0 0 -54px}
+ #flight-reticle .fh-reticle-readout{font-size:7px;letter-spacing:1.3px}
  #flight-hud .fh-abilities{bottom:158px;gap:5px}
  #flight-hud .fh-ability{width:46px;padding:5px 3px 4px}
  #flight-hud .fh-ability svg{width:16px;height:16px}
@@ -449,7 +477,7 @@ body.paused #mission-toast{display:none!important}
 #flight-hud .fh-dial-left{align-items:flex-start}
 #flight-hud .fh-dial-right{align-items:flex-end}
 #flight-hud .fh-dial-right .fh-dial-sub{justify-content:flex-end}
-#flight-hud .fh-reticle{border-color:rgba(160,245,255,.62);opacity:.95}
+#flight-reticle .fh-reticle{opacity:.97}
 body.flight-mode .mp-hud{bottom:196px}
 @media(min-width:721px){body.flight-mode #city-vehicle-hint{bottom:172px!important}}
 @media(max-width:721px){body.flight-mode #city-vehicle-hint{bottom:330px!important}}

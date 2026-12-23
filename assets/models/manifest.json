@@ -1,5 +1,5 @@
 {
-  "note": "Slots for the supplied GLB models. A plane gets its file only when its own id is listed here; the rest use the sculpted in-game 3D shapes from AIRCRAFT_SHAPES.",
+  "note": "Slots for the supplied GLB models. Flown fleet planes use the real-aircraft models from aircraft-models.js; only parked apron aircraft still use the two supplied files listed here.",
   "airport": "airport.glb",
   "airliner": "plane-airliner.glb",
   "terminal": "airport-terminal.glb",
@@ -7,10 +7,7 @@
   "hangar": "airport-hangar.glb",
   "aircraft": {
     "skyhawk": "plane-prop.glb",
-    "corsair": "plane-turboprop.glb",
-    "meridian": "plane-bizjet.glb",
-    "airliner": "plane-airliner.glb",
-    "freighter": "plane-freighter.glb"
+    "corsair": "plane-turboprop.glb"
   },
   "aircraftYaw": {
     "note": "Radians to turn each supplied aircraft so its nose points forward (+Z). Measured from the model files: all five already face +Z.",

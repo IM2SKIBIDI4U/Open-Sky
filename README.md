@@ -118,6 +118,8 @@ Large model textures are still redrawn smaller on phones at LOW. Phones skip the
 - `arena/arena.js` — queue, teams, the match protocol and combat scoring
 - `arena/ui.js`, `arena.css` — the new front end and theme
 - `game.js`, `warfare.js`, `multiplayer.js` — the 3D engine, weapons and room transport
+- `aircraft-models.js` — real-aircraft 3D models for the whole fleet and the 3D missile models
+- `bullet-holes.js` — impact decal bullet holes for aircraft and ships
 - `crazygames.js` — CrazyGames SDK hooks, portal mute setting, the hangar reward offer and portal multiplayer room data
 - `vendor/mqtt/mqtt.bundle.js` — bundled MQTT browser client
 

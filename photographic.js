@@ -11,9 +11,9 @@ import * as THREE from 'three';
 
 const QUALITY = Object.freeze({
   low:    { samples: 0, fxaa: false, bloom: false, taps: 4,  maxBlur: 0.0,  aperture: 0.0,  grain: 0.0,   handheld: 0.25, ca: 0.0,    vignette: 0.24, bloomStrength: 0.0,  sharpen: 0.0,  saturation: 1.04 },
-  medium: { samples: 0, fxaa: true,  bloom: true,  taps: 4,  maxBlur: 0.55, aperture: 0.16, grain: 0.003, handheld: 0.45, ca: 0.0,    vignette: 0.36, bloomStrength: 0.22, sharpen: 0.46, saturation: 1.08 },
-  high:   { samples: 4, fxaa: false, bloom: true,  taps: 8,  maxBlur: 1.25, aperture: 0.26, grain: 0.004, handheld: 0.55, ca: 0.0005, vignette: 0.44, bloomStrength: 0.30, sharpen: 0.55, saturation: 1.12 },
-  max:    { samples: 4, fxaa: false, bloom: true,  taps: 10, maxBlur: 1.5,  aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0006, vignette: 0.46, bloomStrength: 0.36, sharpen: 0.60, saturation: 1.15 }
+  medium: { samples: 0, fxaa: true,  bloom: true,  taps: 4,  maxBlur: 0.55, aperture: 0.16, grain: 0.003, handheld: 0.45, ca: 0.0,    vignette: 0.36, bloomStrength: 0.20, sharpen: 0.46, saturation: 1.06 },
+  high:   { samples: 4, fxaa: false, bloom: true,  taps: 8,  maxBlur: 1.25, aperture: 0.26, grain: 0.004, handheld: 0.55, ca: 0.0005, vignette: 0.44, bloomStrength: 0.28, sharpen: 0.55, saturation: 1.08 },
+  max:    { samples: 4, fxaa: false, bloom: true,  taps: 10, maxBlur: 1.5,  aperture: 0.30, grain: 0.005, handheld: 0.60, ca: 0.0006, vignette: 0.46, bloomStrength: 0.32, sharpen: 0.60, saturation: 1.10 }
 });
 
 const QUAD_VERTEX = `
@@ -486,6 +486,14 @@ export function createPhotographicPipeline(renderer, options = {}) {
       brightMaterial.uniforms.tScene.value = sceneTarget.texture;
       brightMaterial.uniforms.uThreshold.value = halfFloat ? 1.55 : 0.8;
       renderPass(brightMaterial, bloomA);
+      blurMaterial.uniforms.tSource.value = bloomA.texture;
+      blurMaterial.uniforms.uDirection.value.set(1, 0);
+      renderPass(blurMaterial, bloomB);
+      blurMaterial.uniforms.tSource.value = bloomB.texture;
+      blurMaterial.uniforms.uDirection.value.set(0, 1);
+      renderPass(blurMaterial, bloomA);
+      // A second, wider pair spreads the halo into a soft glare instead of a
+      // tight outline around bright edges (sun, snow, runway lights, lamps).
       blurMaterial.uniforms.tSource.value = bloomA.texture;
       blurMaterial.uniforms.uDirection.value.set(1, 0);
       renderPass(blurMaterial, bloomB);
