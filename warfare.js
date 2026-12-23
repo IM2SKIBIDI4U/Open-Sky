@@ -704,8 +704,8 @@ export function createWarfare(options) {
         speed: 195,
         pitch: 0,
         roll: 0,
-        fireTimer: 0.5 + Math.random() * 0.9,
-        missileTimer: 10 + Math.random() * 8,
+        fireTimer: 0.7 + Math.random() * 1.1,
+        missileTimer: 14 + Math.random() * 10,
         waypoint: new THREE.Vector3(x, spec.altitude, z),
         alive: true,
         falling: false,
@@ -738,7 +738,7 @@ export function createWarfare(options) {
         '<div class="war-objective">SINK SHIPS <b id="war-ships">0/4</b> · DOWN FIGHTERS <b id="war-fighters">0/4</b></div>' +
       '</div>' +
       '<div class="war-lock hidden" id="war-lock"><i></i><span id="war-lock-range"></span></div>' +
-      '<div class="war-alert" id="war-alert">' + (usesTouch() ? 'MISSILE INCOMING · TAP FLR FOR FLARES' : 'MISSILE INCOMING · PRESS V FOR FLARES') + '</div>' +
+      '<div class="war-alert" id="war-alert">DEPLOY FLARES · ' + (usesTouch() ? 'TAP FLR' : 'PRESS V') + '</div>' +
       '<div class="war-flash" id="war-flash"></div>' +
       '<div class="war-banner" id="war-banner">COMBAT AIR PATROL<small>' + (usesTouch() ? 'TAP GUN · MSL · FLR · SINK THE FLEET · DOWN THE FIGHTERS' : 'GUNS: LEFT CLICK OR J · MISSILES: RIGHT CLICK OR K · FLARES: V · SINK THE FLEET · DOWN THE FIGHTERS') + '</small></div>' +
       '<div class="war-touch"><button type="button" id="war-touch-gun">GUN</button><button type="button" id="war-touch-msl">MSL</button><button type="button" id="war-touch-flr">FLR</button></div>';
@@ -1243,9 +1243,9 @@ export function createWarfare(options) {
     tracer(origin, direction, 900, true);
     // Aggressive fighters: they hit more often and for more damage than before,
     // but a long-range shot still misses often so evasive flying pays off.
-    const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2500, 0.28, 0.88);
-    if (Math.random() < (1 - missChance) * 0.62) {
-      hitPlayer(1.1 + Math.random() * 1.6, 'bullet');
+    const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.4, 0.94);
+    if (Math.random() < (1 - missChance) * 0.5) {
+      hitPlayer(0.8 + Math.random() * 1.3, 'bullet');
       if (playTone) playTone(300 + Math.random() * 120, 0.05, 'square', 0.02);
       if (onHint && Math.random() < 0.16) onHint('HIT · EVADE · HULL ' + Math.round(state.hull) + '%', 1800);
     } else {
@@ -1284,11 +1284,11 @@ export function createWarfare(options) {
     }
     target = target.clone();
     target.y = Math.max(70, target.y);
-    enemy.speed = lerp(enemy.speed, enemy.aggression ? 235 : 165, clamp(dt * 0.8, 0, 1));
+    enemy.speed = lerp(enemy.speed, enemy.aggression ? 220 : 165, clamp(dt * 0.8, 0, 1));
     const desired = target.clone().sub(position);
     const desiredHeading = Math.atan2(desired.x, desired.z);
     let delta = ((desiredHeading - enemy.heading + Math.PI * 3) % TAU) - Math.PI;
-    const turnRate = 0.85 + (enemy.aggression ? 0.95 : 0);
+    const turnRate = 0.85 + (enemy.aggression ? 0.8 : 0);
     enemy.heading += clamp(delta, -turnRate * dt, turnRate * dt);
     const desiredPitch = Math.atan2(desired.y, Math.hypot(desired.x, desired.z));
     enemy.pitch = lerp(enemy.pitch, clamp(desiredPitch, -0.5, 0.58), clamp(dt * 2.2, 0, 1));
@@ -1319,16 +1319,16 @@ export function createWarfare(options) {
     enemy.fireTimer -= dt;
     const aimAngle = Math.abs(((Math.atan2(toPlayer.x, toPlayer.z) - enemy.heading + Math.PI * 3) % TAU) - Math.PI);
     const ghosted = (state.ghost || 0) > 0;
-    if (!ghosted && range < 1350 && aimAngle < 0.32 && enemy.fireTimer <= 0 && player.alive) {
-      enemy.fireTimer = 0.32 + Math.random() * 0.42;
+    if (!ghosted && range < 1150 && aimAngle < 0.28 && enemy.fireTimer <= 0 && player.alive) {
+      enemy.fireTimer = 0.5 + Math.random() * 0.55;
       enemyFire(enemy);
     }
     // Two guided missiles may be in the air at once and the launchers reload
     // quickly. They are real guided projectiles: a flare, a hard break or an
     // ability decoy can still defeat them.
     enemy.missileTimer -= dt;
-    if (!ghosted && range < 2200 && enemy.missileTimer <= 0 && enemyMissiles.length < 2 && player.alive) {
-      enemy.missileTimer = 9 + Math.random() * 7;
+    if (!ghosted && range < 1900 && enemy.missileTimer <= 0 && enemyMissiles.length < 2 && player.alive) {
+      enemy.missileTimer = 13 + Math.random() * 9;
       launchEnemyMissile(enemy, player);
     }
   }
@@ -1346,16 +1346,19 @@ export function createWarfare(options) {
     enemyMissiles.push({
       group,
       direction,
-      speed: 190,
-      turn: 1.05,
+      speed: 185,
+      turn: 0.85,
       life: 8.5,
       age: 0,
       smokeTimer: 0,
       decoyed: false,
       decoy: null
     });
+    // Big, clear callout: the pilot is told to deploy flares the moment a
+    // missile leaves a fighter. The RPD HUD keeps the warning on screen until
+    // the missile is decoyed, hits, or runs out of fuel.
     state.alert = 4.2;
-    if (onHint) onHint(usesTouch() ? 'ENEMY MISSILE INCOMING · TAP FLR OR BREAK HARD' : 'ENEMY MISSILE INCOMING · PRESS V FOR FLARES OR BREAK HARD', 3000);
+    if (onHint) onHint(usesTouch() ? 'DEPLOY FLARES · MISSILE INCOMING · TAP FLR' : 'DEPLOY FLARES · MISSILE INCOMING · PRESS V', 3600);
     if (playTone) playTone(880, 0.25, 'square', 0.03);
   }
 
@@ -1401,7 +1404,7 @@ export function createWarfare(options) {
         }
         const distance = pos.distanceTo(player.rig.position);
         if (!missile.decoyed && distance < 11) {
-          hitPlayer(10 + Math.random() * 6, 'missile');
+          hitPlayer(7 + Math.random() * 5, 'missile');
           explosion(pos, 2.2);
           if (onHint) onHint('MISSILE HIT · HULL ' + Math.round(state.hull) + '%', 2200);
           remove = true;
@@ -1622,12 +1625,12 @@ export function createWarfare(options) {
     if (alive >= 4) return;
     state.respawnTimer = (state.respawnTimer || 0) - dt;
     if (state.respawnTimer > 0) return;
-    state.respawnTimer = 9;
+    state.respawnTimer = 14;
     const player = getPlayer();
     if (!player || !player.rig) return;
     const group = buildFighter();
     const angle = Math.random() * TAU;
-    const distance = 1100 + Math.random() * 600;
+    const distance = 1400 + Math.random() * 600;
     const heading = player.heading + angle;
     const altitude = clamp((player.rig.position.y || 200) + (Math.random() - 0.5) * 200, 160, 480);
     group.position.set(
@@ -1645,8 +1648,8 @@ export function createWarfare(options) {
       speed: 200,
       pitch: 0,
       roll: 0,
-      fireTimer: 0.6,
-      missileTimer: 6 + Math.random() * 6,
+      fireTimer: 0.8,
+      missileTimer: 10 + Math.random() * 8,
       waypoint: group.position.clone(),
       alive: true,
       falling: false,
@@ -1880,7 +1883,10 @@ export function createWarfare(options) {
       enemyAlive: enemies.filter((e) => e.alive).length,
       shipsAlive: ships.filter((s) => !s.dead).length,
       lock: state.lock ? (state.lock.name || 'FIGHTER') : null,
-      ghost: Math.max(0, state.ghost || 0)
+      ghost: Math.max(0, state.ghost || 0),
+      // Number of guided missiles still chasing the player. The HUD shows the
+      // DEPLOY FLARES warning while this is above zero.
+      incomingMissile: enemyMissiles.filter((m) => !m.decoyed).length
     };
   }
 

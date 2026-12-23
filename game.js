@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
-import { createWarfare } from './warfare.js?v=24';
+import { createWarfare } from './warfare.js?v=27';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=10';
 import { initPlaneDamage } from './plane-damage.js?v=43';
@@ -17893,6 +17893,7 @@ planeDamage = initPlaneDamage({
   fireFlares: () => { try { ensureWarfare()?.deployFlares(); return true; } catch { return false; } },
   triggerAbility: () => { try { return triggerSpecialAbility() === true; } catch { return false; } },
   getAbility: () => { try { return abilityState(); } catch { return null; } },
+  warStats: () => { try { return ensureWarfare()?.getStats() || null; } catch { return null; } },
   scanServers: (codes, ms) => netScanPublicServers(codes || PUBLIC_SERVER_CODES, ms || 2400),
   getPublicServers: () => ({ list: PUBLIC_SERVERS.slice(), capacity: MULTIPLAYER_CAPACITY }),
   rebuildAircraft: () => { applySelectedAircraft(); },

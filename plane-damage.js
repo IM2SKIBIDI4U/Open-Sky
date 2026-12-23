@@ -3174,6 +3174,7 @@ export function initPlaneDamage(engine) {
       '  <div class="rpd-touch-fire" id="rpd-touch-fire" aria-label="Fire controls"><button type="button" id="rpd-fire-gun" data-rpd-fire="gun" aria-label="Fire the cannon">GUN</button><button type="button" id="rpd-fire-msl" data-rpd-fire="msl" aria-label="Fire a missile">MSL</button><button type="button" id="rpd-fire-flr" data-rpd-fire="flr" aria-label="Release flares">FLR</button></div>',
       '  <div class="rpd-hud-damage"><div class="rpd-dmg-head"><span>AIRFRAME</span><b id="rpd-hull-val">100%</b></div><div class="rpd-hull-bar"><i id="rpd-hull-fill"></i></div><div id="rpd-parts"></div></div>',
       '  <div id="rpd-feed"></div>',
+      '  <div id="rpd-missile-warn" role="alert" aria-live="assertive"><b>DEPLOY FLARES</b><span id="rpd-missile-warn-sub">MISSILE INCOMING · PRESS V</span><em id="rpd-missile-warn-count">FLARES 6 LEFT</em></div>',
       '</div>',
       '<div id="rpd-match-hud" class="rpd-layer hidden"><div class="rpd-mh-side left"><b id="rpd-mh-score">ALPHA 0 · 3:00 · BRAVO 0</b><span id="rpd-mh-sub">MATCH</span></div><div class="rpd-mh-mid"><div class="rpd-mh-shield"><i id="rpd-mh-shield-fill"></i></div><span id="rpd-mh-shield">SHIELD 100%</span></div><div class="rpd-mh-side right"><b id="rpd-mh-kd">K 0 · D 0</b><span id="rpd-mh-room"></span></div></div>',
       '<div id="rpd-respawn" class="rpd-layer hidden"><b id="rpd-respawn-title">SHOT DOWN</b><span id="rpd-respawn-txt">RESPAWN IN 3</span></div>',
@@ -4020,6 +4021,20 @@ export function initPlaneDamage(engine) {
     set('rpd-hud-weather', weatherLabel());
     // Special ability button: hidden for aircraft without one, shows the name,
     // the active time left or the recharge countdown.
+    // Incoming missile warning: stays on screen while a guided missile is
+    // chasing the player, so the call to deploy flares is impossible to miss.
+    const war = engine.warStats ? engine.warStats() : null;
+    const warnEl = $id('rpd-missile-warn');
+    if (warnEl) {
+      const incoming = !!(war && war.incomingMissile > 0);
+      warnEl.classList.toggle('show', incoming);
+      if (incoming) {
+        const sub = $id('rpd-missile-warn-sub');
+        if (sub) sub.textContent = isTouchUi() ? 'MISSILE INCOMING · TAP FLR' : 'MISSILE INCOMING · PRESS V';
+        const count = $id('rpd-missile-warn-count');
+        if (count) count.textContent = war.flares > 0 ? 'FLARES ' + war.flares + ' LEFT' : 'NO FLARES LEFT';
+      }
+    }
     const ab = engine.getAbility ? engine.getAbility() : null;
     const abBtn = $id('rpd-ability');
     if (abBtn) {

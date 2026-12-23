@@ -455,6 +455,24 @@ body.rpd-crash::after, body.rpd-replay-active::after { bottom: 0; }
 .rpd-act.ability.active { background: rgba(255, 122, 32, .9); color: #14100a; border-color: #ffd9a8; }
 .rpd-act.ability.cooling { opacity: .62; }
 
+/* Incoming missile warning: a flashing DEPLOY FLARES banner in the middle of
+   the screen while a guided missile is chasing the pilot. */
+#rpd-missile-warn {
+  position: absolute; left: 50%; top: 27%; z-index: 66; pointer-events: none;
+  transform: translate(-50%, -50%); display: none; flex-direction: column; align-items: center; gap: 3px;
+  padding: 10px 24px; border-radius: 6px; text-align: center;
+  background: rgba(46, 8, 5, .88); border: 1px solid #ff5a46;
+  box-shadow: 0 0 28px rgba(255, 70, 40, .38);
+}
+#rpd-missile-warn.show { display: flex; animation: rpdMissileWarn .44s steps(2, end) infinite; }
+#rpd-missile-warn b {
+  font-size: clamp(20px, 3.4vw, 34px); font-weight: 900; letter-spacing: .16em; line-height: 1;
+  color: #ffd0c4; text-shadow: 0 0 18px rgba(255, 90, 60, .7);
+}
+#rpd-missile-warn span { font-size: 12px; font-weight: 800; letter-spacing: .18em; color: #ff9c8a; }
+#rpd-missile-warn em { font-style: normal; font-size: 10.5px; font-weight: 700; letter-spacing: .2em; color: #ffc7a6; opacity: .85; }
+@keyframes rpdMissileWarn { 50% { opacity: .35; } }
+
 #rpd-toast {
   position: absolute; left: 50%; top: 70px; z-index: 67; pointer-events: none;
   transform: translate(-50%, -8px); opacity: 0; transition: opacity .2s ease, transform .2s ease;
