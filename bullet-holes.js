@@ -1,18 +1,27 @@
 // bullet-holes.js
 // Realistic impact decals for aircraft skins and ships. Every hole is a small
 // bent quad with a painted texture: a dark torn opening, a bright peeled-metal
-// rim, soot halo and hairline cracks. Decals are children of the exact mesh
-// that was hit, so they stick to the skin and travel with the part when it
+// rim, soot halo and hairline cracks. A hole is placed on an exact triangle of
+// the mesh that was hit and becomes a child of that mesh, so it always lies on
+// the skin, faces the same way as the skin and travels with the part when it
 // tears off. Holes are pooled per mesh so long dogfights stay cheap.
 import * as THREE from 'three';
 
 const DECAL_FLAG = 'rpdDecal';
 const MAX_PER_TARGET = 14;
-const worldPos = new THREE.Vector3();
-const worldQuat = new THREE.Quaternion();
-const worldScale = new THREE.Vector3();
-const normalMatrix = new THREE.Matrix3();
-const tmpV = new THREE.Vector3();
+const FORWARD_Z = new THREE.Vector3(0, 0, 1);
+const tmpPoint = new THREE.Vector3();
+const tmpNormal = new THREE.Vector3();
+const tmpVec = new THREE.Vector3();
+const tmpScale = new THREE.Vector3();
+const tmpQuat = new THREE.Quaternion();
+const triA = new THREE.Vector3();
+const triB = new THREE.Vector3();
+const triC = new THREE.Vector3();
+const triE1 = new THREE.Vector3();
+const triE2 = new THREE.Vector3();
+const triPoint = new THREE.Vector3();
+const triNormal = new THREE.Vector3();
 
 function mulberry(seed) {
   let a = seed >>> 0;
@@ -123,7 +132,7 @@ function dentGeometry() {
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i);
     const r2 = x * x + y * y;
-    const z = -0.085 * Math.max(0, 1 - r2 * 2.6);
+    const z = 0.085 * Math.max(0, 1 - r2 * 2.6);
     p.setZ(i, z);
   }
   p.needsUpdate = true;
@@ -163,37 +172,34 @@ function isDecalMesh(o) {
 }
 
 // Add one hole to a target object (usually the Mesh that was hit). The point
-// and normal are in world space; the decal is converted into the target's own
-// space so it follows every movement and part detachment.
+// and normal are in world space. The decal is built in world space (square,
+// facing the normal, lifted a hair off the skin) and then converted into the
+// target's own space with one matrix multiply, so it stays square and on the
+// surface for any mesh scale, rotation or parent transform.
 export function addBulletHole(target, point, normal, opts = {}) {
   if (!target || !point) return null;
   if (!decalMats.length) buildMaterials();
   const kind = opts.kind || 'bullet';
   const shell = kind === 'flak' || kind === 'cannon' || kind === 'missile' || kind === 'shell';
+  const n = tmpNormal.copy(normal || FORWARD_Z).lengthSq() > 1e-8 ? normal.clone() : new THREE.Vector3(0, 1, 0);
+  n.normalize();
   target.updateWorldMatrix(true, true);
-  const localPoint = target.worldToLocal(worldPos.copy(point).clone());
-  normalMatrix.getNormalMatrix(target.matrixWorld).invert();
-  const localNormal = tmpV.copy(normal || new THREE.Vector3(0, 1, 0)).applyMatrix3(normalMatrix);
-  if (localNormal.lengthSq() < 1e-8) localNormal.set(0, 1, 0);
-  localNormal.normalize();
-  target.matrixWorld.decompose(tmpV, worldQuat, worldScale);
-  const scaleAvg = Math.max(0.0001, (Math.abs(worldScale.x) + Math.abs(worldScale.y) + Math.abs(worldScale.z)) / 3);
-  const baseWorld = opts.size ?? (kind === 'flak' || kind === 'missile' ? 0.62 + Math.random() * 0.36 : kind === 'cannon' ? 0.34 + Math.random() * 0.16 : 0.2 + Math.random() * 0.1);
-  const localSize = baseWorld / scaleAvg;
+  const inv = new THREE.Matrix4().copy(target.matrixWorld).invert();
+  const baseWorld = opts.size ?? (kind === 'flak' || kind === 'missile' ? 0.62 + Math.random() * 0.36 : kind === 'cannon' ? 0.34 + Math.random() * 0.16 : 0.22 + Math.random() * 0.12);
+  const worldSize = baseWorld * (0.86 + Math.random() * 0.3);
   const variants = decalMats.filter((m) => m.shell === shell);
   const mat = variants[Math.floor(Math.random() * variants.length)].mat;
   const mesh = new THREE.Mesh(decalGeo, mat);
   mesh.userData[DECAL_FLAG] = true;
   mesh.name = 'bullet_hole';
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), localNormal);
-  const spin = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.random() * Math.PI * 2);
-  q.multiply(spin);
-  // Lift the decal off the skin by a hair so it never sinks into the surface.
-  mesh.position.copy(localPoint).addScaledVector(localNormal, localSize * 0.012);
-  mesh.quaternion.copy(q);
-  const size = localSize * (0.86 + Math.random() * 0.3);
-  mesh.scale.set(size, size, size);
-  mesh.updateMatrix();
+  tmpQuat.setFromUnitVectors(FORWARD_Z, n);
+  tmpQuat.multiply(new THREE.Quaternion().setFromAxisAngle(FORWARD_Z, Math.random() * Math.PI * 2));
+  tmpScale.set(worldSize, worldSize, worldSize);
+  tmpPoint.copy(point).addScaledVector(n, worldSize * 0.035 + 0.006);
+  const world = new THREE.Matrix4().compose(tmpPoint, tmpQuat, tmpScale);
+  world.premultiply(inv);
+  world.decompose(mesh.position, mesh.quaternion, mesh.scale);
+  mesh.matrix.copy(world);
   mesh.matrixAutoUpdate = false;
   mesh.frustumCulled = true;
   mesh.raycast = () => {};
@@ -210,28 +216,80 @@ export function addBulletHole(target, point, normal, opts = {}) {
   return mesh;
 }
 
-function randomUnit(out) {
-  const z = Math.random() * 2 - 1;
-  const a = Math.random() * Math.PI * 2;
-  const r = Math.sqrt(Math.max(0, 1 - z * z));
-  return out.set(Math.cos(a) * r, z, Math.sin(a) * r);
+// --- surface sampling -------------------------------------------------------
+// Cumulative triangle areas per geometry let the scatter code drop holes on
+// random spots of the real skin: no raycast can miss, so a hole never floats.
+const triCache = new WeakMap();
+function geometryTriAreas(geo) {
+  let data = triCache.get(geo);
+  if (data) return data;
+  const pos = geo.attributes && geo.attributes.position;
+  if (!pos) return null;
+  const idx = geo.index ? geo.index.array : null;
+  const triCount = Math.floor((idx ? idx.length : pos.count) / 3);
+  if (!triCount) return null;
+  const cum = new Float32Array(triCount);
+  let total = 0;
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idx ? idx[t * 3] : t * 3;
+    const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
+    const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
+    const ax = pos.getX(i0), ay = pos.getY(i0), az = pos.getZ(i0);
+    const bx = pos.getX(i1) - ax, by = pos.getY(i1) - ay, bz = pos.getZ(i1) - az;
+    const cx = pos.getX(i2) - ax, cy = pos.getY(i2) - ay, cz = pos.getZ(i2) - az;
+    const nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
+    total += 0.5 * Math.sqrt(nx * nx + ny * ny + nz * nz);
+    cum[t] = total;
+  }
+  // Scale the triangle areas into world size so mixed-scale rigs weight fairly.
+  geo.getAttribute('position').needsUpdate = false;
+  data = { cum, total, triCount, pos, idx };
+  triCache.set(geo, data);
+  return data;
 }
 
-const raycaster = new THREE.Raycaster();
-const dirV = new THREE.Vector3();
-const centreV = new THREE.Vector3();
-const originV = new THREE.Vector3();
-const sizeV = new THREE.Vector3();
-const meshBox = new THREE.Box3();
+function sampleMeshSurface(mesh) {
+  const geo = mesh.geometry;
+  const data = geometryTriAreas(geo);
+  if (!data || !(data.total > 0)) return null;
+  // Random triangle, area weighted.
+  const r = Math.random() * data.total;
+  let lo = 0, hi = data.triCount - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (data.cum[mid] < r) lo = mid + 1; else hi = mid;
+  }
+  const t = lo;
+  const { pos, idx } = data;
+  const i0 = idx ? idx[t * 3] : t * 3;
+  const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
+  const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
+  triA.fromBufferAttribute(pos, i0);
+  triB.fromBufferAttribute(pos, i1);
+  triC.fromBufferAttribute(pos, i2);
+  let u = Math.random(), v = Math.random();
+  if (u + v > 1) { u = 1 - u; v = 1 - v; }
+  const w = 1 - u - v;
+  triPoint.copy(triA).multiplyScalar(w).addScaledVector(triB, u).addScaledVector(triC, v);
+  triE1.subVectors(triB, triA);
+  triE2.subVectors(triC, triA);
+  triNormal.crossVectors(triE1, triE2);
+  if (triNormal.lengthSq() < 1e-14) return null;
+  triNormal.normalize();
+  const worldPoint = triPoint.clone().applyMatrix4(mesh.matrixWorld);
+  const worldNormal = triNormal.clone().transformDirection(mesh.matrixWorld).normalize();
+  return { point: worldPoint, normal: worldNormal };
+}
 
-// Throw `count` holes at random spots on a rig (aircraft, ship, vehicle). It
-// raycasts the real skin first so every hole sits on a surface facing outward,
-// and falls back to the bounding shape when a ray misses.
+// Throw `count` holes at random spots on a rig (aircraft, ship, vehicle). Every
+// hole is dropped on a real triangle of a visible skin mesh and attached to
+// that mesh, so it sits on the hull and moves with the part.
 export function scatterBulletHoles(target, count = 3, opts = {}) {
   if (!target || count <= 0) return 0;
-  target.updateWorldMatrix(true, true);
   const root = opts.root || target;
   root.updateWorldMatrix(true, true);
+  const kind = opts.kind || 'bullet';
+  const shell = kind === 'flak' || kind === 'cannon' || kind === 'missile' || kind === 'shell';
   const meshes = [];
   root.traverse((o) => {
     if (!o.isMesh || !o.visible || isDecalMesh(o)) return;
@@ -241,44 +299,32 @@ export function scatterBulletHoles(target, count = 3, opts = {}) {
     meshes.push(o);
   });
   if (!meshes.length) return 0;
+  // Rank change: big painted skins (wings, hull) get holes, not tiny lamps.
+  let candidates = meshes.map((mesh) => {
+    const data = geometryTriAreas(mesh.geometry);
+    return { mesh, area: data ? data.total : 0 };
+  }).filter((c) => c.area > 0);
+  if (!candidates.length) return 0;
+  const maxArea = Math.max(...candidates.map((c) => c.area));
+  candidates = candidates.filter((c) => c.area >= maxArea * 0.02);
+  // Scale hole size with the target so a 747 gets holes you can see too.
   const box = new THREE.Box3().setFromObject(root);
-  if (box.isEmpty()) return 0;
-  box.getCenter(centreV);
-  const radius = Math.max(0.4, box.getSize(sizeV).length() * 0.5);
+  const diag = box.isEmpty() ? 10 : box.getSize(tmpVec).length();
+  const sizeBase = Math.max(0.7, Math.min(2.4, diag / 22));
+  const baseSize = opts.size ?? (kind === 'missile' ? 0.55 : kind === 'flak' ? 0.42 : kind === 'cannon' ? 0.3 : 0.22) * sizeBase;
+  const totalArea = candidates.reduce((s, c) => s + c.area, 0);
   let placed = 0;
-  const kind = opts.kind || 'bullet';
   for (let i = 0; i < count; i++) {
-    let done = false;
-    for (let attempt = 0; attempt < 7 && !done; attempt++) {
-      // Pick a mesh that has real area (skip tiny lamps and probes).
-      const mesh = meshes[Math.floor(Math.random() * meshes.length)];
-      meshBox.setFromObject(mesh);
-      if (meshBox.isEmpty()) continue;
-      const span = meshBox.getSize(sizeV).length();
-      if (span < (opts.minSpan ?? 0.6)) continue;
-      meshBox.getCenter(centreV);
-      randomUnit(dirV);
-      originV.copy(centreV).addScaledVector(dirV, span * 0.62 + 0.4);
-      raycaster.set(originV, dirV.clone().negate());
-      raycaster.far = span * 1.6 + 1.2;
-      let hits = null;
-      try { hits = raycaster.intersectObject(mesh, false); } catch { hits = null; }
-      if (hits && hits.length) {
-        const h = hits[0];
-        const wn = h.face ? h.face.normal.clone().transformDirection(mesh.matrixWorld) : dirV.clone().negate();
-        addBulletHole(mesh, h.point, wn, { ...opts, kind });
-        placed++;
-        done = true;
-      }
+    let pick = candidates[0];
+    let r = Math.random() * totalArea;
+    for (const c of candidates) {
+      r -= c.area;
+      if (r <= 0) { pick = c; break; }
     }
-    if (!done) {
-      // Fallback: hug the bounding shape of the whole rig.
-      box.getCenter(centreV);
-      randomUnit(dirV);
-      const p = centreV.clone().addScaledVector(dirV, radius * 0.9);
-      addBulletHole(root, p, dirV.clone(), { ...opts, kind });
-      placed++;
-    }
+    const sample = sampleMeshSurface(pick.mesh);
+    if (!sample) continue;
+    addBulletHole(pick.mesh, sample.point, sample.normal, { ...opts, kind, size: baseSize * (0.85 + Math.random() * 0.35) });
+    placed++;
   }
   return placed;
 }

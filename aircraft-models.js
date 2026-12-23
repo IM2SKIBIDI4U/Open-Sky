@@ -5,6 +5,8 @@
 // landing gear, lamps and ordnance), so each plane matches its real aircraft
 // and needs no extra downloads.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 
 const TAU = Math.PI * 2;
@@ -1838,9 +1840,384 @@ export function hasRealAircraft(id) {
 const templateCache = new Map();
 const TEMPLATE_LIMIT = 14;
 
+// Real-world length of every airframe in metres. The game world is about one
+// unit per metre (a runway is 45 wide and 520 long, a car is 4.5 m), so every
+// plane is built at its real size: a Cessna 172 is 8.3 units long, an F-22 is
+// 18.9 and a 747 is 70.7. Planes therefore look right next to each other and
+// next to the runway.
+export const REAL_SIZE = Object.freeze({
+  skyhawk: 8.3, cub: 6.9, seafarer: 9.2, sailplane: 8.0, corsair: 35.0,
+  barnstormer: 9.5, ironsidef4: 19.2, aerobat: 7.5, meridian: 14.8,
+  brutea10: 16.3, hammerfa18: 18.3, airliner: 39.5, longhaul777: 73.9,
+  jumbo747: 70.7, starfighter: 18.9, ocelotf14: 19.1, kestrelf16: 15.0,
+  lynxf35: 15.7, talonf15e: 19.4, colossus380: 72.7, longbowb52: 48.5,
+  freighter: 66.7, titan225: 84.0, shadowb2: 21.0, frost57: 12.0,
+  umbrasr71: 32.7, trijet: 63.7, concorde: 61.7, yf23: 20.6, darkstar: 15.0
+});
+
+// Real-world wingspan of every airframe in metres.
+export const REAL_SPAN = Object.freeze({
+  skyhawk: 11.0, cub: 10.7, seafarer: 14.6, sailplane: 17.0, corsair: 35.1,
+  barnstormer: 11.2, ironsidef4: 11.7, aerobat: 8.0, meridian: 12.0,
+  brutea10: 17.5, hammerfa18: 13.6, airliner: 35.8, longhaul777: 64.8,
+  jumbo747: 64.4, starfighter: 13.6, ocelotf14: 19.5, kestrelf16: 9.96,
+  lynxf35: 10.7, talonf15e: 13.1, colossus380: 79.8, longbowb52: 56.4,
+  freighter: 97.5, titan225: 88.4, shadowb2: 52.4, frost57: 9.0,
+  umbrasr71: 16.9, trijet: 60.3, concorde: 25.6, yf23: 13.3, darkstar: 9.0
+});
+
+// FLIGHT_VISUAL_LIFT + gearDrop in game.js: how high the rig origin sits above
+// the wheels while the aircraft rests on the ground.
+const GROUND_CLEAR = 1.046;
+const FLIGHT_LIFT = 0.62;
+
+// --- web aircraft models ----------------------------------------------------
+// Sixteen fleet planes use real 3D models downloaded from the web and stored
+// in assets/models/real/<id>.glb (see README for the credits and licences):
+//  - CC0 models from mint.gg: skyhawk, cub, seafarer, sailplane, aerobat,
+//    meridian, freighter, shadowb2, starfighter, lynxf35;
+//  - lite models from "Japan Airliners 3D" by Tabisora (aviation3d.jp), free
+//    for commercial use with credit: corsair, airliner, longhaul777,
+//    jumbo747, colossus380, trijet.
+// Each download is centred, turned nose to +Z, scaled to its real length and
+// cut into RPD damage parts (nose, fuselage, wings, tail, gear).
+export const WEB_AIRCRAFT = Object.freeze([
+  'skyhawk', 'cub', 'seafarer', 'sailplane', 'aerobat', 'meridian',
+  'freighter', 'shadowb2', 'starfighter', 'lynxf35',
+  'corsair', 'airliner', 'longhaul777', 'jumbo747', 'colossus380', 'trijet'
+]);
+const WEB_BASE = new URL('./assets/models/real/', import.meta.url).href;
+const WEB_TEMPLATE_LIMIT = 8;
+const webTemplates = new Map();
+const webLoading = new Map();
+let webListener = null;
+let webLoader = null;
+
+// Called with the plane id when a web model has finished loading, so the game
+// can rebuild a parked aircraft that was still using its fallback model.
+export function setWebModelListener(fn) {
+  webListener = typeof fn === 'function' ? fn : null;
+}
+export function hasWebModel(id) {
+  return WEB_AIRCRAFT.includes(id);
+}
+export function webModelReady(id) {
+  return webTemplates.has(id);
+}
+
+function ensureWebLoader() {
+  if (webLoader) return webLoader;
+  const draco = new DRACOLoader();
+  draco.setDecoderPath(new URL('./vendor/draco/', import.meta.url).href);
+  webLoader = new GLTFLoader();
+  webLoader.setDRACOLoader(draco);
+  return webLoader;
+}
+
+export function loadWebAircraft(id) {
+  if (!WEB_AIRCRAFT.includes(id) || webTemplates.has(id)) return Promise.resolve(webTemplates.has(id));
+  if (webLoading.has(id)) return webLoading.get(id);
+  const promise = new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      webLoading.delete(id);
+      if (ok && webListener) { try { webListener(id); } catch { /* optional */ } }
+      resolve(ok);
+    };
+    try {
+      ensureWebLoader().load(WEB_BASE + id + '.glb', (gltf) => {
+        let ok = false;
+        try { buildWebTemplate(id, gltf.scene); ok = true; }
+        catch (err) { console.warn('[web-aircraft] could not prepare', id, err); }
+        finish(ok);
+      }, undefined, (err) => {
+        console.warn('[web-aircraft] could not load', id, err);
+        finish(false);
+      });
+    } catch (err) {
+      console.warn('[web-aircraft] loader failed', id, err);
+      finish(false);
+    }
+  });
+  webLoading.set(id, promise);
+  return promise;
+}
+
+// Decide whether the model's nose points to -Z. An aircraft tail (fin or wide
+// trailing edge) has much taller or wider cross-section than its nose.
+function webNoseFlip(root) {
+  const v = new THREE.Vector3();
+  const pts = [];
+  let minZ = Infinity, maxZ = -Infinity;
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+    const pos = o.geometry.attributes.position;
+    const step = Math.max(1, Math.floor(pos.count / 500));
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      pts.push(v.x, v.y, v.z);
+      if (v.z < minZ) minZ = v.z;
+      if (v.z > maxZ) maxZ = v.z;
+    }
+  });
+  const span = maxZ - minZ;
+  if (!(span > 0) || pts.length < 6) return false;
+  const slab = span * 0.12;
+  const endScore = (plus) => {
+    let yMin = Infinity, yMax = -Infinity, xMin = Infinity, xMax = -Infinity, n = 0;
+    for (let i = 0; i < pts.length; i += 3) {
+      const z = pts[i + 2];
+      if (plus ? z < maxZ - slab : z > minZ + slab) continue;
+      const x = pts[i], y = pts[i + 1];
+      if (x < xMin) xMin = x; if (x > xMax) xMax = x;
+      if (y < yMin) yMin = y; if (y > yMax) yMax = y;
+      n++;
+    }
+    if (!n) return 0;
+    return (yMax - yMin) + 0.35 * (xMax - xMin);
+  };
+  return endScore(true) > endScore(false) * 1.08;
+}
+
+// Downloaded models with named parts (for example engine_L_1, gear_nose) give
+// the exact damage part of a mesh. Names without a keyword use the geometric
+// rule below.
+function webPartHint(name) {
+  if (!name) return '';
+  const n = String(name).toLowerCase();
+  if (/engine[_\s-]*l/.test(n)) return 'engineL';
+  if (/engine[_\s-]*r/.test(n)) return 'engineR';
+  if (/engine[_\s-]*c/.test(n)) return 'engineC';
+  if (/gear/.test(n)) return 'gear';
+  if (/(wing|flap|aileron|slat|spoiler|winglet)[_\s-]*l\b/.test(n)) return 'wingL';
+  if (/(wing|flap|aileron|slat|spoiler|winglet)[_\s-]*r\b/.test(n)) return 'wingR';
+  return '';
+}
+
+// Float planes and flying boats have no landing gear: their floats or hull
+// bottom must stay on the wing and fuselage parts.
+const WEB_NO_GEAR = Object.freeze(['seafarer', 'freighter']);
+
+function classifyWebPoint(cx, cy, cz, dims, allowGear) {
+  const { L, W, H, y0 } = dims;
+  if (allowGear && cy < y0 + H * 0.2 && Math.abs(cx) < W * 0.2) return 'gear';
+  if (cz > L * 0.3 && Math.abs(cx) < W * 0.14) return 'nose';
+  if (cz < -L * 0.36) return 'tail';
+  if (cz > -L * 0.36 && cz <= L * 0.3 && Math.abs(cx) > W * 0.085) return cx < 0 ? 'wingL' : 'wingR';
+  return 'fuselage';
+}
+
+// Turn a loaded GLB into a template: every mesh is baked into rig space in
+// metres, real size, wheels on the ground line, split into damage parts and
+// merged by material so a rig is only a handful of draw calls.
+function buildWebTemplate(id, scene) {
+  const root = new THREE.Group();
+  root.add(scene);
+  if (webNoseFlip(scene)) root.rotation.y = Math.PI;
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(root);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  if (!(size.z > 0.0001)) throw new Error('empty model');
+  const L = REAL_SIZE[id] || size.z * DEFAULT_SCALE;
+  const W = REAL_SPAN[id] || size.x * (L / size.z);
+  // Fit the real length and the real wingspan: downloaded models have slightly
+  // different proportions, so the wings and body are scaled to the true size
+  // and the height follows the geometric mean.
+  const sz = L / size.z;
+  const sx = W / size.x;
+  const sy = Math.sqrt(sx * sz);
+  const H = size.y * sy;
+  const dims = { L, W, H, y0: -GROUND_CLEAR };
+  const toRig = new THREE.Matrix4()
+    .makeTranslation(-center.x * sx, -box.min.y * sy - GROUND_CLEAR, -center.z * sz)
+    .multiply(new THREE.Matrix4().makeScale(sx, sy, sz));
+
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const na = new THREE.Vector3();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
+  const local = new THREE.Matrix4();
+  const normalMat = new THREE.Matrix3();
+  const buckets = new Map();
+  const sources = [];
+  const plainMat = new Map();
+  const allowGear = !WEB_NO_GEAR.includes(id);
+  root.traverse((o) => {
+    if (!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+    if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+    const hint = webPartHint((o.name || '') + ' ' + ((o.parent && o.parent.name) || ''));
+    let mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (!mat) return;
+    // Many downloaded PBR models carry high metalness values that only look
+    // right with an HDRI environment. The game has none on low graphics, so
+    // limit metalness: the paint stays the same white or colour in every mode.
+    if (mat.isMeshStandardMaterial && !mat.userData.rpdTuned) {
+      mat.userData.rpdTuned = true;
+      if (mat.metalness > 0.18) mat.metalness = 0.18;
+      mat.envMapIntensity = 1.0;
+    }
+    const colAttr = o.geometry.attributes.color || null;
+    // Some primitives use a vertex-colour material but have no colour data.
+    // Without the data the shader reads black, so those primitives get a copy
+    // of the material without vertex colours.
+    if (mat.vertexColors && !colAttr) {
+      let plain = plainMat.get(mat.uuid);
+      if (!plain) {
+        plain = mat.clone();
+        plain.vertexColors = false;
+        plainMat.set(mat.uuid, plain);
+      }
+      mat = plain;
+    }
+    sources.push({ mesh: o, material: mat, colAttr, hint });
+  });
+  for (const { mesh, material, colAttr, hint } of sources) {
+    const geo = mesh.geometry;
+    const pos = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const uv = geo.attributes.uv || null;
+    const idx = geo.index ? geo.index.array : null;
+    const triCount = Math.floor((idx ? idx.length : pos.count) / 3);
+    local.multiplyMatrices(toRig, mesh.matrixWorld);
+    normalMat.getNormalMatrix(local);
+    const hasNormal = !!nor;
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx[t * 3] : t * 3;
+      const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
+      const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
+      a.fromBufferAttribute(pos, i0).applyMatrix4(local);
+      b.fromBufferAttribute(pos, i1).applyMatrix4(local);
+      c.fromBufferAttribute(pos, i2).applyMatrix4(local);
+      const cx = (a.x + b.x + c.x) / 3, cy = (a.y + b.y + c.y) / 3, cz = (a.z + b.z + c.z) / 3;
+      const part = hint || classifyWebPoint(cx, cy, cz, dims, allowGear);
+      const key = part + '|' + material.uuid + '|' + (uv ? 'uv' : 'x') + '|' + (hasNormal ? 'n' : 'x') + '|' + (colAttr ? 'c' : 'x');
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { part, material, pos: [], nor: hasNormal ? [] : null, uv: uv ? [] : null, col: colAttr ? [] : null };
+        buckets.set(key, bucket);
+      }
+      // Normals first: stored normals are outward, so the triangle winding is
+      // matched to them. Mirrored nodes (scale -1) and exporters with reversed
+      // winding then still light and cull exactly like the source model.
+      let n0x = 0, n0y = 1, n0z = 0, n1x = 0, n1y = 1, n1z = 0, n2x = 0, n2y = 1, n2z = 0;
+      if (hasNormal) {
+        na.fromBufferAttribute(nor, i0).applyMatrix3(normalMat).normalize(); n0x = na.x; n0y = na.y; n0z = na.z;
+        na.fromBufferAttribute(nor, i1).applyMatrix3(normalMat).normalize(); n1x = na.x; n1y = na.y; n1z = na.z;
+        na.fromBufferAttribute(nor, i2).applyMatrix3(normalMat).normalize(); n2x = na.x; n2y = na.y; n2z = na.z;
+      }
+      e1.set(b.x - a.x, b.y - a.y, b.z - a.z);
+      e2.set(c.x - a.x, c.y - a.y, c.z - a.z);
+      const gx = e1.y * e2.z - e1.z * e2.y;
+      const gy = e1.z * e2.x - e1.x * e2.z;
+      const gz = e1.x * e2.y - e1.y * e2.x;
+      const agree = gx * (n0x + n1x + n2x) + gy * (n0y + n1y + n2y) + gz * (n0z + n1z + n2z);
+      if (agree < 0) {
+        // Swap the last two corners so the front face matches the normal.
+        const tx = b.x, ty = b.y, tz = b.z;
+        b.set(c.x, c.y, c.z); c.set(tx, ty, tz);
+        const ax = n1x, ay = n1y, az = n1z;
+        n1x = n2x; n1y = n2y; n1z = n2z; n2x = ax; n2y = ay; n2z = az;
+        if (uv) {
+          const u1x = uv.getX(i1), u1y = uv.getY(i1), u2x = uv.getX(i2), u2y = uv.getY(i2);
+          bucket.uv.push(uv.getX(i0), uv.getY(i0), u2x, u2y, u1x, u1y);
+        }
+      } else if (uv) {
+        bucket.uv.push(uv.getX(i0), uv.getY(i0), uv.getX(i1), uv.getY(i1), uv.getX(i2), uv.getY(i2));
+      }
+      bucket.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+      if (hasNormal) bucket.nor.push(n0x, n0y, n0z, n1x, n1y, n1z, n2x, n2y, n2z);
+      if (colAttr) {
+        bucket.col.push(colAttr.getX(i0), colAttr.getY(i0), colAttr.getZ(i0), colAttr.getX(i1), colAttr.getY(i1), colAttr.getZ(i1), colAttr.getX(i2), colAttr.getY(i2), colAttr.getZ(i2));
+      }
+    }
+  }
+  if (!buckets.size) throw new Error('no triangles');
+  const group = new THREE.Group();
+  group.name = 'web_aircraft_model';
+  for (const bucket of buckets.values()) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(bucket.pos, 3));
+    if (bucket.nor && bucket.nor.length === bucket.pos.length) g.setAttribute('normal', new THREE.Float32BufferAttribute(bucket.nor, 3));
+    else g.computeVertexNormals();
+    if (bucket.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uv, 2));
+    if (bucket.col && bucket.col.length === bucket.pos.length) g.setAttribute('color', new THREE.Float32BufferAttribute(bucket.col, 3));
+    g.computeBoundingBox();
+    g.computeBoundingSphere();
+    const mat = bucket.material;
+    if (mat && mat.transparent && mat.opacity > 0.5) mat.depthWrite = false;
+    const mesh = new THREE.Mesh(g, mat);
+    mesh.name = 'web_' + bucket.part;
+    mesh.userData.rpdPart = bucket.part;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    group.add(mesh);
+  }
+  if (webTemplates.has(id)) webTemplates.delete(id);
+  webTemplates.set(id, { group, length: L, span: W, height: H });
+  while (webTemplates.size > WEB_TEMPLATE_LIMIT) webTemplates.delete(webTemplates.keys().next().value);
+}
+
+function scaledEngine(engine, sx, sy, sz) {
+  if (!engine) return { type: 'jet', count: 1 };
+  const avg = (Math.abs(sx) + Math.abs(sy) + Math.abs(sz)) / 3;
+  const out = { ...engine };
+  if (typeof out.y === 'number') out.y *= sy;
+  if (typeof out.z === 'number') out.z *= sz;
+  if (typeof out.radius === 'number') out.radius *= avg;
+  if (typeof out.length === 'number') out.length *= sz;
+  if (Array.isArray(engine.xs)) out.xs = engine.xs.map((x) => x * sx);
+  if (engine.third) out.third = { x: (engine.third.x || 0) * sx, y: (engine.third.y || 0) * sy, z: (engine.third.z || 0) * sz };
+  return out;
+}
+
+// Build a game rig from a web template. The template is already in rig space
+// (metres, nose +Z, wheels at -GROUND_CLEAR) so the rig scale stays at 1.
+function buildWebRig(id, web, proc) {
+  const rig = new THREE.Group();
+  rig.name = 'real_aircraft';
+  rig.rotation.order = 'YXZ';
+  const procS = proc.scale || { x: DEFAULT_SCALE, y: DEFAULT_SCALE, z: DEFAULT_SCALE };
+  const engine = scaledEngine(proc.meta.engine, procS.x, procS.y, procS.z);
+  const L = web.length, W = web.span, H = web.height;
+  rig.userData.style = 'real';
+  rig.userData.aircraftId = id;
+  rig.userData.realModel = true;
+  rig.userData.source = 'web';
+  rig.userData.airframe = proc.meta.airframe || id;
+  rig.userData.engine = engine;
+  rig.userData.shapeDims = {
+    length: L / 13,
+    width: W / 13,
+    wing: { span: W, x: W * 0.08, root: L * 0.25, tip: L * 0.08, sweep: L * 0.2, thick: Math.max(0.2, H * 0.05), y: engine.y || 0, z: 0 },
+    tail: { span: W * 0.36, root: L * 0.12, tip: L * 0.05, sweep: L * 0.08, y: 0.5, z: -L * 0.42 },
+    fin: { height: H * 0.4, lead: L * 0.1, top: L * 0.05, base: L * 0.14, y: 0.5, z: -L * 0.44 },
+    engine
+  };
+  rig.userData.propellers = [];
+  rig.userData.propeller = null;
+  rig.userData.flapParts = [];
+  rig.userData.gearParts = [];
+  rig.userData.strobeGlow = null;
+  rig.userData.massKg = proc.meta.massKg || 1500;
+  rig.userData.kind = 'plane';
+  rig.userData.gearDrop = GROUND_CLEAR - FLIGHT_LIFT;
+  rig.userData.collisionHalfWidth = Math.max(1.4, W * 0.5);
+  rig.userData.collisionHalfLength = Math.max(2.6, L * 0.5);
+  rig.userData.collisionHalfHeight = Math.max(1.2, H * 0.5);
+  const model = web.group.clone(true);
+  for (const child of [...model.children]) rig.add(child);
+  return rig;
+}
+
 // Build (or clone from cache) the real-aircraft model for a plane id. Returns a
 // THREE.Group with the same userData contract as the generic createAircraftModel
 // in game.js, or null when the id has no real-aircraft builder (the Visitor).
+// Web models replace the procedural model as soon as they finish loading; the
+// procedural build is the fallback and also supplies the engine metadata.
 export function buildRealAircraftModel(options = {}) {
   const id = options.id || options.aircraftId || null;
   const builder = id ? BUILDERS[id] : null;
@@ -1848,7 +2225,6 @@ export function buildRealAircraftModel(options = {}) {
   const color = options.color ?? 0xf2f4f6;
   const accent = options.accent ?? 0xd8412f;
   const livery = options.livery || '';
-  const scale = options.scale || DEFAULT_SCALE;
   const key = `${id}|${color}|${accent}|${livery}`;
   let tpl = templateCache.get(key);
   if (!tpl) {
@@ -1873,10 +2249,22 @@ export function buildRealAircraftModel(options = {}) {
     });
     g.name = 'real_aircraft';
     g.rotation.order = 'YXZ';
-    g.scale.setScalar(scale);
+    // Real-world scale: the procedural model is built in its own units, so it
+    // is measured and scaled to the real length of the aircraft in metres.
+    g.updateMatrixWorld(true);
+    const raw = new THREE.Box3().setFromObject(g);
+    const rawSize = raw.getSize(new THREE.Vector3());
+    const nativeLen = Math.max(0.01, rawSize.z);
+    const targetLen = REAL_SIZE[id] || nativeLen * DEFAULT_SCALE;
+    const targetSpan = REAL_SPAN[id] || rawSize.x * (targetLen / nativeLen);
+    const sz = targetLen / nativeLen;
+    const sx = targetSpan / Math.max(0.01, rawSize.x);
+    const sy = Math.sqrt(sx * sz);
+    g.scale.set(sx, sy, sz);
     g.userData.style = 'real';
     g.userData.aircraftId = id;
     g.userData.realModel = true;
+    g.userData.source = 'procedural';
     g.userData.airframe = built.airframe || id;
     g.userData.engine = built.engine || { type: 'jet', count: 1 };
     g.userData.shapeDims = built.shapeDims || null;
@@ -1887,15 +2275,28 @@ export function buildRealAircraftModel(options = {}) {
     g.userData.strobeGlow = strobeGlow;
     g.userData.massKg = built.massKg || 1500;
     g.userData.kind = 'plane';
-    g.userData.gearDrop = 0.426;
-    // Collision half-extents in model-local units (game.js scales them and
-    // takes the larger of these and its own minimums).
-    g.userData.collisionHalfWidth = Math.max(1.4, (built.span || 5) * 0.5 * scale);
-    g.userData.collisionHalfLength = Math.max(2.6, ((built.nose || 5) - (built.tail || -5)) * 0.5 * scale);
-    g.userData.collisionHalfHeight = 1.2 * scale;
-    tpl = { group: g };
+    // Wheels sit on the ground line for any scale: the game lifts the rig by
+    // FLIGHT_VISUAL_LIFT + gearDrop, and the wheels are at GROUND_Y * scale.
+    g.userData.gearDrop = -(GROUND_Y * sy) - FLIGHT_LIFT;
+    g.userData.collisionHalfWidth = Math.max(1.4, targetSpan * 0.5);
+    g.userData.collisionHalfLength = Math.max(2.6, targetLen * 0.5);
+    g.userData.collisionHalfHeight = Math.max(1.2, rawSize.y * sy * 0.5);
+    tpl = {
+      group: g,
+      scale: { x: sx, y: sy, z: sz },
+      meta: { airframe: built.airframe || id, engine: built.engine || { type: 'jet', count: 1 }, massKg: built.massKg || 1500 }
+    };
     templateCache.set(key, tpl);
     if (templateCache.size > TEMPLATE_LIMIT) templateCache.delete(templateCache.keys().next().value);
+  }
+  const web = webTemplates.get(id);
+  if (web) {
+    try { return buildWebRig(id, web, tpl); }
+    catch (err) { console.warn('[web-aircraft] could not build rig', id, err); }
+  } else if (WEB_AIRCRAFT.includes(id)) {
+    // Fetch the web model in the background; the listener rebuilds the rig when
+    // it arrives, and the procedural model covers the first moment.
+    loadWebAircraft(id);
   }
   const group = tpl.group.clone(true);
   // clone(true) copies userData as plain data, so animated parts are re-linked

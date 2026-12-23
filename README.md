@@ -120,8 +120,17 @@ Large model textures are still redrawn smaller on phones at LOW. Phones skip the
 - `game.js`, `warfare.js`, `multiplayer.js` — the 3D engine, weapons and room transport
 - `aircraft-models.js` — real-aircraft 3D models for the whole fleet and the 3D missile models
 - `bullet-holes.js` — impact decal bullet holes for aircraft and ships
+- `assets/models/real/` — downloaded 3D aircraft models used by 16 fleet planes (see Credits)
 - `crazygames.js` — CrazyGames SDK hooks, portal mute setting, the hangar reward offer and portal multiplayer room data
 - `vendor/mqtt/mqtt.bundle.js` — bundled MQTT browser client
+
+### Aircraft model credits
+
+Every plane is built at its real-world size (metres). Sixteen fleet planes use
+models downloaded from the web:
+
+- `skyhawk`, `cub`, `seafarer`, `sailplane`, `aerobat`, `meridian`, `freighter`, `shadowb2`, `starfighter`, `lynxf35`: free CC0 models from [mint.gg](https://mint.gg/free-3d-models/category/aircraft).
+- `corsair`, `airliner`, `longhaul777`, `jumbo747`, `colossus380`, `trijet`: lite models from Japan Airliners 3D by Tabisora — 3D Model: 旅客機3D図鑑 by 旅そら (https://aviation3d.jp). Free for commercial use with this credit.
 
 Dm me at im2skibidi4u on discord for update requests.
 

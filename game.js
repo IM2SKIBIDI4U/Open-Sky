@@ -5,12 +5,12 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
 import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
 import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
-import { createWarfare } from './warfare.js?v=22';
+import { createWarfare } from './warfare.js?v=23';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=10';
 import { initPlaneDamage } from './plane-damage.js?v=39';
-import { buildRealAircraftModel } from './aircraft-models.js?v=3';
-import { bulletHoles } from './bullet-holes.js?v=2';
+import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=5';
+import { bulletHoles } from './bullet-holes.js?v=3';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
 // crash results and slow-motion replay). It is attached at the end of this
@@ -971,7 +971,7 @@ const PLANES = [
     desc: 'A rugged floatplane that starts and lands on water. Taxi off the sea, pick up friends and splash down beside any island.', has: ['Twin floats for water landings', '4 seats', 'Single propeller', 'Stable at low speed'] },
   { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', airframe: 'SCHLEICHER ASK 21', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine',
     desc: 'A long-winged glider with no engine. It trades thrust for glide, so keep the nose down and ride the wind.', has: ['No engine · glides', '1 seat', 'Long wings · very low drag', 'Very light controls'] },
-  { id: 'corsair', style: 'jet', name: 'CARAVELLE', airframe: 'SUD AVIATION CARAVELLE', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner',
+  { id: 'corsair', style: 'jet', name: 'AIRBUS A220', airframe: 'AIRBUS A220-300', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner',
     desc: 'A classic twin-jet airliner with a clean, fast airframe. It flies like a big jet but stays easy to handle.', has: ['Twin jet engines', '12 seats', 'Retractable landing gear', 'Fast, smooth cruiser'] },
   { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', airframe: 'SUPERMARINE SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile',
     desc: 'A classic propeller fighter with sharp, responsive controls. It turns tight and rolls fast in a dogfight.', has: ['Single propeller fighter', '1 seat', 'Very high roll rate', 'Tight turning circle'] },
@@ -1015,8 +1015,8 @@ const PLANES = [
     desc: 'A limited winter-event jet with cotton-candy paint. It is quick, agile and free while the event runs.', has: ['Twin jet engines', '2 seats', 'Event livery', 'Quick and agile fighter'] },
   { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', airframe: 'SR-71 BLACKBIRD', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird',
     desc: 'A Mach 3 reconnaissance blackbird. It is one of the fastest aircraft in the game and very hard to catch.', has: ['Twin jet engines', '2 seats', 'Mach 3 top speed', 'Long delta wings'] },
-  { id: 'trijet', style: 'airliner', name: 'TRIJET 900', airframe: 'MCDONNELL DOUGLAS MD-11', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range three-engine jet',
-    desc: 'A long-range three-engine jet. It carries 220 passengers with good speed and steady handling.', has: ['Three jet engines', '220 seats', 'Long-range airliner', 'Smooth, stable controls'] },
+  { id: 'trijet', style: 'airliner', name: 'AIRBUS A330', airframe: 'AIRBUS A330-300', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet',
+    desc: 'A long-range widebody twinjet. It carries 220 passengers with good speed and steady handling.', has: ['Twin jet engines', '220 seats', 'Long-range airliner', 'Smooth, stable controls'] },
   { id: 'concorde', style: 'sst', name: 'CONCORDE', airframe: 'AEROSPATIALE CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner',
     desc: 'The supersonic delta airliner. It is the top aircraft in the hangar: the fastest, with a sleek delta wing.', has: ['Four jet engines', '120 seats', 'Supersonic delta wing', 'Top-tier speed and range'] },
   { id: 'yf23', style: 'delta', name: 'YF-23 BLACK WIDOW', airframe: 'YF-23 BLACK WIDOW (CONCEPT)', cost: 7000, color: 0x3b4147, accent: 0x8d99a3, thrust: 1.84, handling: 1.44, drag: 0.83, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Concept stealth fighter · V-tail',
@@ -9811,17 +9811,18 @@ function createAircraftModel(options = {}) {
   // Real-aircraft models come first: every fleet plane (and the concept jets)
   // has its own airframe builder in aircraft-models.js. The Visitor saucer and
   // any id without a builder fall through to the legacy sculpted shapes below.
+  // Every real model is built at its true real-world size (metres) and brings
+  // its own collision half-extents and gearDrop (wheel line), so nothing here
+  // overrides them.
   const realModel = buildRealAircraftModel({
     ...options,
     id: options.id || options.aircraftId || null,
-    scale: VEHICLE_SIZE_SCALE * CITY_PLANE_SHOW_SCALE,
     glowTexture: navGlowTexture,
     skinMaps: aircraftSkinMaps
   });
   if (realModel) {
     realModel.userData.collisionHalfWidth = Math.max(CITY_PLANE_HALF_WIDTH, realModel.userData.collisionHalfWidth || 0);
     realModel.userData.collisionHalfLength = Math.max(CITY_PLANE_HALF_LENGTH, realModel.userData.collisionHalfLength || 0);
-    realModel.userData.gearDrop = FLIGHT_VISUAL_LIFT * (CITY_PLANE_SHOW_SCALE - 1) / CITY_PLANE_SHOW_SCALE;
     return realModel;
   }
   const style = options.style && Object.prototype.hasOwnProperty.call(AIRCRAFT_SHAPES, options.style) ? options.style : 'prop';
@@ -13432,6 +13433,18 @@ function applySelectedAircraft() {
     ensurePilotContract(true);
   }
 }
+
+// A web model loads in the background: when the aircraft on show has one, swap
+// the parked rig to the real model as soon as the file is ready. In flight the
+// swap waits, so the pilot never sees the plane change under them.
+setWebModelListener((id) => {
+  try {
+    const spec = selectedPlaneSpec();
+    if (!spec || spec.id !== id) return;
+    if (flightModeActive || !cityPlaneRig || !cityWorldReady) return;
+    applySelectedAircraft();
+  } catch { /* the procedural model stays on screen */ }
+});
 
 // --- flight simulator --------------------------------------------------------
 // The game is flown, not driven: the player starts strapped into the aircraft on

@@ -4,8 +4,8 @@
 // models use metal and glass materials to sit in the same light as the aircraft.
 import * as THREE from 'three';
 import { mergeGeometries } from './merge-safe.js?v=2';
-import { createOrdnance } from './aircraft-models.js?v=3';
-import { bulletHoles } from './bullet-holes.js?v=2';
+import { createOrdnance } from './aircraft-models.js?v=5';
+import { bulletHoles } from './bullet-holes.js?v=3';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
@@ -1004,75 +1004,61 @@ export function createWarfare(options) {
     }
   }
 
-  // Raycast the real skin of a target that passed the sphere test, so bullet
-  // holes land on the exact panel and get its true surface normal.
+  // --- hit test ---------------------------------------------------------------
+  // Bullets and missiles test the real skin: every target group is raycast
+  // against its visible opaque meshes, so a hit point always lies on a polygon
+  // and the spark and the bullet hole sit exactly on the hull. There is no
+  // bounding-sphere estimate for placement, so decals never float in mid-air.
   const hitRay = new THREE.Raycaster();
-  function refineHit(best, ray, maxDistance) {
-    const group = best.enemy ? best.enemy.group : best.ship ? best.ship.group : best.arena;
-    if (!group) return;
-    try {
-      // Collect opaque meshes only: ships and peer rigs carry sprites (smoke
-      // plumes, deck fires, callsign tags) that a raycaster must not touch.
-      const targets = [];
-      group.traverse((o) => {
-        if (!o.isMesh || !o.visible || (o.userData && o.userData.rpdDecal)) return;
-        const m = o.material;
-        if (m && m.transparent && m.opacity < 0.6) return;
-        targets.push(o);
-      });
-      hitRay.camera = camera;
-      hitRay.set(ray.origin, ray.direction);
-      hitRay.far = Math.min(maxDistance, best.distance + 40);
-      let bestHit = null;
-      for (const o of targets) {
-        const hits = hitRay.intersectObject(o, false);
-        if (!hits.length) continue;
-        const h = hits[0];
-        if (h.distance < best.distance - 14 || h.distance > best.distance + 40) continue;
-        if (!bestHit || h.distance < bestHit.h.distance) bestHit = { h, o };
-      }
-      if (bestHit) {
-        const { h, o } = bestHit;
-        best.point = h.point.clone();
-        best.distance = h.distance;
-        best.mesh = o;
-        best.normal = h.face ? h.face.normal.clone().transformDirection(o.matrixWorld).normalize() : ray.direction.clone().negate();
-        return;
-      }
-    } catch { /* keep the sphere estimate */ }
-    best.normal = ray.direction.clone().negate();
+  const hitList = [];
+  function faceNormal(hit, fallbackDir) {
+    if (hit.face) return hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+    return fallbackDir.clone().negate();
   }
-
+  function groupMeshes(group) {
+    hitList.length = 0;
+    if (!group) return hitList;
+    group.traverse((o) => {
+      if (!o.isMesh || !o.visible || (o.userData && o.userData.rpdDecal)) return;
+      const m = o.material;
+      if (m && m.transparent && m.opacity < 0.6) return;
+      if (!o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+      hitList.push(o);
+    });
+    return hitList;
+  }
   function hitTest(origin, direction, maxDistance) {
-    const ray = new THREE.Ray(origin, direction.clone().normalize());
-    const point = new THREE.Vector3();
+    const dir = direction.clone().normalize();
+    hitRay.camera = camera;
+    hitRay.set(origin, dir);
+    hitRay.far = maxDistance;
     let best = null;
+    const test = (tag, group) => {
+      if (!group) return;
+      // Loose bounding sphere first: only a cheap reject, never a hit point.
+      const box = new THREE.Box3().setFromObject(group);
+      if (box.isEmpty()) return;
+      const sphere = box.getBoundingSphere(new THREE.Sphere());
+      sphere.radius += 1;
+      if (!hitRay.ray.intersectsSphere(sphere)) return;
+      const meshes = groupMeshes(group);
+      if (!meshes.length) return;
+      let hits;
+      try { hits = hitRay.intersectObjects(meshes, false); } catch { return; }
+      if (!hits.length) return;
+      const h = hits[0];
+      if (h.distance > maxDistance || (best && h.distance >= best.distance)) return;
+      best = { ...tag, distance: h.distance, point: h.point.clone(), mesh: h.object, normal: faceNormal(h, dir) };
+    };
     for (const enemy of enemies) {
-      if (!enemy.alive) continue;
-      const sphere = new THREE.Sphere(enemy.group.position.clone(), 9);
-      if (ray.intersectSphere(sphere, point)) {
-        const distance = origin.distanceTo(point);
-        if (distance <= maxDistance && (!best || distance < best.distance)) best = { enemy, distance, point: point.clone() };
-      }
+      if (enemy.alive) test({ enemy }, enemy.group);
     }
     for (const ship of ships) {
-      if (ship.dead) continue;
-      const sphere = new THREE.Sphere(ship.group.position.clone().setY(ship.seaY + 4), ship.length * 0.38);
-      if (ray.intersectSphere(sphere, point)) {
-        const distance = origin.distanceTo(point);
-        if (distance <= maxDistance && (!best || distance < best.distance)) best = { ship, distance, point: point.clone() };
-      }
+      if (!ship.dead) test({ ship }, ship.group);
     }
     // Rival pilots take the visual hit (sparks, tracer stop). The arena layer
     // owns the shield and reports the kill, so no damage is applied here.
-    for (const group of arenaTargetGroups()) {
-      const sphere = new THREE.Sphere(group.position.clone(), 8);
-      if (ray.intersectSphere(sphere, point)) {
-        const distance = origin.distanceTo(point);
-        if (distance <= maxDistance && (!best || distance < best.distance)) best = { arena: group, distance, point: point.clone() };
-      }
-    }
-    if (best) refineHit(best, ray, maxDistance);
+    for (const group of arenaTargetGroups()) test({ arena: group }, group);
     return best;
   }
 
@@ -1099,10 +1085,16 @@ export function createWarfare(options) {
     if (right.lengthSq() < 0.01) right.set(1, 0, 0);
     right.normalize();
     const up = new THREE.Vector3().crossVectors(forward, right).normalize();
-    // Both wing guns converge on a point 500 m ahead of the nose.
+    // Both wing guns converge on a point 500 m ahead of the nose. The muzzles
+    // sit at the wing roots, measured from the size of the aircraft.
+    const halfLen = player.rig.userData.collisionHalfLength || 6;
+    const halfWid = player.rig.userData.collisionHalfWidth || 4.5;
+    const gunReach = Math.max(4, Math.min(16, halfLen * 0.7));
+    const gunSide = Math.max(1.2, Math.min(9, halfWid * 0.32));
+    const holeSize = Math.max(0.3, Math.min(1.1, halfLen * 2 / 60));
     const converge = origin.clone().addScaledVector(forward, 500);
     for (const side of [-1, 1]) {
-      const muzzle = origin.clone().addScaledVector(forward, 5).addScaledVector(right, side * 2.6);
+      const muzzle = origin.clone().addScaledVector(forward, gunReach).addScaledVector(right, side * gunSide);
       muzzle.y += 0.3;
       const aim = converge.clone().sub(muzzle).normalize()
         .addScaledVector(right, (Math.random() - 0.5) * 0.012)
@@ -1114,9 +1106,8 @@ export function createWarfare(options) {
       if (hit) {
         if (hit.enemy) damageEnemy(hit.enemy, 4);
         else if (hit.ship) damageShip(hit.ship, 3.4, hit.point);
-        const holeTarget = hit.mesh || (hit.enemy ? hit.enemy.group : hit.ship ? hit.ship.group : hit.arena);
         const normal = hit.normal || aim.clone().negate();
-        if (holeTarget) bulletHoles.add(holeTarget, hit.point, normal, { kind: 'bullet', size: 0.36 });
+        if (hit.mesh) bulletHoles.add(hit.mesh, hit.point, normal, { kind: 'bullet', size: holeSize });
         impactSparks(hit.point, normal, 0.8);
       }
     }
@@ -1155,8 +1146,9 @@ export function createWarfare(options) {
     state.missileCooldown = 0.9;
     state.missileAmmo--;
     const forward = flightForward(player);
-    const origin = player.rig.position.clone().addScaledVector(forward, 4);
-    origin.y -= 0.4;
+    const halfLen = player.rig.userData.collisionHalfLength || 6;
+    const origin = player.rig.position.clone().addScaledVector(forward, Math.max(4, Math.min(10, halfLen * 0.35)));
+    origin.y -= 0.6;
     const group = buildMissileMesh('amraam');
     group.scale.setScalar(1.3);
     group.position.copy(origin);
