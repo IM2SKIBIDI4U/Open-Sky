@@ -4,7 +4,7 @@
 // models use metal and glass materials to sit in the same light as the aircraft.
 import * as THREE from 'three';
 import { mergeGeometries } from './merge-safe.js?v=2';
-import { createOrdnance } from './aircraft-models.js?v=8';
+import { createOrdnance } from './aircraft-models.js?v=10';
 import { bulletHoles } from './bullet-holes.js?v=3';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';

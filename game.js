@@ -8,8 +8,8 @@ import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, s
 import { createWarfare } from './warfare.js?v=24';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=10';
-import { initPlaneDamage } from './plane-damage.js?v=41';
-import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=8';
+import { initPlaneDamage } from './plane-damage.js?v=43';
+import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=10';
 import { bulletHoles } from './bullet-holes.js?v=3';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,

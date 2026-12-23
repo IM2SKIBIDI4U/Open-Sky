@@ -1474,14 +1474,32 @@ export function initPlaneDamage(engine) {
     for (const key of engineKeys) {
       if (key !== 'engineL' && key !== 'engineR' && key !== 'engineC') continue;
       const g = partGroups[key];
-      if (!g || !g.children.length) continue;
-      const box = localBoxOf(g);
-      if (box.isEmpty()) continue;
-      const cx = (box.min.x + box.max.x) / 2, cy = (box.min.y + box.max.y) / 2;
-      const width = Math.max(0.5, box.max.x - box.min.x, box.max.y - box.min.y);
+      if (!g) continue;
+      const box = g.children.length ? localBoxOf(g) : null;
+      let cx, cy, width, zTail;
+      if (box && !box.isEmpty()) {
+        cx = (box.min.x + box.max.x) / 2; cy = (box.min.y + box.max.y) / 2;
+        width = Math.max(0.5, box.max.x - box.min.x, box.max.y - box.min.y);
+        zTail = box.min.z;
+      } else {
+        // No engine mesh in this group (a downloaded model without named
+        // nacelles): place the flame from the aircraft bounds and the engine
+        // layout of the plane metadata. Values are moved into group space.
+        const rb = currentRig ? localBoxOf(currentRig) : null;
+        if (!rb || rb.isEmpty()) continue;
+        const e0 = info.engine || {};
+        const xs0 = (e0.xs || []).filter((x) => x);
+        const h = rb.max.y - rb.min.y;
+        const side = xs0.length ? xs0[xs0.length >> 1] : Math.max(0.4, h * 0.14);
+        cx = (key === 'engineL' ? -side : key === 'engineR' ? side : 0) - g.position.x;
+        cy = rb.min.y + h * (e0.type === 'prop' ? 0.5 : 0.42) - g.position.y;
+        width = Math.max(0.5, (e0.radius || h * 0.05) * 1.8);
+        const ez0 = typeof e0.z === 'number' ? e0.z : (e0.third ? e0.third.z : rb.min.z + 1);
+        zTail = Math.max(rb.min.z, Math.min(rb.max.z, ez0 - 0.4)) - g.position.z;
+      }
       const r = clamp(width * 0.24, 0.2, 0.85);
       const holder = new T.Group();
-      holder.position.set(cx, cy, box.min.z + 0.18);
+      holder.position.set(cx, cy, zTail + 0.18);
       const outer = new T.Mesh(afterburnerCone, new T.MeshBasicMaterial({
         color: 0xff7a1e, transparent: true, opacity: 0.78, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, toneMapped: false
       }));
@@ -1493,7 +1511,7 @@ export function initPlaneDamage(engine) {
       const glow = new T.Sprite(new T.SpriteMaterial({
         map: afterburnerGlowTex, color: 0xffb050, transparent: true, opacity: 0.85, blending: T.AdditiveBlending, depthWrite: false, toneMapped: false
       }));
-      glow.position.set(cx, cy, box.min.z + 0.05);
+      glow.position.set(cx, cy, zTail + 0.05);
       glow.scale.setScalar(r * 5.2);
       holder.add(glow);
       holder.visible = false;
@@ -2239,7 +2257,9 @@ export function initPlaneDamage(engine) {
   // --- failures ----------------------------------------------------------------
   const ENGINE_PARTS = ['engineL', 'engineR', 'engineC'];
   function enginePartExists(key) {
-    return engineKeys.includes(key) && partGroups[key] && partGroups[key].children.length > 0;
+    // Downloaded models without named nacelles have empty engine groups: the
+    // engine still exists as a logical part (pivot, afterburner, failure).
+    return engineKeys.includes(key) && !!partGroups[key];
   }
   function pickFailureEngine(kind) {
     if (!engineKeys.length) return null;

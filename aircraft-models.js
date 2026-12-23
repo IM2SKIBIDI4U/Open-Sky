@@ -1140,7 +1140,7 @@ function buildPhantom(k) {
   for (const side of [-1, 1]) k.gearLeg(g, { x: side * 1.0, z: -0.7, radius: 0.32, fromY: -0.5 });
   k.lights(g, { left: [-4.8, 0.03, -3.0], right: [4.8, 0.03, -3.0], strobe: [0, 2.9, -5.95] });
   const engine = { type: 'jet', xs: [0.62], y: 0.04, z: -6.15, radius: 0.5, length: 1.8 };
-  return { group: g, engine, span: 4.8, nose: 6.6, tail: -6.5, massKg: 1500, airframe: 'F-4 PHANTOM II',
+  return { group: g, engine, span: 4.8, nose: 6.6, tail: -6.5, massKg: 1500, airframe: 'MCDONNELL F-101C VOODOO',
     shapeDims: makeDims({ nose: 6.6, tail: -6.5, span: 4.8, wingY: -0.08, wingRoot: 4.3, wingTip: 1.75, tailSpan: 3.0, tailRoot: 1.95, tailTip: 0.95, tailY: -0.15, tailZ: -5.4, finH: 2.4, finY: 0.45, finZ: -5.0, engine }) };
 }
 
@@ -1231,7 +1231,7 @@ function buildFrost57(k) {
   for (const side of [-1, 1]) k.gearLeg(g, { x: side * 0.88, z: -0.65, radius: 0.29, fromY: -0.45, twin: true, width: 0.14 });
   k.lights(g, { left: [-4.6, -0.02, -3.5], right: [4.6, -0.02, -3.5], strobe: [0, 2.5, -5.8] });
   const engine = { type: 'jet', xs: [], y: 0.04, z: -6.0, radius: 0.52, length: 1.7, spreadCenter: true };
-  return { group: g, engine, span: 4.6, nose: 6.3, tail: -6.0, massKg: 1400, airframe: 'FROST 57',
+  return { group: g, engine, span: 4.6, nose: 6.3, tail: -6.0, massKg: 1400, airframe: 'EUROFIGHTER TYPHOON',
     shapeDims: makeDims({ nose: 6.3, tail: -6.0, span: 4.6, wingY: -0.03, wingRoot: 4.8, wingTip: 1.9, tailSpan: 2.4, tailRoot: 1.8, tailTip: 0.9, tailY: 0.06, tailZ: -5.1, finH: 2.1, finY: 0.4, finZ: -5.0, engine }) };
 }
 
@@ -1267,7 +1267,7 @@ function buildYF23(k) {
   for (const side of [-1, 1]) k.gearLeg(g, { x: side * 0.95, z: -0.35, radius: 0.3, fromY: -0.45, twin: true, width: 0.15 });
   k.lights(g, { left: [-5.4, -0.02, -3.4], right: [5.4, -0.02, -3.4], strobe: [0, 2.62, -6.1] });
   const engine = { type: 'jet', xs: [0.6], y: 0.04, z: -6.3, radius: 0.44, length: 1.4 };
-  return { group: g, engine, span: 5.4, nose: 6.7, tail: -6.3, massKg: 1450, airframe: 'YF-23 BLACK WIDOW',
+  return { group: g, engine, span: 5.4, nose: 6.7, tail: -6.3, massKg: 1450, airframe: 'SUKHOI SU-57',
     shapeDims: makeDims({ nose: 6.7, tail: -6.3, span: 5.4, wingY: -0.03, wingRoot: 5.2, wingTip: 2.05, tailSpan: 2.0, tailRoot: 2.2, tailTip: 1.1, tailY: 0.4, tailZ: -5.4, finH: 2.1, finY: 0.4, finZ: -5.2, engine }) };
 }
 
@@ -1340,7 +1340,7 @@ function buildDarkstar(k) {
   for (const side of [-1, 1]) k.gearLeg(g, { x: side * 1.0, z: -0.8, radius: 0.32, fromY: -0.45, twin: true, width: 0.16 });
   k.lights(g, { left: [-4.7, -0.02, -3.6], right: [4.7, -0.02, -3.6], strobe: [0, 2.6, -6.4] });
   const engine = { type: 'jet', xs: [0.56], y: 0.04, z: -6.5, radius: 0.46, length: 2.4 };
-  return { group: g, engine, span: 4.7, nose: 7.6, tail: -6.55, massKg: 1600, airframe: 'SR-72 DARKSTAR',
+  return { group: g, engine, span: 4.7, nose: 7.6, tail: -6.55, massKg: 1600, airframe: 'LOCKHEED F-117A NIGHTHAWK',
     shapeDims: makeDims({ nose: 7.6, tail: -6.55, span: 4.7, wingY: -0.03, wingRoot: 5.2, wingTip: 1.9, tailSpan: 2.2, tailRoot: 2.2, tailTip: 1.1, tailY: 0.4, tailZ: -5.3, finH: 2.2, finY: 0.4, finZ: -5.2, engine }) };
 }
 
@@ -1639,7 +1639,7 @@ function buildAn225(k) {
     engines: [{ frac: 0.2, radius: 0.34, length: 1.5, lead: 1.15 }, { frac: 0.275, radius: 0.34, length: 1.5, lead: 1.1 }, { frac: 0.35, radius: 0.34, length: 1.5, lead: 1.05 }],
     tail: 'twin', tailY: 0.56 + 1.18 * 0.42, tailSpan: 6.4, tailLE: -5.0, tailTE: -8.05, tailSweep: 0.95, tailThick: 0.2, tailRoot: 0.1,
     fin: { h: 3.1, le: -4.95, te: -7.75, sweep: 1.6, x: 1.95, baseY: 0.56 + 1.18 * 0.42 },
-    noseWheel: 0.3, mainWheel: 0.5, mainWidth: 0.28, massKg: 7200, airframe: 'ANTONOV AN-225 MRIYA'
+    noseWheel: 0.3, mainWheel: 0.5, mainWidth: 0.28, massKg: 7200, airframe: 'ANTONOV AN-124 RUSLAN'
   });
 }
 
@@ -1799,8 +1799,9 @@ function cyOf(z) {
 
 // --- registry and public builder -------------------------------------------
 // Plane id (from PLANES in game.js) -> builder. Every real aircraft in the
-// fleet is listed here; concept aircraft (frost57, yf23, darkstar) use
-// purpose-built concept shapes; the Visitor saucer keeps its legacy model.
+// fleet is listed here. The builders supply the engine metadata, damage
+// pivots and the procedural fallback (shown for a moment while a downloaded
+// model loads, or when it fails to load); the Visitor saucer has no web model.
 const BUILDERS = {
   skyhawk: buildCessna,
   cub: buildCub,
@@ -2016,9 +2017,65 @@ function webPartHint(name) {
 // bottom must stay on the wing and fuselage parts.
 const WEB_NO_GEAR = Object.freeze(['seafarer', 'freighter']);
 
+// Engine layout of an airframe in rig metres, taken from the procedural
+// builder of the same plane id (the same data that sets engine pivots,
+// failures and afterburners in plane-damage.js). Cached per model build.
+function webEngineFor(id) {
+  for (const [key, tpl] of templateCache) {
+    if (key.startsWith(id + '|')) return scaledEngine(tpl.meta.engine, tpl.scale.x, tpl.scale.y, tpl.scale.z);
+  }
+  const builder = BUILDERS[id];
+  if (!builder) return null;
+  try {
+    const built = builder(createKit({ color: 0xf2f4f6, accent: 0xd8412f, livery: '', glowTexture: null, skinMaps: null }));
+    if (!built || !built.group) return null;
+    const g = built.group;
+    g.updateMatrixWorld(true);
+    const rawSize = new THREE.Box3().setFromObject(g).getSize(new THREE.Vector3());
+    const nativeLen = Math.max(0.01, rawSize.z);
+    const targetLen = REAL_SIZE[id] || nativeLen * DEFAULT_SCALE;
+    const targetSpan = REAL_SPAN[id] || rawSize.x * (targetLen / nativeLen);
+    const sz = targetLen / nativeLen;
+    const sx = targetSpan / Math.max(0.01, rawSize.x);
+    const sy = Math.sqrt(sx * sz);
+    return scaledEngine(built.engine || { type: 'jet', count: 1 }, sx, sy, sz);
+  } catch { return null; }
+}
+
+// Cut engine triangles out of a downloaded model that has no named engine
+// nodes: the engine layout (scaled to metres) marks the nacelle zones. Jets
+// get their afterburner cones and engine failures from these parts.
+function classifyWebEngine(cx, cy, cz, e, L, W, H) {
+  if (!e) return '';
+  if (e.type === 'prop') {
+    // Propeller and spinner at the very front of the nose.
+    if (cz > L * 0.4 && cy > -GROUND_CLEAR + H * 0.2 && Math.abs(cx) < Math.max(W * 0.1, 0.7)) return 'engineC';
+    return '';
+  }
+  if (e.type !== 'jet') return '';
+  const r = Math.max(0.4, e.radius || 0.5);
+  const len = Math.max(1.4, e.length || 1.8);
+  const ez = e.z || 0;
+  if (Math.abs(cz - ez) > len * 0.5 + 0.45) return '';
+  if (Math.abs(cy - (e.y || 0)) > Math.max(r * 2.2, H * 0.42)) return '';
+  const xs = (e.xs || []).filter((x) => x);
+  if (xs.length) {
+    const xTol = Math.max(r * 1.05, 0.35);
+    for (const x of xs) {
+      if (Math.abs(Math.abs(cx) - x) <= xTol) return cx < 0 ? 'engineL' : 'engineR';
+    }
+    return '';
+  }
+  // One engine on the centre line: single-engine jets and center engines.
+  if (Math.abs(cx) <= Math.max(r * 1.8, 0.7)) return 'engineC';
+  return '';
+}
+
 function classifyWebPoint(cx, cy, cz, dims, allowGear) {
   const { L, W, H, y0 } = dims;
-  if (allowGear && cy < y0 + H * 0.2 && Math.abs(cx) < W * 0.2) return 'gear';
+  // Landing gear only lives in the lowest strip of the airframe: without the
+  // height cap the belly of tall aircraft (B-52, An-124, B-2) turns into gear.
+  if (allowGear && cy < y0 + Math.min(H * 0.14, 0.8) && Math.abs(cx) < Math.min(W * 0.2, 6)) return 'gear';
   if (cz > L * 0.3 && Math.abs(cx) < W * 0.14) return 'nose';
   if (cz < -L * 0.36) return 'tail';
   if (cz > -L * 0.36 && cz <= L * 0.3 && Math.abs(cx) > W * 0.085) return cx < 0 ? 'wingL' : 'wingR';
@@ -2094,6 +2151,7 @@ function buildWebTemplate(id, scene) {
   const sy = Math.sqrt(sx * sz);
   const H = size.y * sy;
   const dims = { L, W, H, y0: -GROUND_CLEAR };
+  const engineMeta = webEngineFor(id);
   const toRig = new THREE.Matrix4()
     .makeTranslation(-center.x * sx, -box.min.y * sy - GROUND_CLEAR, -center.z * sz)
     .multiply(new THREE.Matrix4().makeScale(sx, sy, sz));
@@ -2156,7 +2214,8 @@ function buildWebTemplate(id, scene) {
       b.set(pRaw(i1, 0), pRaw(i1, 1), pRaw(i1, 2)).multiplyScalar(ip).applyMatrix4(local);
       c.set(pRaw(i2, 0), pRaw(i2, 1), pRaw(i2, 2)).multiplyScalar(ip).applyMatrix4(local);
       const cx = (a.x + b.x + c.x) / 3, cy = (a.y + b.y + c.y) / 3, cz = (a.z + b.z + c.z) / 3;
-      const part = hint === 'engine' ? (cx < 0 ? 'engineL' : 'engineR') : (hint || classifyWebPoint(cx, cy, cz, dims, allowGear));
+      const part = hint === 'engine' ? (cx < 0 ? 'engineL' : 'engineR')
+        : (hint || classifyWebEngine(cx, cy, cz, engineMeta, L, W, H) || classifyWebPoint(cx, cy, cz, dims, allowGear));
       const key = part + '|' + material.uuid + '|' + (uv ? 'uv' : 'x') + '|' + (hasNormal ? 'n' : 'x') + '|' + (colAttr ? 'c' : 'x');
       let bucket = buckets.get(key);
       if (!bucket) {
@@ -2178,23 +2237,22 @@ function buildWebTemplate(id, scene) {
       const gy = e1.z * e2.x - e1.x * e2.z;
       const gz = e1.x * e2.y - e1.y * e2.x;
       const agree = gx * (n0x + n1x + n2x) + gy * (n0y + n1y + n2y) + gz * (n0z + n1z + n2z);
+      let ci1 = i1, ci2 = i2;
       if (agree < 0) {
         // Swap the last two corners so the front face matches the normal.
         const tx = b.x, ty = b.y, tz = b.z;
         b.set(c.x, c.y, c.z); c.set(tx, ty, tz);
         const ax = n1x, ay = n1y, az = n1z;
         n1x = n2x; n1y = n2y; n1z = n2z; n2x = ax; n2y = ay; n2z = az;
-        if (uv) {
-          const u1x = uRaw(i1, 0) * iu, u1y = uRaw(i1, 1) * iu, u2x = uRaw(i2, 0) * iu, u2y = uRaw(i2, 1) * iu;
-          bucket.uv.push(uRaw(i0, 0) * iu, uRaw(i0, 1) * iu, u2x, u2y, u1x, u1y);
-        }
-      } else if (uv) {
-        bucket.uv.push(uRaw(i0, 0) * iu, uRaw(i0, 1) * iu, uRaw(i1, 0) * iu, uRaw(i1, 1) * iu, uRaw(i2, 0) * iu, uRaw(i2, 1) * iu);
+        ci1 = i2; ci2 = i1;
+      }
+      if (uv) {
+        bucket.uv.push(uRaw(i0, 0) * iu, uRaw(i0, 1) * iu, uRaw(ci1, 0) * iu, uRaw(ci1, 1) * iu, uRaw(ci2, 0) * iu, uRaw(ci2, 1) * iu);
       }
       bucket.pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
       if (hasNormal) bucket.nor.push(n0x, n0y, n0z, n1x, n1y, n1z, n2x, n2y, n2z);
       if (colAttr) {
-        bucket.col.push(cRaw(i0, 0) * ic, cRaw(i0, 1) * ic, cRaw(i0, 2) * ic, cRaw(i1, 0) * ic, cRaw(i1, 1) * ic, cRaw(i1, 2) * ic, cRaw(i2, 0) * ic, cRaw(i2, 1) * ic, cRaw(i2, 2) * ic);
+        bucket.col.push(cRaw(i0, 0) * ic, cRaw(i0, 1) * ic, cRaw(i0, 2) * ic, cRaw(ci1, 0) * ic, cRaw(ci1, 1) * ic, cRaw(ci1, 2) * ic, cRaw(ci2, 0) * ic, cRaw(ci2, 1) * ic, cRaw(ci2, 2) * ic);
       }
     }
   }
