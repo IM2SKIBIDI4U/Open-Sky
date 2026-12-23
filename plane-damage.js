@@ -3142,7 +3142,7 @@ export function initPlaneDamage(engine) {
       '  <header class="rpd-top"><div class="rpd-brand"><span class="rpd-logo">RPD</span><div><b>REAL PLANE DAMAGE</b><small>CRASH PHYSICS</small></div></div>',
       '  <div class="rpd-top-right"><button class="rpd-icon-btn" data-tab="settings" title="Settings" aria-label="Settings">⚙</button><div class="rpd-cash"><small>CASH</small><b id="rpd-menu-cash">$0</b></div></div></header>',
       '  <nav class="rpd-tabs" id="rpd-tabs"></nav><main class="rpd-menu-body" id="rpd-menu-body"></main>',
-      '  <footer class="rpd-menu-foot">W/S PITCH · A/D ROLL · Q/E YAW · SHIFT/CTRL POWER · 0-9 THROTTLE · G GEAR · H FAILURES · T WEATHER · M MAP · P ZOOM · ESC PAUSE · PVP: J CANNON · K MISSILE · V FLARES</footer>',
+      '  <footer class="rpd-menu-foot">W/S PITCH · A/D ROLL · Q/E YAW · SHIFT/CTRL POWER · 0-9 THROTTLE · X SPECIAL ABILITY · G GEAR · H FAILURES · T WEATHER · M MAP · P ZOOM · ESC PAUSE · PVP: J CANNON · K MISSILE · V FLARES</footer>',
       '</section>',
       '<div id="rpd-hud" class="rpd-layer hidden">',
       '  <div class="rpd-hud-fps"><span id="rpd-hud-fps">60 FPS</span><i>·</i><span id="rpd-hud-weather">CLEAR</span></div>',
@@ -3166,10 +3166,11 @@ export function initPlaneDamage(engine) {
       '      <div><kbd>T</kbd><span>Weather</span></div>',
       '      <div><kbd>M</kbd><span>Map</span></div>',
       '      <div><kbd>P</kbd><span>Zoom</span></div>',
+      '      <div><kbd>X</kbd><span>Special</span></div>',
       '      <div><kbd>ESC</kbd><span>Menu</span></div>',
       '    </div>',
       '  </div>',
-      '  <div class="rpd-hud-actions"><button class="rpd-act danger" data-action="failures"><kbd>H</kbd>FAILURES</button><button class="rpd-act" data-action="weather"><kbd>T</kbd>WEATHER</button><button class="rpd-act" data-action="gear"><kbd>G</kbd>GEAR</button><button class="rpd-act" data-action="pause"><kbd>ESC</kbd>PAUSE</button></div>',
+      '  <div class="rpd-hud-actions"><button class="rpd-act ability" data-action="ability" id="rpd-ability" style="display:none"><kbd>X</kbd><span id="rpd-ability-label">ABILITY</span></button><button class="rpd-act danger" data-action="failures"><kbd>H</kbd>FAILURES</button><button class="rpd-act" data-action="weather"><kbd>T</kbd>WEATHER</button><button class="rpd-act" data-action="gear"><kbd>G</kbd>GEAR</button><button class="rpd-act" data-action="pause"><kbd>ESC</kbd>PAUSE</button></div>',
       '  <div class="rpd-touch-fire" id="rpd-touch-fire" aria-label="Fire controls"><button type="button" id="rpd-fire-gun" data-rpd-fire="gun" aria-label="Fire the cannon">GUN</button><button type="button" id="rpd-fire-msl" data-rpd-fire="msl" aria-label="Fire a missile">MSL</button><button type="button" id="rpd-fire-flr" data-rpd-fire="flr" aria-label="Release flares">FLR</button></div>',
       '  <div class="rpd-hud-damage"><div class="rpd-dmg-head"><span>AIRFRAME</span><b id="rpd-hull-val">100%</b></div><div class="rpd-hull-bar"><i id="rpd-hull-fill"></i></div><div id="rpd-parts"></div></div>',
       '  <div id="rpd-feed"></div>',
@@ -3490,6 +3491,7 @@ export function initPlaneDamage(engine) {
     switch (action) {
       case 'fly': onFlyNow(); break;
       case 'failures': toggleFailures(); break;
+      case 'ability': if (uiMode === 'flight' && !crashed) { engine.triggerAbility?.(); renderHud(); } break;
       case 'weather': toggleWeather(); break;
       case 'gear': toggleGear(); if (uiMode === 'flight' && !crashed) renderHud(); break;
       case 'pause': if (uiMode === 'flight' && !crashed) { if (engine.getState().paused) engine.resumeFlight(); else engine.togglePause(); } break;
@@ -4016,6 +4018,22 @@ export function initPlaneDamage(engine) {
     set('rpd-hud-ft', String(Math.round(altM)));
     set('rpd-hud-cash', '$' + engine.getCredits().toLocaleString());
     set('rpd-hud-weather', weatherLabel());
+    // Special ability button: hidden for aircraft without one, shows the name,
+    // the active time left or the recharge countdown.
+    const ab = engine.getAbility ? engine.getAbility() : null;
+    const abBtn = $id('rpd-ability');
+    if (abBtn) {
+      const showAb = !!(ab && ab.available);
+      abBtn.style.display = showAb ? '' : 'none';
+      if (showAb) {
+        const cooling = !ab.active && ab.cooldown > 0;
+        abBtn.classList.toggle('active', !!ab.active);
+        abBtn.classList.toggle('cooling', cooling);
+        abBtn.classList.toggle('ready', !!ab.ready);
+        const label = $id('rpd-ability-label');
+        if (label) label.textContent = ab.active ? ab.name + ' ' + Math.ceil(ab.remaining) + 'S' : cooling ? ab.name + ' ' + Math.ceil(ab.cooldown) + 'S' : ab.name;
+      }
+    }
     const onlineState = online.state;
     const liveOnline = onlineState.phase === 'match' || onlineState.phase === 'server';
     set('rpd-hud-mode', liveOnline

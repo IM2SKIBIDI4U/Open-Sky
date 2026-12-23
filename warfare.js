@@ -150,7 +150,8 @@ export function createWarfare(options) {
     pvp: false,
     hitFlash: 0,
     started: false,
-    banner: 0
+    banner: 0,
+    ghost: 0
   };
 
   const ships = [];
@@ -680,10 +681,11 @@ export function createWarfare(options) {
     const player = getPlayer();
     if (!player || !player.rig) return;
     const planes = [
-      { angle: 0.4, distance: 900, altitude: 260 },
-      { angle: 2.2, distance: 1200, altitude: 340 },
-      { angle: 4.1, distance: 1500, altitude: 220 },
-      { angle: 5.4, distance: 1700, altitude: 420 }
+      { angle: 0.4, distance: 1200, altitude: 260 },
+      { angle: 1.5, distance: 1450, altitude: 330 },
+      { angle: 2.6, distance: 1700, altitude: 240 },
+      { angle: 3.9, distance: 1950, altitude: 380 },
+      { angle: 5.3, distance: 2200, altitude: 300 }
     ];
     for (const spec of planes) {
       const group = buildFighter();
@@ -696,19 +698,20 @@ export function createWarfare(options) {
       root.add(group);
       enemies.push({
         group,
-        hp: 52,
-        maxHp: 52,
+        hp: 60,
+        maxHp: 60,
         heading,
-        speed: 150,
+        speed: 195,
         pitch: 0,
         roll: 0,
-        fireTimer: 1 + Math.random() * 1.5,
-        missileTimer: 16 + Math.random() * 10,
+        fireTimer: 0.5 + Math.random() * 0.9,
+        missileTimer: 10 + Math.random() * 8,
         waypoint: new THREE.Vector3(x, spec.altitude, z),
         alive: true,
         falling: false,
         fallVelocity: new THREE.Vector3(),
-        phase: Math.random() * TAU
+        phase: Math.random() * TAU,
+        aggression: 0
       });
     }
   }
@@ -1238,11 +1241,11 @@ export function createWarfare(options) {
     const lead = player.rig.position.clone().addScaledVector(flightForward(player), player.speed * leadTime);
     const direction = lead.sub(origin).normalize();
     tracer(origin, direction, 900, true);
-    // Single-player is a little easier: enemy fighters hit less often and for
-    // less damage, so a new pilot can learn the fight without being swarmed.
-    const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2200, 0.35, 0.94);
-    if (Math.random() < (1 - missChance) * 0.5) {
-      hitPlayer(1.0 + Math.random() * 1.4, 'bullet');
+    // Aggressive fighters: they hit more often and for more damage than before,
+    // but a long-range shot still misses often so evasive flying pays off.
+    const missChance = clamp(enemy.group.position.distanceTo(player.rig.position) / 2500, 0.28, 0.88);
+    if (Math.random() < (1 - missChance) * 0.62) {
+      hitPlayer(1.1 + Math.random() * 1.6, 'bullet');
       if (playTone) playTone(300 + Math.random() * 120, 0.05, 'square', 0.02);
       if (onHint && Math.random() < 0.16) onHint('HIT · EVADE · HULL ' + Math.round(state.hull) + '%', 1800);
     } else {
@@ -1257,12 +1260,14 @@ export function createWarfare(options) {
     const player = getPlayer();
     if (!player || !player.rig) return;
     const position = enemy.group.position;
-    // Patrol far out, or press an attack run when the player is close.
+    // Aggressive attack: fighters press the player as soon as they are within
+    // 2.6 km, whether the player is airborne or still on the runway, and they
+    // aim ahead of the target instead of at where it was.
     const toPlayer = player.rig.position.clone().sub(position);
     const range = toPlayer.length();
     let target;
-    if (range < 1600 && !player.grounded) {
-      target = player.rig.position.clone().addScaledVector(forwardFromHeading(player.heading), 90);
+    if (range < 2600) {
+      target = player.rig.position.clone().addScaledVector(flightForward(player), player.speed * 0.3);
       enemy.aggression = 1;
     } else {
       enemy.aggression = 0;
@@ -1270,28 +1275,28 @@ export function createWarfare(options) {
         const angle = Math.random() * TAU;
         const patrol = getPlayer() && getPlayer().rig ? getPlayer().rig.position : position;
         enemy.waypoint = new THREE.Vector3(
-          patrol.x + Math.sin(angle) * (900 + Math.random() * 700),
-          200 + Math.random() * 260,
-          patrol.z + Math.cos(angle) * (900 + Math.random() * 700)
+          patrol.x + Math.sin(angle) * (700 + Math.random() * 600),
+          220 + Math.random() * 240,
+          patrol.z + Math.cos(angle) * (700 + Math.random() * 600)
         );
       }
       target = enemy.waypoint;
     }
     target = target.clone();
     target.y = Math.max(70, target.y);
-    enemy.speed = lerp(enemy.speed, enemy.aggression ? 200 : 155, clamp(dt * 0.5, 0, 1));
+    enemy.speed = lerp(enemy.speed, enemy.aggression ? 235 : 165, clamp(dt * 0.8, 0, 1));
     const desired = target.clone().sub(position);
     const desiredHeading = Math.atan2(desired.x, desired.z);
     let delta = ((desiredHeading - enemy.heading + Math.PI * 3) % TAU) - Math.PI;
-    const turnRate = 0.55 + (enemy.aggression ? 0.45 : 0);
+    const turnRate = 0.85 + (enemy.aggression ? 0.95 : 0);
     enemy.heading += clamp(delta, -turnRate * dt, turnRate * dt);
     const desiredPitch = Math.atan2(desired.y, Math.hypot(desired.x, desired.z));
-    enemy.pitch = lerp(enemy.pitch, clamp(desiredPitch, -0.35, 0.4), clamp(dt * 1.2, 0, 1));
-    enemy.roll = lerp(enemy.roll, clamp(-delta * 1.4, -0.8, 0.8), clamp(dt * 2, 0, 1));
+    enemy.pitch = lerp(enemy.pitch, clamp(desiredPitch, -0.5, 0.58), clamp(dt * 2.2, 0, 1));
+    enemy.roll = lerp(enemy.roll, clamp(-delta * 1.7, -1.15, 1.15), clamp(dt * 3.2, 0, 1));
     position.x += Math.sin(enemy.heading) * Math.cos(enemy.pitch) * enemy.speed * dt;
     position.z += Math.cos(enemy.heading) * Math.cos(enemy.pitch) * enemy.speed * dt;
     position.y += Math.sin(enemy.pitch) * enemy.speed * dt;
-    if (position.y < 60) position.y = 60;
+    if (position.y < 45) position.y = 45;
     // Yaw first, then pitch about the lateral axis, then bank about the nose.
     enemy.group.rotation.set(0, yawForHeading(enemy.heading), 0);
     enemy.group.rotateZ(enemy.pitch);
@@ -1308,18 +1313,22 @@ export function createWarfare(options) {
       const flicker = 0.8 + Math.random() * 0.6;
       for (const flame of enemy.group.userData.flames) flame.scale.set(flicker, flicker, flicker);
     }
-    // Fire only when the nose is roughly on the target and the range is sane.
+    // Fire when the nose is near the target. A longer gun range, a wider cone
+    // and a faster burst make the fighters far more dangerous. A ghost-cloaked
+    // player cannot be shot at or locked, and neither can a downed player.
     enemy.fireTimer -= dt;
     const aimAngle = Math.abs(((Math.atan2(toPlayer.x, toPlayer.z) - enemy.heading + Math.PI * 3) % TAU) - Math.PI);
-    if (range < 950 && aimAngle < 0.18 && enemy.fireTimer <= 0 && !player.grounded) {
-      enemy.fireTimer = 0.62 + Math.random() * 0.58;
+    const ghosted = (state.ghost || 0) > 0;
+    if (!ghosted && range < 1350 && aimAngle < 0.32 && enemy.fireTimer <= 0 && player.alive) {
+      enemy.fireTimer = 0.32 + Math.random() * 0.42;
       enemyFire(enemy);
     }
-    // A rare missile keeps the fight tense but does not swamp the pilot. It is
-    // a real guided projectile now, so a flare or a hard break can defeat it.
+    // Two guided missiles may be in the air at once and the launchers reload
+    // quickly. They are real guided projectiles: a flare, a hard break or an
+    // ability decoy can still defeat them.
     enemy.missileTimer -= dt;
-    if (range < 1500 && enemy.missileTimer <= 0 && !player.grounded && enemyMissiles.length < 1) {
-      enemy.missileTimer = 24 + Math.random() * 16;
+    if (!ghosted && range < 2200 && enemy.missileTimer <= 0 && enemyMissiles.length < 2 && player.alive) {
+      enemy.missileTimer = 9 + Math.random() * 7;
       launchEnemyMissile(enemy, player);
     }
   }
@@ -1610,19 +1619,20 @@ export function createWarfare(options) {
 
   function respawnEnemies(dt) {
     const alive = enemies.filter((e) => e.alive).length;
-    if (alive >= 3) return;
+    if (alive >= 4) return;
     state.respawnTimer = (state.respawnTimer || 0) - dt;
     if (state.respawnTimer > 0) return;
-    state.respawnTimer = 14;
+    state.respawnTimer = 9;
     const player = getPlayer();
     if (!player || !player.rig) return;
     const group = buildFighter();
     const angle = Math.random() * TAU;
-    const distance = 1000 + Math.random() * 500;
+    const distance = 1100 + Math.random() * 600;
     const heading = player.heading + angle;
+    const altitude = clamp((player.rig.position.y || 200) + (Math.random() - 0.5) * 200, 160, 480);
     group.position.set(
       player.rig.position.x + Math.sin(heading) * distance,
-      220 + Math.random() * 220,
+      altitude,
       player.rig.position.z + Math.cos(heading) * distance
     );
     group.rotation.y = yawForHeading(heading);
@@ -1632,16 +1642,17 @@ export function createWarfare(options) {
       hp: 64,
       maxHp: 64,
       heading,
-      speed: 160,
+      speed: 200,
       pitch: 0,
       roll: 0,
-      fireTimer: 1.4,
-      missileTimer: 12 + Math.random() * 8,
+      fireTimer: 0.6,
+      missileTimer: 6 + Math.random() * 6,
       waypoint: group.position.clone(),
       alive: true,
       falling: false,
       fallVelocity: new THREE.Vector3(),
-      phase: Math.random() * TAU
+      phase: Math.random() * TAU,
+      aggression: 0
     });
   }
 
@@ -1737,6 +1748,7 @@ export function createWarfare(options) {
     state.gunCooldown = Math.max(0, state.gunCooldown - dt);
     state.missileCooldown = Math.max(0, state.missileCooldown - dt);
     state.flareCooldown = Math.max(0, state.flareCooldown - dt);
+    state.ghost = Math.max(0, (state.ghost || 0) - dt);
     if (state.flares >= 6) state.flareRegen = 0;
     else {
       state.flareRegen += dt;
@@ -1830,6 +1842,32 @@ export function createWarfare(options) {
     }
   }
 
+  // Player ability support: GHOST hides the player from enemy fire and missile
+  // locks for a few seconds; the decoy call pulls every guided missile in the
+  // air onto a point off the player's wing.
+  function setGhost(seconds) {
+    state.ghost = Math.max(state.ghost || 0, Math.max(0, Number(seconds) || 0));
+  }
+
+  function decoyMissiles() {
+    const player = getPlayer();
+    if (!player || !player.rig) return 0;
+    const forward = flightForward(player);
+    const right = new THREE.Vector3(Math.cos(player.heading), 0, -Math.sin(player.heading));
+    const point = player.rig.position.clone().addScaledVector(forward, 30).addScaledVector(right, 55).add(new THREE.Vector3(0, 12, 0));
+    let count = 0;
+    for (const missile of enemyMissiles) {
+      if (missile.decoyed) continue;
+      const range = missile.group.position.distanceTo(player.rig.position);
+      if (range < 2200) {
+        missile.decoyed = true;
+        missile.decoy = point.clone();
+        count++;
+      }
+    }
+    return count;
+  }
+
   function getStats() {
     return {
       hull: Math.round(state.hull),
@@ -1841,12 +1879,14 @@ export function createWarfare(options) {
       fightersDown: state.fightersDown,
       enemyAlive: enemies.filter((e) => e.alive).length,
       shipsAlive: ships.filter((s) => !s.dead).length,
-      lock: state.lock ? (state.lock.name || 'FIGHTER') : null
+      lock: state.lock ? (state.lock.name || 'FIGHTER') : null,
+      ghost: Math.max(0, state.ghost || 0)
     };
   }
 
   return {
     update, setActive, setPvp, resetPlayer, getStats, state, ships, enemies, enemyMissiles, bulletHoles,
+    setGhost, decoyMissiles,
     // Test hooks: the same calls the mouse and the K key make.
     fireGuns, fireMissile, deployFlares, launchEnemyMissile,
     setGunHeld: (held) => { state.gunHeld = !!held; }

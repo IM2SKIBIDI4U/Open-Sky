@@ -907,6 +907,60 @@ let planePitchRate = 0;
 let planeBeta = 0;          // sideslip angle, rad
 let flightElevator = 0;    // ramped stick position, -1 .. +1
 let planeFlaps = 0;        // 0, 1/3, 2/3, 1 -> 0/10/20/30 deg
+
+// --- special abilities ------------------------------------------------------
+// Some aircraft carry one special ability. X (or the ABILITY button in the RPD
+// HUD) fires it. The flight model below reads abilityActive and bends the same
+// pitch, yaw, speed and thrust state that the normal controls use.
+const SPECIAL_ABILITIES = {
+  starfighter: { kind: 'cobra', name: 'COBRA', hint: 'COBRA \u00b7 NOSE UP \u00b7 SPEED BLEED', duration: 1.5, cooldown: 9 },
+  yf23: { kind: 'kulbit', name: 'KULBIT', hint: 'KULBIT \u00b7 360\u00b0 FLAT SPIN', duration: 1.5, cooldown: 10 },
+  umbrasr71: { kind: 'dash', name: 'MACH DASH', hint: 'MACH DASH \u00b7 AFTERBURNER SURGE', duration: 4.5, cooldown: 14 },
+  concorde: { kind: 'dash', name: 'SUPERCRUISE', hint: 'SUPERCRUISE \u00b7 FULL POWER', duration: 5, cooldown: 14 },
+  darkstar: { kind: 'ghost', name: 'GHOST', hint: 'GHOST \u00b7 STEALTH ACTIVE', duration: 6, cooldown: 15 },
+  kestrelf16: { kind: 'nineg', name: '9G BREAK', hint: '9G BREAK \u00b7 TIGHT TURN', duration: 3.2, cooldown: 11 }
+};
+let abilityActive = null;   // { kind, name, t, dur }
+let abilityCooldown = 0;
+let abilityCooldownMax = 0;
+function currentSpecialAbility() {
+  try { return SPECIAL_ABILITIES[selectedPlaneSpec().id] || null; } catch { return null; }
+}
+function abilityState() {
+  const def = currentSpecialAbility();
+  if (!def) return { available: false, name: '', kind: '', ready: false, active: false, cooldown: 0, cooldownMax: 0, remaining: 0 };
+  return {
+    available: true, name: def.name, kind: def.kind,
+    ready: abilityCooldown <= 0 && !abilityActive, active: !!abilityActive,
+    cooldown: Math.max(0, abilityCooldown), cooldownMax: abilityCooldownMax,
+    remaining: abilityActive ? Math.max(0, abilityActive.dur - abilityActive.t) : 0
+  };
+}
+function resetAbilityState() {
+  abilityActive = null;
+  abilityCooldown = 0;
+  abilityCooldownMax = 0;
+}
+function triggerSpecialAbility() {
+  const def = currentSpecialAbility();
+  if (!def) { showCityHint('THIS AIRCRAFT HAS NO SPECIAL ABILITY', 1800); return false; }
+  if (!flightModeActive || !running || paused) return false;
+  if (abilityActive) return false;
+  if (abilityCooldown > 0) { showCityHint(def.name + ' RECHARGING \u00b7 ' + Math.ceil(abilityCooldown) + ' S', 1400); return false; }
+  if (planeGrounded) { showCityHint(def.name + ' \u00b7 AIRBORNE ONLY', 1600); return false; }
+  abilityActive = { kind: def.kind, name: def.name, t: 0, dur: def.duration };
+  abilityCooldown = def.cooldown;
+  abilityCooldownMax = def.cooldown;
+  showCityHint(def.hint, 2200);
+  playTone(660, 0.14, 'sawtooth', 0.05);
+  cameraShake = Math.max(cameraShake, 0.12);
+  try {
+    const war = ensureWarfare();
+    if (def.kind === 'ghost') war?.setGhost?.(def.duration);
+    if (def.kind === 'cobra' || def.kind === 'kulbit' || def.kind === 'ghost') war?.decoyMissiles?.();
+  } catch { /* combat layer is optional */ }
+  return true;
+}
 let planeGearDown = true;
 let planeTrim = 0;         // -1 .. +1
 let planeLoadG = 1;
@@ -8918,6 +8972,7 @@ if (key === 'f' && running && cityWorldReady && !event.repeat) {
 if (flightModeActive && running && !event.repeat) {
   if (key === ',') { stepFlightTrim(1); return; }
   if (key === '.') { stepFlightTrim(-1); return; }
+  if (key === 'x') { event.preventDefault(); triggerSpecialAbility(); return; }
 }
 // Crash-physics throttle: holding Shift spools power up and holding Ctrl pulls
 // it back, using the same powered-throttle path as the ground controls.
@@ -10466,13 +10521,13 @@ function islandFbm(x, z, octaves = 4) {
 // Farmland: a patchwork of crop fields on the low open plains, the way the
 // island reads in Real Plane Damage: wheat, young crops, ploughed soil and
 // pasture in large beds edged by dark hedgerows. Returns null off the fields.
-const ISLAND_CROPS = [0xc9b464, 0x99a957, 0x7f9a4d, 0x9a7550, 0xd2c377, 0x5e7f3f, 0xb9a24e];
+const ISLAND_CROPS = [0xc9b872, 0x9fae62, 0x8ba458, 0x9c8262, 0xcfc38a, 0x769357, 0xbaa765];
 function islandFieldColor(x, z) {
-  const fx = x / 140, fz = z / 140;
+  const fx = x / 112, fz = z / 112;
   const ix = Math.floor(fx), iz = Math.floor(fz);
   const lx = fx - ix, lz = fz - iz;
-  if (islandHash2(ix * 7 + 113, iz * 5 + 71) < 0.3) return null;   // some beds stay pasture
-  if (Math.min(lx, 1 - lx, lz, 1 - lz) < 0.03) return 0x33502e;   // hedgerow / farm track
+  if (islandHash2(ix * 7 + 113, iz * 5 + 71) < 0.32) return null;   // many beds stay pasture
+  if (Math.min(lx, 1 - lx, lz, 1 - lz) < 0.022) return 0x3a5733;  // hedgerow / farm track
   return ISLAND_CROPS[Math.floor(islandHash2(ix + 17, iz + 29) * ISLAND_CROPS.length)];
 }
 function islandInAirstripPad(x, z, margin = 1.08) {
@@ -10648,7 +10703,7 @@ function buildIslandTerrain() {
   }
   const bounds = ISLAND_BOUNDS;
   const detail = GRAPHICS_QUALITY_PRESETS[graphicsQuality].detail;
-  const step = deviceProfile.mobile ? 24 : detail >= 1 ? 12 : detail >= 0.8 ? 15 : 20;
+  const step = deviceProfile.mobile ? 20 : detail >= 1 ? 10 : detail >= 0.8 ? 12 : 18;
   const nx = Math.round((bounds.maxX - bounds.minX) / step) + 1;
   const nz = Math.round((bounds.maxZ - bounds.minZ) / step) + 1;
   const stepX = (bounds.maxX - bounds.minX) / (nx - 1), stepZ = (bounds.maxZ - bounds.minZ) / (nz - 1);
@@ -10657,9 +10712,10 @@ function buildIslandTerrain() {
     const z = bounds.minZ + iz * stepZ;
     for (let ix = 0; ix < nx; ix++) heights[iz * nx + ix] = islandHeightAt(bounds.minX + ix * stepX, z);
   }
-  const cSand = new THREE.Color(0xe3d2a6), cSandDark = new THREE.Color(0xac9872), cMeadow = new THREE.Color(0x5a7b3e),
-cLush = new THREE.Color(0x2f532e), cDry = new THREE.Color(0x868a4e), cForest = new THREE.Color(0x1f3a24);
-  const cRock = new THREE.Color(0x877e72), cRockDark = new THREE.Color(0x5e574f), cSnow = new THREE.Color(0xf2f6f9);
+  const cSand = new THREE.Color(0xe6d7ad), cSandDark = new THREE.Color(0xb49f78), cMeadow = new THREE.Color(0x668a45),
+cLush = new THREE.Color(0x3a6136), cDry = new THREE.Color(0x9c9c5a), cForest = new THREE.Color(0x25452a);
+  const cRock = new THREE.Color(0x958c80), cRockDark = new THREE.Color(0x625b52), cSnow = new THREE.Color(0xf4f8fb);
+  const cFieldPasture = new THREE.Color(0x6f8f4a);
   const c = new THREE.Color(), c2 = new THREE.Color();
   const positions = new Float32Array(nx * nz * 3);
   const colors = new Float32Array(nx * nz * 3);
@@ -10671,33 +10727,62 @@ cLush = new THREE.Color(0x2f532e), cDry = new THREE.Color(0x868a4e), cForest = n
       const h = heights[i];
       const x = bounds.minX + ix * stepX;
       positions[i * 3] = x; positions[i * 3 + 1] = h; positions[i * 3 + 2] = z;
-      uvs[i * 2] = x / 30; uvs[i * 2 + 1] = z / 30;
+      uvs[i * 2] = x / 22; uvs[i * 2 + 1] = z / 22;
       const hx0 = heights[iz * nx + Math.max(0, ix - 1)], hx1 = heights[iz * nx + Math.min(nx - 1, ix + 1)];
       const hz0 = heights[Math.max(0, iz - 1) * nx + ix], hz1 = heights[Math.min(nz - 1, iz + 1) * nx + ix];
       const slope = Math.hypot((hx1 - hx0) / (2 * stepX), (hz1 - hz0) / (2 * stepZ));
       const patch = islandFbm(x * 0.004 + 2.2, z * 0.004 + 5.5, 3);
       const grain = islandFbm(x * 0.021 + 9.1, z * 0.021 + 4.2, 2);
-      if (h < 0.4) c.copy(cSandDark);
-      else if (h < 2.7) { c.copy(cSand); c.lerp(cSandDark, (1 - islandSmooth(0.4, 2.7, h)) * 0.6 + (grain - 0.5) * 0.2); }
+      const patch2 = islandFbm(x * 0.011 + 6.3, z * 0.011 + 1.7, 3);
+      const fine = islandFbm(x * 0.056 + 2.9, z * 0.056 + 7.4, 2);
+      if (h < 0.2) c.copy(cSandDark);
+      else if (h < 2.9) {
+        // Beach: dry pale sand, a darker damp band at the water line and a
+        // warm wet strip where each wave has just pulled back.
+        c.copy(cSand).lerp(cSandDark, (1 - islandSmooth(0.2, 2.9, h)) * 0.72 + (grain - 0.5) * 0.18);
+        c.multiplyScalar(0.86 + 0.14 * islandSmooth(0.2, 1.4, h));
+      }
       else {
-        c.copy(cLush).lerp(cMeadow, islandSmooth(0.3, 0.68, patch));
-        c.lerp(cDry, islandSmooth(0.55, 0.9, grain) * 0.35);
-        c.lerp(cSand, (1 - islandSmooth(2.7, 4.2, h)) * 0.7);
+        // Grassland: three noise scales mix lush hollows, warm meadows and dry
+        // straw patches; nothing repeats as one flat green sheet.
+        c.copy(cLush).lerp(cMeadow, islandSmooth(0.28, 0.72, patch));
+        c.lerp(cLush, islandSmooth(0.55, 0.9, patch2) * 0.45);
+        c.lerp(cDry, islandSmooth(0.56, 0.92, grain) * 0.38 + islandSmooth(0.62, 0.92, fine) * 0.14);
+        c.multiplyScalar(0.9 + 0.2 * fine);
+        c.lerp(cSand, (1 - islandSmooth(2.9, 4.6, h)) * 0.62);
         // Wet sand just above the water line reads darker than the dry beach.
-        c.multiplyScalar(0.78 + 0.22 * islandSmooth(3.25, 4.4, h));
+        c.multiplyScalar(0.8 + 0.2 * islandSmooth(3.3, 4.8, h));
         const forest = islandForestDensity(x, z) * (1 - islandSmooth(95, 140, h));
-        if (forest > 0) c.lerp(cForest, forest * 0.68);
-        // Crop fields on the open plains (kept off the airstrips and out of the hills).
+        if (forest > 0) c.lerp(cForest, forest * 0.66);
+        // Farmland: soft beds of crops with plough lines, thin hedgerows and
+        // pasture strips. The colour blends into the grass instead of cutting
+        // hard squares out of the hills.
         if (slope < 0.3 && forest < 0.25 && h > 6.5 && h < 95 && !islandInAirstripPad(x, z)) {
           const field = islandFieldColor(x, z);
-          if (field !== null) { c2.setHex(field); c.lerp(c2, 0.72); }
+          if (field !== null) {
+            c2.setHex(field);
+            const bedPhase = islandHash2(Math.floor(x / 112) + 3, Math.floor(z / 112) + 7) * Math.PI * 2;
+            const bedding = 0.86 + 0.14 * Math.sin((x * 0.83 + z * 0.57) * 0.22 + bedPhase);
+            c2.multiplyScalar(bedding);
+            c.lerp(c2, 0.72 + 0.08 * grain);
+          } else {
+            c.lerp(cFieldPasture, 0.28);
+          }
         }
-        const rockMix = Math.max(islandSmooth(70, 125, h + (grain - 0.5) * 45), islandSmooth(0.58, 1.08, slope + (grain - 0.5) * 0.18));
-        if (rockMix > 0) { c2.copy(cRock).lerp(cRockDark, islandSmooth(0.3, 0.7, grain)); c.lerp(c2, rockMix); }
-        // Snow line low enough that the whole summit range reads as snow-capped.
-        const snowMix = islandSmooth(150, 190, h + (grain - 0.5) * 45) * (1 - islandSmooth(0.85, 1.3, slope) * 0.6);
+        // Rock walls: bare stone on steep slopes and high ridges, with darker
+        // strata lines that follow the contour.
+        const strata = 0.84 + 0.16 * Math.sin(h * 0.19 + grain * 7.0);
+        const rockMix = Math.max(islandSmooth(78, 132, h + (grain - 0.5) * 45), islandSmooth(0.56, 1.04, slope + (grain - 0.5) * 0.18));
+        if (rockMix > 0) { c2.copy(cRock).lerp(cRockDark, islandSmooth(0.3, 0.7, grain) * 0.8 + 0.2 * (1 - strata)); c2.multiplyScalar(strata); c.lerp(c2, rockMix * 0.9); }
+        // Snow: a high snow line with dark rock showing through steep faces.
+        const snowMix = islandSmooth(152, 196, h + (grain - 0.5) * 45 + (patch2 - 0.5) * 18) * (1 - islandSmooth(0.82, 1.28, slope) * 0.55);
         if (snowMix > 0) c.lerp(cSnow, snowMix);
       }
+      // Valley shade: fold the landform a little darker where it sits below
+      // its neighbours, the way a photograph shows hollows and gullies.
+      const hAvg = (hx0 + hx1 + hz0 + hz1) * 0.25;
+      const hollow = THREE.MathUtils.clamp((hAvg - h) * 0.045, 0, 0.22);
+      if (hollow > 0) c.multiplyScalar(1 - hollow);
       colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
     }
   }
@@ -10719,7 +10804,7 @@ cLush = new THREE.Color(0x2f532e), cDry = new THREE.Color(0x868a4e), cForest = n
   geometry.computeBoundingSphere();
   const terrainMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true, map: terrainDetailTexture, normalMap: terrainNormalTexture,
-    normalScale: new THREE.Vector2(0.82, 0.82), roughness: 0.96, metalness: 0
+    normalScale: new THREE.Vector2(0.95, 0.95), roughness: 0.96, metalness: 0
   });
   const mesh = new THREE.Mesh(geometry, terrainMaterial);
   mesh.name = 'island_terrain';
@@ -10999,8 +11084,8 @@ function buildCitySea() {
       uSunPower: { value: 1 },
       uSkyTop: { value: new THREE.Color(0x2f6fae) },
       uSkyHorizon: { value: new THREE.Color(0xb9d4e1) },
-      uDeep: { value: new THREE.Color(0x041c33) },
-      uShallow: { value: new THREE.Color(0x0f7690) },
+      uDeep: { value: new THREE.Color(0x052540) },
+      uShallow: { value: new THREE.Color(0x0f8198) },
       uFoam: { value: new THREE.Color(0xe8fbf8) },
       uNight: { value: 0 },
       uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
@@ -11095,9 +11180,16 @@ function buildCitySea() {
         // Animated breakers: the surf band rolls toward the beach and breaks
         // into patches along the shore instead of a flat painted stripe.
         if (foam > 0.01) {
-          float breaker = 0.5 + 0.5 * sin(p.x * 0.085 + p.y * 0.062 + t * 1.7 + sin(p.y * 0.17 - p.x * 0.11 - t * 0.9) * 2.2);
-          float surfPatch = 0.5 + 0.5 * sin(p.x * 0.021 - p.y * 0.017 + 1.3);
-          foam *= smoothstep(0.18, 0.78, breaker * (0.55 + 0.45 * surfPatch) + 0.12);
+          // Two breaker trains with different headings break the surf band into
+          // soft, uneven lobes instead of one regular sawtooth ribbon. At range
+          // the moving part fades out so the surf cannot shimmer.
+          float swellA = sin(p.x * 0.047 + p.y * 0.036 + t * 1.25 + sin(p.y * 0.09 - p.x * 0.07 - t * 0.6) * 1.7);
+          float swellB = sin(p.y * 0.071 - p.x * 0.052 + t * 1.55 + 1.3);
+          float breaker = 0.5 + 0.5 * swellA * (0.62 + 0.38 * swellB);
+          float surfPatch = 0.5 + 0.5 * sin(p.x * 0.019 - p.y * 0.015 + 1.3) * sin(p.y * 0.031 + p.x * 0.024 + 0.4);
+          float lobe = smoothstep(0.1, 0.8, breaker * (0.5 + 0.5 * surfPatch) + 0.12);
+          float nearSurf = 1.0 - smoothstep(900.0, 2200.0, camDist);
+          foam *= mix(0.6, lobe, nearSurf);
         }
         // Lace: fine wavelets break the surf band into a web of foam instead
         // of one smooth ribbon. LOW keeps the plain band.
@@ -11122,7 +11214,9 @@ function buildCitySea() {
         float dim = 1.0 - uNight * 0.72;
         // Broad depth bands keep open water alive between the islands.
         float swell = 0.5 + 0.5 * sin(p.x * 0.0052 + p.y * 0.0071 + 1.3) * sin(p.y * 0.0034 - p.x * 0.0043);
-        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.4) * 0.66 + 0.05, 0.0, 1.0));
+        vec3 body = mix(uDeep, uShallow, clamp(pow(shore, 1.35) * 0.7 + 0.05, 0.0, 1.0));
+        // Pale turquoise shelf where the sand is just under the surface.
+        body = mix(body, vec3(0.17, 0.58, 0.56), smoothstep(0.5, 0.98, shore) * 0.26);
         if (uCheap < 0.5) {
           // Reefs and sea-grass banks dapple the turquoise shelf, and sparse
           // whitecaps pick out the wind on the open swell. Both fade with
@@ -11142,7 +11236,7 @@ function buildCitySea() {
         float spec = pow(nh, 80.0) * 0.42;
         if (uCheap < 0.5) spec += pow(nh, 420.0) * 2.6 + pow(nh, 1800.0) * 5.0;
         col += uSunColor * spec * uSunPower * (1.0 - farSea * 0.7);
-        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.72 * (0.35 + 0.65 * dim));
+        col = mix(col, uFoam, clamp(foam, 0.0, 1.0) * 0.64 * (0.35 + 0.65 * dim));
         float fogF = smoothstep(uFogNear, uFogFar, camDist);
         col = mix(col, uFogColor, fogF);
         gl_FragColor = vec4(col, 1.0);
@@ -11217,7 +11311,7 @@ function buildIslandShoreMask() {
   const pad = 300;
   const cx = (ISLAND_BOUNDS.minX + ISLAND_BOUNDS.maxX) / 2, cz = (ISLAND_BOUNDS.minZ + ISLAND_BOUNDS.maxZ) / 2;
   const side = Math.max(ISLAND_BOUNDS.maxX - ISLAND_BOUNDS.minX, ISLAND_BOUNDS.maxZ - ISLAND_BOUNDS.minZ) + pad * 2;
-  const res = deviceProfile.mobile ? 320 : 400;
+  const res = deviceProfile.mobile ? 360 : 560;
   const cell = side / res;
   const half = side / 2;
   const land = new Uint8Array(res * res);
@@ -11233,11 +11327,24 @@ function buildIslandShoreMask() {
   for (let i = 0; i < land.length; i++) { toWater[i] = land[i] ? INF : 0; toLand[i] = land[i] ? 0 : INF; }
   chamferDistance(toWater, res);
   chamferDistance(toLand, res);
+  // One light 3x3 smoothing pass over the signed distance hides the octagonal
+  // corners of the chamfer metric, so the turquoise shelf and surf band follow
+  // the coast in smooth curves instead of showing diamond steps.
+  const signed = new Float32Array(res * res);
+  for (let i = 0; i < land.length; i++) signed[i] = land[i] ? toWater[i] * cell : -toLand[i] * cell;
+  const smoothed = new Float32Array(signed);
+  for (let row = 1; row < res - 1; row++) {
+    for (let col = 1; col < res - 1; col++) {
+      const i = row * res + col;
+      smoothed[i] = (signed[i] * 4 + signed[i - 1] + signed[i + 1] + signed[i - res] + signed[i + res] +
+        signed[i - res - 1] + signed[i - res + 1] + signed[i + res - 1] + signed[i + res + 1]) / 12;
+    }
+  }
   const data = new Uint8Array(res * res * 4);
   for (let i = 0; i < land.length; i++) {
-    const signed = land[i] ? toWater[i] * cell : -toLand[i] * cell;
-    const shelf = 1 - islandSmooth(0, 260, -signed);
-    const foam = islandSmooth(-30, -7, signed) * (1 - islandSmooth(-1, 6, signed));
+    const dist = smoothed[i];
+    const shelf = 1 - islandSmooth(0, 260, -dist);
+    const foam = islandSmooth(-30, -7, dist) * (1 - islandSmooth(-1, 6, dist));
     const o = i * 4;
     data[o] = Math.round(Math.max(0, Math.min(1, shelf)) * 255);
     data[o + 1] = Math.round(Math.max(0, Math.min(1, foam)) * 255);
@@ -11762,6 +11869,57 @@ function buildIslandAirport(spec, group, palette, stripWidth, apronX) {
 // Each airstrip is a paved runway on a graded pad of its plain, with an apron,
 // stand lines, a windsock, edge lights and the same supplied terminal, tower
 // and hangar models as the big airports. The island terrain is the land.
+// Soft, ragged alpha mask for the grass skin of a regional airstrip pad: the
+// graded pad fades into the terrain around it instead of ending in a hard
+// rectangle. White = pad, black = surrounding terrain.
+let islandPadEdgeTexture = null;
+function getIslandPadEdgeTexture() {
+  if (islandPadEdgeTexture) return islandPadEdgeTexture;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  const rand = seededRandom(73);
+  const drawBlob = (scale, wobble, fill) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    const steps = 64;
+    for (let i = 0; i <= steps; i++) {
+      const a = (i / steps) * Math.PI * 2;
+      const c = Math.cos(a), s = Math.sin(a);
+      const r = scale * (1 - wobble * 0.5 + rand() * wobble);
+      const px = size / 2 + Math.sign(c) * Math.pow(Math.abs(c), 0.4) * (size * 0.5) * r;
+      const py = size / 2 + Math.sign(s) * Math.pow(Math.abs(s), 0.4) * (size * 0.5) * r;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+  // A ragged outer blob, a slightly smaller solid core and soft edge bites.
+  if ('filter' in ctx) ctx.filter = 'blur(5px)';
+  drawBlob(0.86, 0.1, '#c8c8c8');
+  if ('filter' in ctx) ctx.filter = 'blur(3px)';
+  drawBlob(0.76, 0.06, '#ffffff');
+  for (let i = 0; i < 26; i++) {
+    const edge = Math.floor(rand() * 4);
+    const along = 0.12 + rand() * 0.76;
+    const depth = 0.1 + rand() * 0.14;
+    const r = (6 + rand() * 10);
+    const x = edge === 0 ? size * along : edge === 1 ? size * along : edge === 2 ? size * depth : size * (1 - depth);
+    const y = edge === 0 ? size * depth : edge === 1 ? size * (1 - depth) : size * along;
+    ctx.fillStyle = '#3c3c3c';
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.filter = 'none';
+  const texture = canvasTexture(canvas, { repeat: [1, 1], srgb: false, anisotropy: 4 });
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  islandPadEdgeTexture = texture;
+  return texture;
+}
 function buildIslandAirstrip(spec, index) {
   const topY = spec.elev;
   const layout = ISLAND_STRIP_LAYOUT[index];
@@ -11782,14 +11940,29 @@ function buildIslandAirstrip(spec, index) {
   // The graded pad: grass on a low kerb so the pavement never floats on a slope.
   const padLeft = stripWidth / 2 + 8 + layout.padWidth + 16;
   const padRight = stripWidth / 2 + 16;
-  const padMaterial = new THREE.MeshStandardMaterial({ color: theme.grass, map: tiledTexture(groundDetailTexture, 9, 14), normalMap: tiledTexture(groundNormalTexture, 9, 14), roughness: 0.97, metalness: 0 });
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(padLeft + padRight, 2.4, spec.strip + 26), padMaterial);
+  const padWidth = padLeft + padRight, padLength = spec.strip + 26;
+  // The low kerb box is inset under a grass skin with a ragged alpha edge, so
+  // the pad blends into the graded terrain instead of reading as a flat slab.
+  const padMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(theme.grass).multiplyScalar(0.82), roughness: 0.97, metalness: 0 });
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(Math.max(4, padWidth - 16), 0.8, Math.max(4, padLength - 16)), padMaterial);
   pad.name = 'island_pad';
-  pad.position.set(layout.localX, padBase - 1.2, 0);
+  // The kerb box sits well below the grass skin so the two never z-fight.
+  pad.position.set(layout.localX, padBase - 0.95, 0);
   pad.receiveShadow = true;
   pad.userData.cityGroundSurface = true;
   group.add(pad);
   addCityGroundMesh(pad);
+  const padSkinMaterial = new THREE.MeshStandardMaterial({
+    color: theme.grass, map: tiledTexture(groundDetailTexture, 9, 14), normalMap: tiledTexture(groundNormalTexture, 9, 14),
+    alphaMap: getIslandPadEdgeTexture(), transparent: true, roughness: 0.97, metalness: 0
+  });
+  const padSkin = new THREE.Mesh(new THREE.PlaneGeometry(padWidth, padLength), padSkinMaterial);
+  padSkin.name = 'island_pad_grass';
+  padSkin.rotation.x = -Math.PI / 2;
+  padSkin.position.set(layout.localX, padBase + 0.015, 0);
+  padSkin.receiveShadow = true;
+  padSkin.renderOrder = 1;
+  group.add(padSkin);
   // The paved strip is the one surface the flight model needs flat.
   const deck = new THREE.Mesh(new THREE.BoxGeometry(stripWidth, CITY_ISLAND_DECK, spec.strip), strip);
   deck.name = 'island_runway';
@@ -13465,15 +13638,43 @@ function applySelectedAircraft() {
   }
 }
 
+// Replace the stand-in model with the downloaded model while the pilot is
+// already flying. The rig keeps its pose and the flight state stays as it is;
+// the crash layer cuts the new meshes into damage parts again.
+function swapWebAircraftInFlight(id) {
+  const spec = selectedPlaneSpec();
+  if (!spec || spec.id !== id || !cityPlaneRig || !cityWorldReady) return false;
+  const oldRig = cityPlaneRig;
+  const next = createAircraftModel(aircraftPaintFor(spec));
+  // Only swap to a real web model: never replace the plane with another
+  // procedural stand-in when the template is still missing.
+  if (!next || next.userData.source !== 'web') return false;
+  next.position.copy(oldRig.position);
+  next.rotation.copy(oldRig.rotation);
+  next.visible = true;
+  if (aircraftLandingBeam) {
+    aircraftLandingBeam.beam?.parent?.removeFromParent?.();
+    aircraftLandingBeam = null;
+  }
+  scene.remove(oldRig);
+  cityPlaneRig = next;
+  scene.add(next);
+  attachAircraftLandingBeam(next);
+  mountSuppliedAircraftModel(next, spec.id);
+  planeDamage?.onAircraftBuilt?.(next);
+  return true;
+}
+
 // A web model loads in the background: when the aircraft on show has one, swap
 // the parked rig to the real model as soon as the file is ready. In flight the
-// swap waits, so the pilot never sees the plane change under them.
+// swap replaces the meshes in place, so a slow download never leaves the pilot
+// flying the procedural stand-in for the whole sortie.
 setWebModelListener((id) => {
   try {
     const spec = selectedPlaneSpec();
-    if (!spec || spec.id !== id) return;
-    if (flightModeActive || !cityPlaneRig || !cityWorldReady) return;
-    applySelectedAircraft();
+    if (!spec || spec.id !== id || !cityPlaneRig || !cityWorldReady) return;
+    if (!flightModeActive) { applySelectedAircraft(); return; }
+    swapWebAircraftInFlight(id);
   } catch { /* the procedural model stays on screen */ }
 });
 
@@ -13953,6 +14154,7 @@ function updateFlightNav() {
 }
 function resetAircraftToRunway(spawnOverride = null) {
   clearFlightCrashRagdoll();
+  resetAbilityState();
   if (!cityPlaneRig) return;
   const spawn = spawnOverride || cityAirport?.spawn;
   if (!spawn) return;
@@ -15344,6 +15546,7 @@ function respawnArenaFlight() {
 // flight it goes back to the runway.
 function resetFlightAircraft() {
   clearFlightCrashRagdoll();
+  resetAbilityState();
   flightWrecked = false;
   if (arenaModeActive && respawnArenaFlight()) {
     showCityHint('AIRCRAFT RESET IN THE AIR', 2000);
@@ -15385,6 +15588,8 @@ window.__openSky = {
   planeId() { try { return selectedPlaneSpec().id; } catch { return ''; } },
   pilotName() { return multiplayerName || ''; },
   getCredits() { try { return credits; } catch { return 0; } },
+  modelSource() { try { return cityPlaneRig?.userData?.source || 'none'; } catch { return 'none'; } },
+  ability: { trigger: () => { try { return triggerSpecialAbility() === true; } catch { return false; } }, state: () => { try { return abilityState(); } catch { return null; } } },
   addCredits(amount) {
     try {
       const value = Math.max(0, Math.floor(Number(amount) || 0));
@@ -15479,6 +15684,7 @@ function enterFlightSim() {
 }
 function leaveFlightSim() {
   flightModeActive = false;
+  resetAbilityState();
   silenceEngine();
   warfare?.setActive(false);
   applyCityMinimapSize();
@@ -16204,9 +16410,10 @@ function flightThrust(tas, rho) {
   const available = FLIGHT.propEfficiency * FLIGHT.power / Math.max(tas, 4.5);
   const engineLevel = 1 + planeUpgradeLevels.engine * 0.07;
   const aircraft = selectedPlaneSpec();
+  const abilityBoost = abilityActive && abilityActive.kind === 'dash' ? 2.1 : 1;
   return flightThrottle * Math.min(FLIGHT.staticThrust, available) *
     (rho / FLIGHT_RHO0) * engineLevel * aircraft.thrust *
-    (planeDamage?.thrustFactor?.() ?? 1);
+    (planeDamage?.thrustFactor?.() ?? 1) * abilityBoost;
 }
 function flightIas() {
   return planeTas * Math.sqrt(flightAirDensity(planeAltitude) / FLIGHT_RHO0);
@@ -16228,7 +16435,8 @@ function steeredBank(steer) {
   const handling = selectedPlaneSpec().handling * (1 + planeUpgradeLevels.wings * 0.025);
   // Pilot assist keeps the aircraft inside a comfortable 60-degree bank, the
   // way a Roblox flight game does; manual mode still allows the full 75.
-  const limit = planeStalled ? 0.35 : Math.min(FLIGHT.maxBank, (pilotAssist ? 1.05 : FLIGHT.maxBank) * handling);
+  const bankBoost = abilityActive && abilityActive.kind === 'nineg' ? 1.5 : 1;
+  const limit = planeStalled ? 0.35 : Math.min(FLIGHT.maxBank * bankBoost, (pilotAssist ? 1.05 : FLIGHT.maxBank) * handling * bankBoost);
   // Reading D as a right roll came out as a left then a right bank on screen
   // (the raised wing and the heading disagreed), so the aileron follows the
   // sign players actually see: D brings the right wing up, A the left.
@@ -16254,6 +16462,13 @@ function updateCityAircraft(dt, stats) {
   if (keys.accelerate) setFlightThrottle(flightThrottle + 0.55 * dt);
   if (keys.brake) setFlightThrottle(flightThrottle - 0.8 * dt);
   flightTime += dt;
+  // Ability clock: a running manoeuvre ends by itself and the recharge ticks
+  // down every frame, in the air or on the ground.
+  abilityCooldown = Math.max(0, abilityCooldown - dt);
+  if (abilityActive) {
+    abilityActive.t += dt;
+    if (abilityActive.t >= abilityActive.dur) abilityActive = null;
+  }
   // Boost is removed: there is no boost thrust, no reserve and no boost key.
   pilotBoostActive = false;
   pilotBoost = 0;
@@ -16419,13 +16634,35 @@ function updateCityAircraft(dt, stats) {
     const gSoftening = planeLoadG > FLIGHT.gLimit * 0.78
       ? THREE.MathUtils.clamp((FLIGHT.gLimit - planeLoadG) / (FLIGHT.gLimit * 0.2), 0.2, 1)
       : 1;
-    const pitchRateTarget = flightElevator * 0.55 * pitchAuthority * gSoftening - (planeAlpha - alphaTrim) * 2.0;
+    const pitchBoost = abilityActive && abilityActive.kind === 'nineg' ? 1.6 : 1;
+    const pitchRateTarget = flightElevator * 0.55 * pitchAuthority * gSoftening * pitchBoost - (planeAlpha - alphaTrim) * 2.0;
     planePitchRate = THREE.MathUtils.damp(planePitchRate, THREE.MathUtils.clamp(pitchRateTarget, -0.75, 0.75), 4.5, dt);
     planePitch += planePitchRate * dt;
     if (planeStalled) planePitch -= 0.30 * dt;
     // A missing tail or a broken nose adds its own pitch torque.
     planePitch += (planeDamage?.pitchBias?.() || 0) * dt;
     planePitch = THREE.MathUtils.clamp(planePitch, -0.55, FLIGHT.maxPitch);
+    // Special manoeuvres steer the same pitch and yaw state as the elevator
+    // and the rudder, so the camera, the rig and the crash layer all see the
+    // real aircraft motion.
+    if (abilityActive) {
+      if (abilityActive.kind === 'cobra') {
+        const u = abilityActive.t / abilityActive.dur;
+        const target = u < 0.32 ? 1.08 * Math.sin((u / 0.32) * Math.PI / 2) : 1.08 * Math.cos(((u - 0.32) / 0.68) * Math.PI / 2);
+        planePitch += (target - planePitch) * Math.min(1, dt * (u < 0.4 ? 11 : 6));
+        planePitch = THREE.MathUtils.clamp(planePitch, -0.55, 1.15);
+        planeTas = Math.max(20, planeTas - (u < 0.55 ? 46 : 12) * dt);
+        planeRoll = THREE.MathUtils.damp(planeRoll, 0, 6, dt);
+        planeRollRate = 0;
+        planeBeta = 0;
+      } else if (abilityActive.kind === 'kulbit') {
+        planeHeading = wrapAngle(planeHeading + (Math.PI * 2 / abilityActive.dur) * dt);
+        planePitch += (0.38 - planePitch) * Math.min(1, dt * 6);
+        planeRoll = THREE.MathUtils.damp(planeRoll, 0, 5, dt);
+        planeRollRate = 0;
+        planeTas = Math.max(22, planeTas - 14 * dt);
+      }
+    }
     // Holding A/D rolls toward the bank limit (A banks left, D banks right);
     // centring the ailerons lets the dihedral bring the wings back, slowly
     // enough to fly a circuit. planeRoll is positive to the right everywhere in
@@ -16454,8 +16691,9 @@ function updateCityAircraft(dt, stats) {
     planeRollRate += (Math.sin(flightTime * 1.9 + 0.9) + 0.5 * Math.sin(flightTime * 3.7 + 2.3)) * turbulence * dt;
     // Settle the roll rate on the bank stop instead of storing full aileron.
     planeRoll += planeRollRate * dt;
-    if (Math.abs(planeRoll) > FLIGHT.maxBank) {
-      planeRoll = THREE.MathUtils.clamp(planeRoll, -FLIGHT.maxBank, FLIGHT.maxBank);
+    const bankCeiling = FLIGHT.maxBank * (abilityActive && abilityActive.kind === 'nineg' ? 1.35 : 1);
+    if (Math.abs(planeRoll) > bankCeiling) {
+      planeRoll = THREE.MathUtils.clamp(planeRoll, -bankCeiling, bankCeiling);
       planeRollRate *= 0.35;
     }
     // Lost lift on one wing, asymmetric thrust and tornado winds roll the plane.
@@ -16467,7 +16705,8 @@ function updateCityAircraft(dt, stats) {
     planeAlpha = THREE.MathUtils.clamp(planePitch - planeGamma, -0.45, 0.80);
     // Assist gently lowers the nose as the wing approaches the stall instead of
     // letting a held pitch key ride straight into the buffet.
-    if (pilotAssist && planeAlpha > stallAlpha * 0.96 && pitchInput >= 0) {
+    if (pilotAssist && planeAlpha > stallAlpha * 0.96 && pitchInput >= 0 &&
+        !(abilityActive && (abilityActive.kind === 'cobra' || abilityActive.kind === 'kulbit'))) {
       planePitch = Math.max(-0.2, planePitch - 0.5 * dt);
       planeAlpha = THREE.MathUtils.clamp(planePitch - planeGamma, -0.45, 0.80);
     }
@@ -16516,7 +16755,7 @@ function updateCityAircraft(dt, stats) {
     const drag = q * FLIGHT.wingArea * cd * selectedPlaneSpec().drag;
     const thrust = flightThrust(planeTas, rho);
     planeLoadG = lift / weight;
-    planeOverspeed = flightIas() > FLIGHT.vne;
+    planeOverspeed = flightIas() > FLIGHT.vne * (abilityActive && abilityActive.kind === 'dash' ? 1.6 : 1);
 
     // --- forces along and across the flight path -----------------------------
     const sinA = Math.sin(planeAlpha);
@@ -16526,7 +16765,9 @@ function updateCityAircraft(dt, stats) {
     const speedDot = (thrust * cosA - drag - weight * sinG) / FLIGHT.mass;
     const pathDot = (lift * Math.cos(planeRoll) + thrust * sinA - weight * cosG) /
       (FLIGHT.mass * Math.max(planeTas, 16));
-    planeTas = THREE.MathUtils.clamp(planeTas + speedDot * dt, 0.5, FLIGHT.vne * 1.25);
+    const dashActive = !!(abilityActive && abilityActive.kind === 'dash');
+    if (dashActive) planeTas = Math.min(FLIGHT.vne * 1.55, planeTas + 18 * dt);
+    planeTas = THREE.MathUtils.clamp(planeTas + speedDot * dt, 0.5, FLIGHT.vne * (dashActive ? 1.55 : 1.25));
     planeGamma = THREE.MathUtils.clamp(planeGamma + pathDot * dt, -1.35, 1.35);
     // A banked wing turns the flight path: the horizontal component of lift
     // does the work, not a scripted turn rate. A slipping fuselage adds its own
@@ -17650,6 +17891,8 @@ planeDamage = initPlaneDamage({
   setGunHeld: (held) => { const w = ensureWarfare(); if (!w) return false; w.setGunHeld(!!held); return true; },
   fireMissile: () => { try { return ensureWarfare()?.fireMissile() === true; } catch { return false; } },
   fireFlares: () => { try { ensureWarfare()?.deployFlares(); return true; } catch { return false; } },
+  triggerAbility: () => { try { return triggerSpecialAbility() === true; } catch { return false; } },
+  getAbility: () => { try { return abilityState(); } catch { return null; } },
   scanServers: (codes, ms) => netScanPublicServers(codes || PUBLIC_SERVER_CODES, ms || 2400),
   getPublicServers: () => ({ list: PUBLIC_SERVERS.slice(), capacity: MULTIPLAYER_CAPACITY }),
   rebuildAircraft: () => { applySelectedAircraft(); },

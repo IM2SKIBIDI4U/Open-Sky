@@ -450,6 +450,10 @@ body.rpd-crash::after, body.rpd-replay-active::after { bottom: 0; }
 .rpd-act:hover { border-color: var(--rpd-orange); background: rgba(24, 33, 44, .9); }
 .rpd-act.danger { border-color: rgba(255, 96, 76, .55); color: #ffb9ae; }
 .rpd-act kbd { font-size: 9.5px; padding: 1px 5px; min-width: 22px; text-align: center; }
+.rpd-act.ability { border-color: rgba(255, 160, 64, .6); color: #ffd9a8; }
+.rpd-act.ability.ready { background: rgba(60, 32, 8, .82); box-shadow: 0 0 0 1px rgba(255, 160, 64, .25) inset; }
+.rpd-act.ability.active { background: rgba(255, 122, 32, .9); color: #14100a; border-color: #ffd9a8; }
+.rpd-act.ability.cooling { opacity: .62; }
 
 #rpd-toast {
   position: absolute; left: 50%; top: 70px; z-index: 67; pointer-events: none;
