@@ -3137,9 +3137,9 @@ export function initPlaneDamage(engine) {
   function shellHtml() {
     return [
       '<div id="rpd-weather-tint"></div><div id="rpd-lightning"></div>',
-      '<div id="rpd-boot" class="rpd-layer"><div class="rpd-boot-card"><span class="rpd-logo">RPD</span><b>REAL PLANE DAMAGE</b><small id="rpd-boot-txt">BUILDING THE CITY…</small></div></div>',
+      '<div id="rpd-boot" class="rpd-layer"><div class="rpd-boot-card"><span class="rpd-logo">FSR</span><b>FLIGHT SIM REIMAGINED</b><small id="rpd-boot-txt">BUILDING THE WORLD…</small></div></div>',
       '<section id="rpd-menu" class="rpd-layer hidden">',
-      '  <header class="rpd-top"><div class="rpd-brand"><span class="rpd-logo">RPD</span><div><b>REAL PLANE DAMAGE</b><small>CRASH PHYSICS</small></div></div>',
+      '  <header class="rpd-top"><div class="rpd-brand"><span class="rpd-logo">FSR</span><div><b>FLIGHT SIM REIMAGINED</b><small>FLY · FIGHT · CRASH</small></div></div>',
       '  <div class="rpd-top-right"><button class="rpd-icon-btn" data-tab="settings" title="Settings" aria-label="Settings">⚙</button><div class="rpd-cash"><small>CASH</small><b id="rpd-menu-cash">$0</b></div></div></header>',
       '  <nav class="rpd-tabs" id="rpd-tabs"></nav><main class="rpd-menu-body" id="rpd-menu-body"></main>',
       '  <footer class="rpd-menu-foot">W/S PITCH · A/D ROLL · Q/E YAW · SHIFT/CTRL POWER · 0-9 THROTTLE · X SPECIAL ABILITY · G GEAR · H FAILURES · T WEATHER · M MAP · P ZOOM · ESC PAUSE · PVP: J CANNON · K MISSILE · V FLARES</footer>',
@@ -3149,7 +3149,7 @@ export function initPlaneDamage(engine) {
       '  <div class="rpd-hud-tr"><div class="rpd-pvp-pill" id="rpd-hud-pvp"><small>PVP</small><i class="rpd-switch"></i></div><div class="rpd-hud-chip cash"><b id="rpd-hud-cash">$0</b><span class="rpd-plus">+</span></div></div>',
       '  <div class="rpd-hud-top"><div class="rpd-cluster">',
       '    <div class="rpd-dial" id="rpd-dial-speed"><b id="rpd-hud-kt">0</b><small>SPEED <em>km/h</em></small></div>',
-      '    <div class="rpd-dial" id="rpd-dial-alt"><b id="rpd-hud-ft">0</b><small>ALT <em>m</em></small></div>',
+      '    <div class="rpd-dial" id="rpd-dial-alt"><b id="rpd-hud-ft">0</b><small>ALTITUDE <em>m</em></small></div>',
       '    <div class="rpd-dial power" id="rpd-power-dial"><b id="rpd-hud-power-txt">65</b><small>POWER <em>%</em></small></div>',
       '    <div class="rpd-dial gear" id="rpd-hud-gear-dial"><b id="rpd-hud-gear">DOWN</b><small>GEAR</small><div class="rpd-gear-bars"><u></u><u></u><u></u></div></div>',
       '  </div><div class="rpd-compass"><span id="rpd-hud-mode">FREE FLIGHT</span></div></div>',
@@ -3180,7 +3180,7 @@ export function initPlaneDamage(engine) {
       '<div id="rpd-respawn" class="rpd-layer hidden"><b id="rpd-respawn-title">SHOT DOWN</b><span id="rpd-respawn-txt">RESPAWN IN 3</span></div>',
       '<div id="rpd-queue" class="rpd-layer hidden"><div class="rpd-queue-card" id="rpd-queue-card"></div></div>',
       '<div id="rpd-match-results" class="rpd-layer hidden"><div class="rpd-mres-card" id="rpd-mres-card"></div></div>',
-      '<div id="rpd-map" class="rpd-layer hidden"><div class="rpd-map-card"><header><div><small>WORLD MAP · OPEN SKY</small><b id="rpd-map-pos">—</b></div><button class="rpd-btn ghost" data-action="map-close">✕ CLOSE · M</button></header><canvas id="rpd-map-canvas" width="1200" height="860"></canvas><footer id="rpd-map-legend"><span><i class="lg city"></i>DOWNTOWN</span><span><i class="lg island"></i>AIRFIELD</span><span><i class="lg airport"></i>AIRPORT</span><span><i class="lg peer"></i>PILOT</span><span><i class="lg you"></i>YOU</span><span class="lg-note">ORANGE ARROW = NOSE · M / ESC CLOSE · P MINIMAP ZOOM</span></footer></div></div>',
+      '<div id="rpd-map" class="rpd-layer hidden"><div class="rpd-map-card"><header><div><small>WORLD MAP · FLIGHT SIM REIMAGINED</small><b id="rpd-map-pos">—</b></div><button class="rpd-btn ghost" data-action="map-close">✕ CLOSE · M</button></header><canvas id="rpd-map-canvas" width="1200" height="860"></canvas><footer id="rpd-map-legend"><span><i class="lg city"></i>DOWNTOWN</span><span><i class="lg island"></i>AIRFIELD</span><span><i class="lg airport"></i>AIRPORT</span><span><i class="lg peer"></i>PILOT</span><span><i class="lg you"></i>YOU</span><span class="lg-note">ORANGE ARROW = NOSE · M / ESC CLOSE · P MINIMAP ZOOM</span></footer></div></div>',
       '<div id="rpd-toast"></div>',
       '<div id="rpd-crash-banner"><b>CRASH</b><span id="rpd-crash-reason"></span><small>IMPACT · BREAKUP · SLOW-MOTION REPLAY</small></div>',
       '<div id="rpd-modal" class="rpd-layer hidden"><div class="rpd-modal-card"><button class="rpd-modal-x" data-action="close-modal" aria-label="Close">✕</button><h3 id="rpd-modal-title"></h3><div id="rpd-modal-body"></div></div></div>',
@@ -3311,7 +3311,7 @@ export function initPlaneDamage(engine) {
     const selectedServer = servers.find((s) => s.code === prefs.server) || servers[0];
     const ctaLabel = prefs.mode === 'pvp'
       ? (partyLeader ? '⚔ SEARCH ' + duelLabel + ' WITH PARTY' : '⚔ SEARCH FOR ' + duelLabel + ' MATCH')
-      : '▶ JOIN ' + (selectedServer ? selectedServer.name : 'SERVER');
+      : '✈ FLY';
     let modePanel = '';
     if (prefs.mode === 'pvp') {
       modePanel = '<div class="rpd-setup-group rpd-online-panel"><label>DOGFIGHT SIZE</label>' + chipRow('duel', [['1v1', '1V1'], ['2v2', '2V2'], ['3v3', '3V3']], prefs.duel) +

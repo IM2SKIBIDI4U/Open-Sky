@@ -8,7 +8,7 @@ import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, s
 import { createWarfare } from './warfare.js?v=27';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=10';
-import { initPlaneDamage } from './plane-damage.js?v=43';
+import { initPlaneDamage } from './plane-damage.js?v=46';
 import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=10';
 import { bulletHoles } from './bullet-holes.js?v=3';
 
@@ -2579,7 +2579,7 @@ function finishLoadingScreen() {
         cityMapRetryButton.addEventListener('click', () => {
           cityMapRetryButton.style.display = 'none';
           cityMapLoadFailed = false;
-          $('loading-message').textContent = 'Raising Open Sky Isle…';
+          $('loading-message').textContent = 'Raising Reimagined Isle…';
           if (cityRoot?.parent) cityRoot.parent.remove(cityRoot);
           cityRoot = null;
           createOpenCityWorld();
@@ -7117,12 +7117,12 @@ function failCityMapLoad(error) {
 
 // --- open ocean world --------------------------------------------------------
 // The old chain of island strips, reclaimed airport slabs and islets is gone.
-// The world is one massive island, Open Sky Isle, built in code: a 3 km
+// The world is one massive island, Reimagined Isle, built in code: a 3 km
 // landmass with a mountain range in the north-west, coastal plains that carry
 // the downtown and every airfield, a sea inlet under the downtown bridge, and
 // forests, beaches and snow above the tree line.
 const OPEN_OCEAN_BOUNDS = { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 };
-// OPEN SKY INTL sits on the north-side coastal plain. The runway points north,
+// REIMAGINED INTL sits on the north-side coastal plain. The runway points north,
 // over the inlet and the mountains, with the downtown behind the tail.
 const MAIN_AIRPORT_SITE = { x: 60, y: 0, z: 760, heading: Math.PI };
 function prepareOpenOceanWorld() {
@@ -7263,7 +7263,7 @@ function buildOpenOceanMinimap() {
   }
   cityMinimapMap = canvas;
   cityMinimapTimer = 0;
-  console.info('Prepared Open Sky Isle map:', { width: canvas.width, height: canvas.height });
+  console.info('Prepared Reimagined Isle map:', { width: canvas.width, height: canvas.height });
 }
 
 function createOpenCityWorld() {
@@ -7284,7 +7284,7 @@ function createOpenCityWorld() {
   cityAirport = null;
   cityPlaneHome = null;
   for (const object of [...roads, ...scenery, ...grounds]) object.visible = false;
-  $('loading-message').textContent = 'Raising Open Sky Isle…';
+  $('loading-message').textContent = 'Raising Reimagined Isle…';
   cityRoot = new THREE.Group();
   cityRoot.name = 'open_ocean_world';
   scene.add(cityRoot);
@@ -7292,7 +7292,7 @@ function createOpenCityWorld() {
     prepareOpenOceanWorld();
     // Sea first, then the island: terrain, airstrips, forest and summit mast.
     buildCityIslands();
-    // OPEN SKY INTL on the coastal plain, with the downtown just to the south.
+    // REIMAGINED INTL on the coastal plain, with the downtown just to the south.
     const deckY = CITY_SEA_LEVEL + 2.6;
     cityPlaneHome = { ...MAIN_AIRPORT_SITE, y: deckY };
     buildCityAirport();
@@ -7331,7 +7331,7 @@ function createOpenCityWorld() {
         updateCityWindsocks();
         applySurfaceAnisotropy(true);
         console.info('Open ocean world ready:', {
-          airports: ['OPEN SKY INTL', ...cityIntlAirports.map((airport) => airport.name)],
+          airports: ['REIMAGINED INTL', ...cityIntlAirports.map((airport) => airport.name)],
           airstrips: cityIslands.map((island) => island.name)
         });
       } catch (extrasError) {
@@ -8402,7 +8402,7 @@ function drawFlightChart() {
   ctx.fillText(step >= 1000 ? (step / 1000).toFixed(0) + ' KM' : step + ' M', 100, size - 46);
   ctx.font = 'bold ' + (compact ? 22 : 13) + 'px Arial';
   ctx.fillStyle = 'rgba(180,210,225,.75)';
-  ctx.fillText('OPEN SKY · ENROUTE CHART · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 40, 54);
+  ctx.fillText('FLIGHT SIM REIMAGINED · ENROUTE CHART · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 40, 54);
 }
 
 function updateCityChaseReasonHud() {
@@ -10425,7 +10425,7 @@ function spawnCitySpecialVehicles() {
   }
 }
 
-// --- Open Sky Isle -----------------------------------------------------------
+// --- Reimagined Isle -----------------------------------------------------------
 // The world is open sea around one massive island. The sea is a real water
 // level for the flight model (ditching, landing checks), every runway slab is
 // a registered ground surface, and the island itself is a registered height
@@ -10433,7 +10433,7 @@ function spawnCitySpecialVehicles() {
 const CITY_SEA_LEVEL = 3.16;
 const CITY_SEA_EDGE = 0.5;        // metres the sea plane overlaps the map edge
 const CITY_ISLAND_DECK = 0.55;    // paved strip above the pad
-const ISLAND_NAME = 'OPEN SKY ISLE';
+const ISLAND_NAME = 'REIMAGINED ISLE';
 // Airfield colour themes: walls, roofs and accents for the strip buildings.
 const ISLAND_THEMES = {
   alpine:   { sand: 0xcfc6b0, grass: 0x4f6f4a, rock: 0x87837b, wall: 0xe6e1d5, roof: 0x5c5148, accent: 0xb5483a, strip: 0x474e55, trees: 'pines' },
@@ -10481,7 +10481,7 @@ const ISLAND_BLOBS = [
   { x: 60, z: -1130, rx: 430, rz: 270 }      // north cape: North Cape strip
 ];
 const ISLAND_PEAKS = [
-  { x: -760, z: -620, radius: 470, height: 300 },   // OPEN SKY PEAK, the summit
+  { x: -760, z: -620, radius: 470, height: 300 },   // REIMAGINED PEAK, the summit
   { x: -545, z: -815, radius: 300, height: 205 },   // the east shoulder of the range
   { x: -260, z: -860, radius: 270, height: 175 },   // north ridge
   { x: -580, z: 500,  radius: 190, height: 112 },   // Pine Valley hill
@@ -10542,7 +10542,7 @@ function buildIslandFlattenZones() {
   const addRect = (x, z, heading, halfW, halfL, target, blend) => islandFlattenZones.push({ x, z, sin: Math.sin(heading), cos: Math.cos(heading), halfW, halfL, target, blend });
   // Downtown plain: a graded coastal shelf under the city slab (slab top 5.95).
   addRect(-20, 1015, 0, 330, 200, 5.45, 120);
-  // Main airport plain: the grass shoulder of OPEN SKY INTL spans x 25..215, z 454..802.
+  // Main airport plain: the grass shoulder of REIMAGINED INTL spans x 25..215, z 454..802.
   addRect(120, 628, Math.PI, 128, 206, 4.75, 100);
   // International airports: each plateau gets its own graded plain.
   for (const spec of CITY_INTL_AIRPORTS) addRect(spec.x, spec.z, spec.heading, 218, spec.runway / 2 + 128, 5.05, 100);
@@ -10812,7 +10812,7 @@ cLush = new THREE.Color(0x3a6136), cDry = new THREE.Color(0x9c9c5a), cForest = n
   mesh.userData.graphicsShadowReceiver = true;
   cityRoot.add(mesh);
   buildIslandHeightField(bounds, deviceProfile.mobile ? 10 : 8);
-  console.info('Built Open Sky Isle terrain:', { vertices: nx * nz, triangles: indices.length / 3, step });
+  console.info('Built Reimagined Isle terrain:', { vertices: nx * nz, triangles: indices.length / 3, step });
 }
 // Small geometry helpers shared by the island scenery: a flat vertex colour
 // baked into a non-indexed copy, and a matrix placement into a parts list.
@@ -10938,7 +10938,7 @@ function buildIslandForest() {
   addInstanced(coniferGeometry, treeMaterial, conifers, 'island_conifers');
   addInstanced(broadleafGeometry, treeMaterial, broadleaves, 'island_broadleaves');
   addInstanced(rockGeometry, rockMaterial, boulders, 'island_boulders');
-  console.info('Open Sky Isle forest:', { conifers: conifers.length, broadleaves: broadleaves.length, boulders: boulders.length });
+  console.info('Reimagined Isle forest:', { conifers: conifers.length, broadleaves: broadleaves.length, boulders: boulders.length });
 }
 // A red-and-white radio mast on the summit gives the peak a landmark that can
 // be seen from every airfield, and its lamp joins the nightly beacon blink.
@@ -12031,7 +12031,7 @@ function buildCityIslands() {
   // contract here so the departure board is populated before Play is pressed.
   ensurePilotContract();
   refreshPilotMenu();
-  console.info('Built Open Sky Isle:', { airstrips: cityLandingSites.map((site) => site.name) });
+  console.info('Built Reimagined Isle:', { airstrips: cityLandingSites.map((site) => site.name) });
 }
 
 // --- international airports --------------------------------------------------
@@ -12711,7 +12711,7 @@ function buildCityInternationalAirports() {
 function registerCityAirportSite() {
   if (!cityAirport) return;
   const site = {
-    name: 'OPEN SKY INTL', island: false,
+    name: 'REIMAGINED INTL', island: false,
     x: cityAirport.center.x, z: cityAirport.center.z, y: cityAirport.deckY,
     heading: cityAirport.heading, length: CITY_AIRPORT_LENGTH, width: CITY_AIRPORT_WIDTH
   };
@@ -13006,7 +13006,7 @@ function buildCityAirport() {
   for (const geometry of terminalColumns) geometry.dispose();
   const sign = new THREE.Mesh(
     new THREE.PlaneGeometry(14, 3),
-    new THREE.MeshBasicMaterial({ map: makeSignTexture('OPEN SKY INTL', '#0c1a26', '#9fe8ff'), toneMapped: false })
+    new THREE.MeshBasicMaterial({ map: makeSignTexture('REIMAGINED INTL', '#0c1a26', '#9fe8ff'), toneMapped: false })
   );
   sign.name = 'airport_sign';
   sign.position.set(-99.65, 9.6, 14);
@@ -13715,7 +13715,7 @@ function ensureFlightHud() {
     '<div class="fh-config" id="fh-config">TRIM 0</div>' +
     '<div class="fh-nav" id="fh-nav">' +
       '<span>NEAREST STRIP</span>' +
-      '<b id="fh-nav-name">OPEN SKY INTL</b>' +
+      '<b id="fh-nav-name">REIMAGINED INTL</b>' +
       '<em id="fh-nav-dist">0 M</em>' +
       '<i id="fh-nav-dir">PARKED</i>' +
       '<small id="fh-nav-wind" class="fh-nav-wind">WIND ---/--</small>' +
@@ -17741,7 +17741,7 @@ function rpdMapData() {
       radius: site.radius || 40, island: !!site.island, airport: !!site.airport
     })),
     airports: [
-      { name: 'OPEN SKY INTL', x: MAIN_AIRPORT_SITE.x, z: MAIN_AIRPORT_SITE.z, heading: MAIN_AIRPORT_SITE.heading, radius: 210, length: 420, width: 45 },
+      { name: 'REIMAGINED INTL', x: MAIN_AIRPORT_SITE.x, z: MAIN_AIRPORT_SITE.z, heading: MAIN_AIRPORT_SITE.heading, radius: 210, length: 420, width: 45 },
       ...cityIntlAirports.map((airport) => ({
         name: airport.name, x: airport.site.x, z: airport.site.z, heading: airport.site.heading,
         radius: 320, length: airport.site.length || 520, width: airport.site.width || 45
