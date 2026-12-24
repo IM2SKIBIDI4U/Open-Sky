@@ -335,3 +335,39 @@ body.touch-device .rpd-touch-fire button.active { background: rgba(60, 130, 240,
   .rpd-brand small { display: none; }
   .rpd-logo { width: 34px; height: 34px; font-size: 12.5px; border-radius: 12px; }
 }
+
+
+/* --- Video-style flight HUD details ---------------------------------------- */
+/* Crosshair: four white corner brackets and a centre dot, like the reference
+   clip, instead of the legacy green gunsight ring. */
+body.rpd-active #flight-reticle .fh-reticle {
+  opacity: .96;
+  filter: none;
+  background:
+    linear-gradient(#fff, #fff) calc(50% - 15px) calc(50% - 15px) / 11px 2px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% - 15px) calc(50% - 15px) / 2px 11px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% + 4px) calc(50% - 15px) / 11px 2px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% + 13px) calc(50% - 15px) / 2px 11px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% - 15px) calc(50% + 13px) / 11px 2px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% - 15px) calc(50% + 4px) / 2px 11px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% + 4px) calc(50% + 13px) / 11px 2px no-repeat,
+    linear-gradient(#fff, #fff) calc(50% + 13px) calc(50% + 4px) / 2px 11px no-repeat;
+  filter: drop-shadow(0 0 2px rgba(12, 32, 78, .75)) drop-shadow(0 1px 1px rgba(12, 32, 78, .6));
+}
+body.rpd-active #flight-reticle .fh-rt-lines { display: none; }
+body.rpd-active #flight-reticle .fh-reticle::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px;
+  border-radius: 50%; background: #fff; box-shadow: 0 0 2px rgba(12, 32, 78, .7);
+}
+body.rpd-active #flight-reticle .fh-fpm circle,
+body.rpd-active #flight-reticle .fh-fpm path { fill: none; stroke: #fff; stroke-width: 1.5; }
+body.rpd-active #flight-reticle .fh-lead circle { fill: rgba(255, 64, 64, .12); stroke: #ff4d4d; stroke-width: 1.8; }
+body.rpd-active #flight-reticle .fh-lead path { fill: none; stroke: #ff4d4d; stroke-width: 1.6; }
+body.rpd-active #flight-reticle .fh-reticle-readout {
+  top: auto; bottom: 100%; transform: translate(-50%, -8px);
+  color: #fff; font-size: 11px; letter-spacing: 1.2px;
+  text-shadow: 0 0 6px rgba(16, 38, 92, .85), 0 1px 2px rgba(10, 25, 60, .9);
+}
+@media (min-width: 900px) and (min-height: 560px) {
+  body.rpd-active #rpd-minimap { width: 190px; height: 190px; margin-top: -100px; }
+}

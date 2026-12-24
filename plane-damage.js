@@ -1497,14 +1497,14 @@ export function initPlaneDamage(engine) {
         const ez0 = typeof e0.z === 'number' ? e0.z : (e0.third ? e0.third.z : rb.min.z + 1);
         zTail = Math.max(rb.min.z, Math.min(rb.max.z, ez0 - 0.4)) - g.position.z;
       }
-      const r = clamp(width * 0.24, 0.2, 0.85);
+      const r = clamp(width * 0.27, 0.24, 0.95);
       const holder = new T.Group();
       holder.position.set(cx, cy, zTail + 0.18);
       const outer = new T.Mesh(afterburnerCone, new T.MeshBasicMaterial({
         color: 0xff7a1e, transparent: true, opacity: 0.78, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, toneMapped: false
       }));
       const inner = new T.Mesh(afterburnerCone, new T.MeshBasicMaterial({
-        color: 0xa8dcff, transparent: true, opacity: 0.9, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, toneMapped: false
+        color: 0xfff1cf, transparent: true, opacity: 0.9, blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, toneMapped: false
       }));
       outer.frustumCulled = false; inner.frustumCulled = false;
       holder.add(outer, inner);
@@ -1512,11 +1512,11 @@ export function initPlaneDamage(engine) {
         map: afterburnerGlowTex, color: 0xffb050, transparent: true, opacity: 0.85, blending: T.AdditiveBlending, depthWrite: false, toneMapped: false
       }));
       glow.position.set(cx, cy, zTail + 0.05);
-      glow.scale.setScalar(r * 5.2);
+      glow.scale.setScalar(r * 6.4);
       holder.add(glow);
       holder.visible = false;
       g.add(holder);
-      afterburners[key] = { holder, outer, inner, glow, r, baseLen: Math.max(3.4, r * 8) };
+      afterburners[key] = { holder, outer, inner, glow, r, baseLen: Math.max(5.2, r * 11) };
     }
   }
   function updateAfterburners() {
@@ -1543,16 +1543,16 @@ export function initPlaneDamage(engine) {
       ab.holder.visible = thr > 0.03;
       if (!ab.holder.visible) continue;
       const flick = 0.9 + 0.1 * Math.sin(clock * 47 + (key === 'engineR' ? 1.7 : 0)) + 0.05 * Math.sin(clock * 113 + 0.4);
-      const len = ab.baseLen * (0.35 + thr * 1.15) * flick;
-      const rad = ab.r * (0.7 + thr * 0.45);
+      const len = ab.baseLen * (0.42 + thr * 1.25) * flick;
+      const rad = ab.r * (0.8 + thr * 0.55);
       ab.outer.scale.set(rad, rad, len);
-      ab.outer.material.opacity = 0.55 + thr * 0.35;
-      ab.inner.scale.set(rad * 0.5, rad * 0.5, len * 0.62);
-      ab.inner.material.opacity = 0.55 + thr * 0.4;
+      ab.outer.material.opacity = 0.7 + thr * 0.3;
+      ab.inner.scale.set(rad * 0.55, rad * 0.55, len * 0.7);
+      ab.inner.material.opacity = 0.75 + thr * 0.25;
       ab.glow.visible = glowOn;
       if (glowOn) {
-        ab.glow.material.opacity = (0.5 + thr * 0.42 * flick) * glowK;
-        ab.glow.scale.setScalar(ab.r * (3.6 + thr * 3.4) * flick);
+        ab.glow.material.opacity = (0.62 + thr * 0.46 * flick) * glowK;
+        ab.glow.scale.setScalar(ab.r * (4.6 + thr * 4.2) * flick);
       }
     }
   }
@@ -3156,17 +3156,17 @@ export function initPlaneDamage(engine) {
       '  <canvas id="rpd-minimap" width="360" height="360"></canvas>',
       '  <div class="rpd-hud-left">',
       '    <div class="rpd-hints">',
-      '      <div><kbd>W</kbd><kbd>S</kbd><span>Pitch</span></div>',
+      '      <div><kbd>X</kbd><span>Cobra</span></div>',
+      '      <div><kbd>J</kbd><span>Fire</span></div>',
+      '      <div><kbd>K</kbd><span>Missile</span></div>',
+      '      <div><kbd>V</kbd><span>Flare</span></div>',
+      '      <div><kbd>W</kbd><kbd>S</kbd><span>Steer</span></div>',
       '      <div><kbd>A</kbd><kbd>D</kbd><span>Roll</span></div>',
       '      <div><kbd>Q</kbd><kbd>E</kbd><span>Yaw</span></div>',
       '      <div><kbd>SHIFT</kbd><kbd>CTRL</kbd><span>Power</span></div>',
-      '      <div><kbd>0-9</kbd><span>Throttle</span></div>',
-      '      <div><kbd>G</kbd><span>Gear</span></div>',
-      '      <div><kbd>H</kbd><span>Failures</span></div>',
-      '      <div><kbd>T</kbd><span>Weather</span></div>',
       '      <div><kbd>M</kbd><span>Map</span></div>',
-      '      <div><kbd>P</kbd><span>Zoom</span></div>',
-      '      <div><kbd>X</kbd><span>Special</span></div>',
+      '      <div><kbd>T</kbd><span>Weather</span></div>',
+      '      <div><kbd>H</kbd><span>Failures</span></div>',
       '      <div><kbd>ESC</kbd><span>Menu</span></div>',
       '    </div>',
       '  </div>',
@@ -4156,23 +4156,28 @@ export function initPlaneDamage(engine) {
   function drawWorld(g, view) {
     const { W, H, cx, cy, scale, px, pz } = view;
     const names = !!view.names;
+    const sat = !!view.satellite;
     const data = getMap();
     const b = data.bounds || { minX: -1700, maxX: 1700, minZ: -1500, maxZ: 1500 };
     const X = (wx) => cx + (wx - px) * scale;
     const Y = (wz) => cy - (wz - pz) * scale;
     // Open ocean, chart bounds and a 500 m graticule.
-    g.fillStyle = '#04121d'; g.fillRect(0, 0, W, H);
-    g.fillStyle = '#062a47';
+    g.fillStyle = sat ? '#3b5c85' : '#04121d'; g.fillRect(0, 0, W, H);
+    g.fillStyle = sat ? '#446a95' : '#062a47';
     g.fillRect(X(b.minX), Y(b.maxZ), (b.maxX - b.minX) * scale, (b.maxZ - b.minZ) * scale);
-    g.strokeStyle = 'rgba(140,200,230,.08)'; g.lineWidth = 1;
-    for (let gx = Math.ceil(b.minX / 500) * 500; gx <= b.maxX; gx += 500) { g.beginPath(); g.moveTo(X(gx), Y(b.minZ)); g.lineTo(X(gx), Y(b.maxZ)); g.stroke(); }
-    for (let gz = Math.ceil(b.minZ / 500) * 500; gz <= b.maxZ; gz += 500) { g.beginPath(); g.moveTo(X(b.minX), Y(gz)); g.lineTo(X(b.maxX), Y(gz)); g.stroke(); }
+    if (!sat) {
+      g.strokeStyle = 'rgba(140,200,230,.08)'; g.lineWidth = 1;
+      for (let gx = Math.ceil(b.minX / 500) * 500; gx <= b.maxX; gx += 500) { g.beginPath(); g.moveTo(X(gx), Y(b.minZ)); g.lineTo(X(gx), Y(b.maxZ)); g.stroke(); }
+      for (let gz = Math.ceil(b.minZ / 500) * 500; gz <= b.maxZ; gz += 500) { g.beginPath(); g.moveTo(X(b.minX), Y(gz)); g.lineTo(X(b.maxX), Y(gz)); g.stroke(); }
+    }
     // Open Sky Isle: the baked terrain picture paints the land, its mountains
     // and its inlet. The airstrips go on top as runways with their names.
     const hasTerrain = !!(data.terrain && data.terrain.width);
     if (hasTerrain) {
       g.imageSmoothingEnabled = true;
       g.drawImage(data.terrain, X(b.minX), Y(b.maxZ), (b.maxX - b.minX) * scale, (b.maxZ - b.minZ) * scale);
+      // Satellite minimap: wash the terrain photo toward pale ice blue.
+      if (sat) { g.fillStyle = 'rgba(203,224,247,.66)'; g.fillRect(X(b.minX), Y(b.maxZ), (b.maxX - b.minX) * scale, (b.maxZ - b.minZ) * scale); }
       if (names && data.islandName) {
         g.font = 'bold 19px system-ui, sans-serif';
         g.textAlign = 'left';
@@ -4188,7 +4193,7 @@ export function initPlaneDamage(engine) {
       if (hasTerrain) {
         // The strip sits at its real place on the island; the chart already has
         // the ground under it.
-        if (isl.strip) drawRunway(g, X, Y, isl.x, isl.z, h, isl.strip, 16, scale, '#39424a');
+        if (isl.strip) drawRunway(g, X, Y, isl.x, isl.z, h, isl.strip, 16, scale, sat ? '#56749a' : '#39424a');
         if (names) {
           const label = String(isl.name || '').toUpperCase();
           g.font = 'bold 15px system-ui, sans-serif';
@@ -4219,7 +4224,7 @@ export function initPlaneDamage(engine) {
     for (const ap of data.airports || []) {
       const radius = Math.max(8, (Number(ap.radius) || 200) * scale);
       if (!hasTerrain) { g.fillStyle = 'rgba(52,64,74,.85)'; mapCircle(g, X(ap.x), Y(ap.z), radius * 0.82); }
-      drawRunway(g, X, Y, ap.x, ap.z, ap.heading, ap.length || 420, ap.width || 45, scale, '#232a31');
+      drawRunway(g, X, Y, ap.x, ap.z, ap.heading, ap.length || 420, ap.width || 45, scale, sat ? '#4a6488' : '#232a31');
       if (names) {
         g.font = 'bold 14px system-ui, sans-serif'; g.textAlign = 'center';
         g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.85)'; g.strokeText(ap.name, X(ap.x), Y(ap.z) + radius + 20);
@@ -4229,12 +4234,12 @@ export function initPlaneDamage(engine) {
     // Landing strips that are neither islands nor airports.
     for (const site of data.sites || []) {
       if (site.island || site.airport) continue;
-      drawRunway(g, X, Y, site.x, site.z, site.heading, site.length || 160, site.width || 14, scale);
+      drawRunway(g, X, Y, site.x, site.z, site.heading, site.length || 160, site.width || 14, scale, sat ? '#56749a' : '#3c434a');
     }
     // Downtown slab, street grid and the bridge.
     const cityX = X(CITY.x - CITY.halfW), cityY = Y(CITY.z + CITY.halfD);
-    g.fillStyle = 'rgba(80,94,108,.92)'; g.fillRect(cityX, cityY, CITY.halfW * 2 * scale, CITY.halfD * 2 * scale);
-    g.strokeStyle = 'rgba(222,208,140,.42)'; g.lineWidth = Math.max(1, 9 * scale);
+    g.fillStyle = sat ? 'rgba(228,238,250,.95)' : 'rgba(80,94,108,.92)'; g.fillRect(cityX, cityY, CITY.halfW * 2 * scale, CITY.halfD * 2 * scale);
+    g.strokeStyle = sat ? 'rgba(86,112,146,.62)' : 'rgba(222,208,140,.42)'; g.lineWidth = Math.max(1, (sat ? 7 : 9) * scale);
     for (let i = 1; i < CITY.cols; i++) {
       const wx = CITY_X0 + i * CITY.lotW + (i - 0.5) * CITY.gap;
       g.beginPath(); g.moveTo(X(wx), Y(CITY.z + CITY.halfD)); g.lineTo(X(wx), Y(CITY.z - CITY.halfD)); g.stroke();
@@ -4243,7 +4248,7 @@ export function initPlaneDamage(engine) {
       const wz = CITY_Z0 + j * CITY.lotD + (j - 0.5) * CITY.gap;
       g.beginPath(); g.moveTo(X(CITY.x - CITY.halfW), Y(wz)); g.lineTo(X(CITY.x + CITY.halfW), Y(wz)); g.stroke();
     }
-    g.strokeStyle = 'rgba(226,234,240,.7)'; g.lineWidth = Math.max(2, 12 * scale);
+    g.strokeStyle = sat ? 'rgba(86,112,146,.8)' : 'rgba(226,234,240,.7)'; g.lineWidth = Math.max(2, 12 * scale);
     g.beginPath(); g.moveTo(X(124), Y(802)); g.lineTo(X(124), Y(866)); g.stroke();
     // City targets. Destroyed ones stay on the chart as red outlines.
     for (const t of targets) {
@@ -4252,7 +4257,9 @@ export function initPlaneDamage(engine) {
       const w = Math.max(names ? 2.5 : 3, t.hw * 2 * scale), h = Math.max(names ? 2.5 : 3, t.hd * 2 * scale);
       if (t.destroyed) { g.strokeStyle = 'rgba(255,96,72,.75)'; g.lineWidth = 2; g.strokeRect(tx - w / 2, ty - h / 2, w, h); }
       else {
-        g.fillStyle = t.kind === 'turbine' ? 'rgba(232,240,244,.9)' : t.kind === 'tree' ? 'rgba(96,158,104,.85)' : t.tall ? 'rgba(146,198,224,.95)' : t.kind === 'house' ? 'rgba(201,156,124,.9)' : 'rgba(170,184,196,.9)';
+        g.fillStyle = sat
+          ? (t.tall ? 'rgba(78,104,138,.92)' : t.kind === 'tree' ? 'rgba(128,168,196,.72)' : 'rgba(112,138,172,.85)')
+          : (t.kind === 'turbine' ? 'rgba(232,240,244,.9)' : t.kind === 'tree' ? 'rgba(96,158,104,.85)' : t.tall ? 'rgba(146,198,224,.95)' : t.kind === 'house' ? 'rgba(201,156,124,.9)' : 'rgba(170,184,196,.9)');
         g.fillRect(tx - w / 2, ty - h / 2, w, h);
       }
     }
@@ -4274,7 +4281,14 @@ export function initPlaneDamage(engine) {
       if (!peer || !peer.hasPose) continue;
       const x = X(peer.x), y = Y(peer.z);
       if (x < -20 || x > W + 20 || y < -20 || y > H + 20) continue;
-      drawAircraft(g, x, y, peer.h || 0, '#4fd8ff', '#06202a', Math.max(7, Math.min(12, 22 * Math.max(scale, 0.25))));
+      if (sat) {
+        // Other pilots read as white contact dots with a dark ring, like the clip.
+        const pr = Math.max(5, Math.min(11, 16 * Math.max(scale, 0.25)));
+        g.beginPath(); g.arc(x, y, pr, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+        g.strokeStyle = 'rgba(38,58,86,.9)'; g.lineWidth = Math.max(2, 3 * Math.max(scale, 0.25)); g.stroke();
+      } else {
+        drawAircraft(g, x, y, peer.h || 0, '#4fd8ff', '#06202a', Math.max(7, Math.min(12, 22 * Math.max(scale, 0.25))));
+      }
       if (names) {
         g.font = 'bold 13px system-ui, sans-serif'; g.textAlign = 'center';
         g.lineWidth = 4; g.strokeStyle = 'rgba(4,12,18,.9)'; g.strokeText(String(peer.name || 'PILOT'), x, y - 16);
@@ -4285,9 +4299,17 @@ export function initPlaneDamage(engine) {
     const st = stateNow();
     if (Number.isFinite(st.x) && Number.isFinite(st.z)) {
       const ox = X(st.x), oy = Y(st.z);
-      g.beginPath(); g.arc(ox, oy, Math.max(18, 46 * scale), 0, Math.PI * 2);
-      g.fillStyle = 'rgba(255,122,26,.16)'; g.fill();
-      drawAircraft(g, ox, oy, st.heading || 0, '#ff7a1a', '#141920', Math.max(11, Math.min(18, 26 * Math.max(scale, 0.3))));
+      if (sat) {
+        // Own aircraft: a yellow dot with a dark ring, like the clip's minimap.
+        const yr = Math.max(9, Math.min(16, 20 * Math.max(scale, 0.3)));
+        g.beginPath(); g.arc(ox, oy, yr + 4, 0, Math.PI * 2); g.fillStyle = 'rgba(255,255,255,.35)'; g.fill();
+        g.beginPath(); g.arc(ox, oy, yr, 0, Math.PI * 2); g.fillStyle = '#ffe04a'; g.fill();
+        g.strokeStyle = 'rgba(38,58,86,.95)'; g.lineWidth = 3; g.stroke();
+      } else {
+        g.beginPath(); g.arc(ox, oy, Math.max(18, 46 * scale), 0, Math.PI * 2);
+        g.fillStyle = 'rgba(255,122,26,.16)'; g.fill();
+        drawAircraft(g, ox, oy, st.heading || 0, '#ff7a1a', '#141920', Math.max(11, Math.min(18, 26 * Math.max(scale, 0.3))));
+      }
     }
   }
 
@@ -4304,22 +4326,12 @@ export function initPlaneDamage(engine) {
     g.clearRect(0, 0, W, H);
     g.save();
     g.beginPath(); g.arc(cx, cy, W / 2 - 6, 0, Math.PI * 2); g.clip();
-    drawWorld(g, { W, H, cx, cy, scale, px, pz, names: false });
-    g.strokeStyle = 'rgba(255,255,255,.14)'; g.lineWidth = 2;
-    for (const rr of [0.33, 0.66, 1]) { g.beginPath(); g.arc(cx, cy, (W / 2 - 8) * rr, 0, Math.PI * 2); g.stroke(); }
-    // Distance to downtown.
-    const distCity = Math.max(0, Math.round(Math.hypot(px - CITY.x, pz - CITY.z) - CITY.halfD));
-    g.fillStyle = 'rgba(10,15,22,.78)'; g.fillRect(cx - 86, H - 46, 172, 30);
-    g.fillStyle = 'rgba(255,255,255,.9)'; g.font = 'bold 16px system-ui, sans-serif'; g.textAlign = 'center';
-    g.fillText(distCity > 0 ? 'DOWNTOWN ' + distCity + ' m' : 'OVER DOWNTOWN', cx, H - 25);
-    // North marker and zoom label.
-    g.fillStyle = 'rgba(10,15,22,.78)'; g.beginPath(); g.arc(cx, 30, 17, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#ff7a1a'; g.font = 'bold 20px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('N', cx, 36);
-    const zoomLabel = ['LOCAL', 'REGION', 'WORLD'][mapZoomIndex] || 'LOCAL';
-    g.fillStyle = 'rgba(255,255,255,.72)'; g.font = 'bold 14px system-ui, sans-serif'; g.textAlign = 'left';
-    g.fillText('P · ' + zoomLabel + ' · ' + range + ' m', 22, H - 22);
+    // Pale satellite city map with a yellow own-plane dot, like the clip.
+    drawWorld(g, { W, H, cx, cy, scale, px, pz, names: false, satellite: true });
     g.restore();
-    g.strokeStyle = 'rgba(255,255,255,.35)'; g.lineWidth = 4; g.beginPath(); g.arc(cx, cy, W / 2 - 6, 0, Math.PI * 2); g.stroke();
+    // Thin white rim.
+    g.strokeStyle = 'rgba(255,255,255,.92)'; g.lineWidth = 5; g.beginPath(); g.arc(cx, cy, W / 2 - 6, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = 'rgba(40,60,90,.35)'; g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, W / 2 - 10, 0, Math.PI * 2); g.stroke();
   }
 
   function drawFullMap() {

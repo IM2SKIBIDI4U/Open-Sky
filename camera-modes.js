@@ -17,7 +17,7 @@ const modes = [
 // below is a fraction of its length (or span, for the side view), so a light
 // single, a twin and an airliner are all framed the same way.
 const FLIGHT_VIEWS = {
-  chase:     { back: 2.40, up: 0.46, ahead: 1.15, lookUp: 0.34, fov: 60 },
+  chase:     { back: 1.32, up: 0.40, ahead: 1.00, lookUp: 0.26, fov: 58 },
   close:     { back: 1.55, up: 0.34, ahead: 1.00, lookUp: 0.28, fov: 66 },
   cinematic: { back: 0.90, up: 0.55, side: 1.15, ahead: 0.90, lookUp: 0.30, fov: 42 },
   overhead:  { back: 0.80, up: 2.60, ahead: 0.40, lookUp: 0.00, fov: 56 }

@@ -299,6 +299,23 @@ export function createPhotographicPipeline(renderer, options = {}) {
     height: 0
   };
   const preset = () => QUALITY[state.quality] || QUALITY.medium;
+  // Flight Sim Reimagined: the flight view in crash-physics mode uses a clean
+  // game look (no grain, focus blur, fringing or dark vignette) like a console
+  // flight sandbox, while every other mode keeps the photographic lens.
+  let flightStyle = false;
+  function applyLook() {
+    const q = preset();
+    const u = compositeMaterial.uniforms;
+    u.uAperture.value = flightStyle ? 0 : q.aperture;
+    u.uMaxBlur.value = flightStyle ? 0 : q.maxBlur;
+    u.uGrain.value = flightStyle ? 0 : q.grain;
+    u.uVignette.value = flightStyle ? Math.min(0.1, q.vignette * 0.25) : q.vignette;
+    u.uChroma.value = flightStyle ? 0 : q.ca;
+    u.uHandheld.value = flightStyle ? Math.min(0.2, q.handheld) : q.handheld;
+    u.uBloomStrength.value = flightStyle ? q.bloomStrength * 1.1 : q.bloomStrength;
+    u.uSharpen.value = flightStyle ? Math.max(0.38, q.sharpen * 0.8) : q.sharpen;
+    u.uSaturation.value = flightStyle ? Math.max(1.12, q.saturation) : q.saturation;
+  }
 
   const halfFloat = renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float');
   const colorType = halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
@@ -373,15 +390,7 @@ export function createPhotographicPipeline(renderer, options = {}) {
     state.quality = name;
     const q = preset();
     compositeMaterial.defines.TAPS = q.taps;
-    compositeMaterial.uniforms.uAperture.value = q.aperture;
-    compositeMaterial.uniforms.uMaxBlur.value = q.maxBlur;
-    compositeMaterial.uniforms.uGrain.value = q.grain;
-    compositeMaterial.uniforms.uVignette.value = q.vignette;
-    compositeMaterial.uniforms.uChroma.value = q.ca;
-    compositeMaterial.uniforms.uHandheld.value = q.handheld;
-    compositeMaterial.uniforms.uBloomStrength.value = q.bloomStrength;
-    compositeMaterial.uniforms.uSharpen.value = q.sharpen;
-    compositeMaterial.uniforms.uSaturation.value = q.saturation;
+    applyLook();
     compositeMaterial.uniforms.uFxaa.value = q.fxaa ? 1 : 0;
     compositeMaterial.needsUpdate = true;
     resize(true);
@@ -517,6 +526,12 @@ export function createPhotographicPipeline(renderer, options = {}) {
     render,
     resize: () => resize(false),
     setQuality: applyQuality,
+    setFlightStyle(value) {
+      const next = value === true;
+      if (next === flightStyle) return;
+      flightStyle = next;
+      applyLook();
+    },
     setFocus(distance) { state.focus = Number.isFinite(distance) ? distance : 22; },
     setExposure(value) {
       state.exposure = Number.isFinite(value) ? value : state.exposure;

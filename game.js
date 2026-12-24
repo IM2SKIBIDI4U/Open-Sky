@@ -3,13 +3,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { mergeGeometries } from './merge-safe.js?v=2';
-import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=216';
+import { applyCameraMode, applyFlightCamera, cameraLocalOffsets, currentCameraMode } from './camera-modes.js?v=217';
 import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, sanitizeCode, netScanPublicServers, netProxyCheck } from './multiplayer.js?v=30';
 import { createWarfare } from './warfare.js?v=27';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
-import { createPhotographicPipeline } from './photographic.js?v=10';
-import { initPlaneDamage } from './plane-damage.js?v=46';
-import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=10';
+import { createPhotographicPipeline } from './photographic.js?v=11';
+import { initPlaneDamage } from './plane-damage.js?v=47';
+import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=12';
 import { bulletHoles } from './bullet-holes.js?v=3';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
@@ -8877,6 +8877,7 @@ skyUniforms.uTime.value = now * 0.001;
 // stays sharp and the distance falls off.
 const focusSubject = (flightModeActive && cityPlaneRig) ? cityPlaneRig : player;
 if (focusSubject) photo.setFocus(camera.position.distanceTo(focusSubject.position));
+photo.setFlightStyle?.(flightModeActive && document.body.classList.contains('rpd-active'));
 photo.render(scene, camera, frameDt);
 }
 function setControl(name, value) { keys[name] = value; }

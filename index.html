@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="./styles.css?v=224" />
   <link rel="stylesheet" href="./arena.css?v=5" />
   <link rel="stylesheet" href="./plane-damage.css?v=18" />
-  <link rel="stylesheet" href="./flight-theme.css?v=1" />
+  <link rel="stylesheet" href="./flight-theme.css?v=2" />
   <link rel="preconnect" href="https://media.githubusercontent.com" crossorigin />
   <script type="importmap">
     {
@@ -24,10 +24,10 @@
     }
   </script>
   <!-- The import map must come before any module or modulepreload tag. -->
-  <link rel="modulepreload" href="./game.js?v=394" />
+  <link rel="modulepreload" href="./game.js?v=396" />
   <link rel="modulepreload" href="./arena/ui.js?v=45" />
-  <link rel="modulepreload" href="./plane-damage.js?v=46" />
-  <link rel="modulepreload" href="./aircraft-models.js?v=10" />
+  <link rel="modulepreload" href="./plane-damage.js?v=47" />
+  <link rel="modulepreload" href="./aircraft-models.js?v=12" />
   <link rel="modulepreload" href="./bullet-holes.js?v=3" />
   <link rel="modulepreload" href="./rpd-online.js?v=10" />
   <link rel="modulepreload" href="./vendor/three/build/three.module.js" />
@@ -38,11 +38,11 @@
   <link rel="modulepreload" href="./vendor/three/examples/jsm/loaders/HDRLoader.js" />
   <link rel="modulepreload" href="./vendor/three/examples/jsm/utils/BufferGeometryUtils.js" />
   <link rel="modulepreload" href="./merge-safe.js?v=2" />
-  <link rel="modulepreload" href="./camera-modes.js?v=216" />
+  <link rel="modulepreload" href="./camera-modes.js?v=217" />
   <link rel="modulepreload" href="./multiplayer.js?v=30" />
   <link rel="modulepreload" href="./warfare.js?v=27" />
   <link rel="modulepreload" href="./crazygames.js?v=8" />
-  <link rel="modulepreload" href="./photographic.js?v=10" />
+  <link rel="modulepreload" href="./photographic.js?v=11" />
   <script src="./asset-compat.js"></script>
 </head>
 <body>
@@ -130,6 +130,6 @@
     <div id="flight-touch" aria-label="Touch flight controls"><div class="flight-touch-pad" id="flight-stick" role="application" aria-label="Flight joystick"><span class="flight-stick-knob" id="flight-stick-knob" aria-hidden="true"></span></div><button class="touch-button ft-button ft-small" id="ft-pause" type="button" aria-label="Pause the flight">PAUSE</button><div class="flight-touch-config"><button class="touch-button ft-button ft-small" data-control="reverse" type="button" aria-label="Thrust reverser">REV</button><div class="flight-touch-pair"><button class="touch-button ft-button ft-tiny" id="ft-trim-down" type="button">T−</button><button class="touch-button ft-button ft-tiny" id="ft-trim-up" type="button">T+</button></div><div class="flight-touch-pair"><button class="touch-button ft-button ft-tiny" data-control="rudderLeft" type="button">R◄</button><button class="touch-button ft-button ft-tiny" data-control="rudderRight" type="button">R►</button></div><button class="touch-button ft-button ft-small" id="ft-brake" data-control="drift" type="button" aria-label="Wheel brake">BRAKE</button></div><div class="flight-touch-throttle"><button class="touch-button ft-button ft-small" data-control="accelerate">THR +</button><button class="touch-button ft-button ft-small" data-control="brake">THR −</button><button class="touch-button ft-button ft-small" data-control="drift">BRAKE</button><button class="touch-button ft-button ft-small" id="ft-reset" type="button" aria-label="Reset aircraft to the runway">RESET</button></div></div>
     <div id="arena-root"></div>
   </main>
-  <script type="module" src="./cg-start.js?v=47"></script>
+  <script type="module" src="./cg-start.js?v=49"></script>
 </body>
 </html>
