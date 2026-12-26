@@ -8,9 +8,12 @@ import { net, netConnect, netDisconnect, netPublish, netTick, netRaw, roomKey, s
 import { createWarfare } from './warfare.js?v=27';
 import { cgAudioBlocked, cgOnAudioBlockedChange, cgGameplay, cgLoadingStop, cgStore, cgMidgameAd, cgHappytime, cgUser, cgOnUserChange } from './crazygames.js?v=8';
 import { createPhotographicPipeline } from './photographic.js?v=11';
-import { initPlaneDamage } from './plane-damage.js?v=47';
+import { initPlaneDamage } from './plane-damage.js?v=48';
 import { buildRealAircraftModel, setWebModelListener } from './aircraft-models.js?v=12';
 import { bulletHoles } from './bullet-holes.js?v=3';
+import { SPECIAL_ABILITIES, PILOT_RANKS, PILOT_XP_PER_RANK, PLANE_UPGRADE_COSTS, PILOT_CONTRACT_TYPES, PILOT_MISSION_MAX, PILOT_MISSION_SAVE_INTERVAL, PLANES } from './open-sky-data.js?v=1';
+import { createAudioEngine } from './open-sky-audio.js?v=3';
+import { drawEnrouteChart } from './open-sky-chart.js?v=1';
 
 // The crash-physics layer (destructible city, part damage, failures, weather,
 // crash results and slow-motion replay). It is attached at the end of this
@@ -772,16 +775,16 @@ let spawnTimer = 0.8;
 let burstTimer = 0;
 let burstCooldown = 9;
 let cameraShake = 0;
-let audioContext;
-let engineOscillator;
-let engineSubOscillator;
-let engineNoiseSource;
-let engineNoiseFilter;
-let engineNoiseGain;
-let engineGain;
-let engineFilter;
-let masterGain;
-let audioNoiseBuffer;
+// The audio engine lives in open-sky-audio.js. game.js keeps the same small
+// wrapper functions so every call site stays unchanged.
+const gameAudio = createAudioEngine({
+  isSoundEnabled: () => soundEnabled,
+  isBlocked: () => cgAudioBlocked(),
+  readFlightState: () => ({
+    flightModeActive, flightThrottle, planeTas, running, actualSpeed,
+    jet: !!selectedPlaneSpec().jet
+  })
+});
 let nearMissChain = 0;
 let hitCooldown = 0;
 let playerHealth = 100;
@@ -912,14 +915,6 @@ let planeFlaps = 0;        // 0, 1/3, 2/3, 1 -> 0/10/20/30 deg
 // Some aircraft carry one special ability. X (or the ABILITY button in the RPD
 // HUD) fires it. The flight model below reads abilityActive and bends the same
 // pitch, yaw, speed and thrust state that the normal controls use.
-const SPECIAL_ABILITIES = {
-  starfighter: { kind: 'cobra', name: 'COBRA', hint: 'COBRA \u00b7 NOSE UP \u00b7 SPEED BLEED', duration: 1.5, cooldown: 9 },
-  yf23: { kind: 'kulbit', name: 'KULBIT', hint: 'KULBIT \u00b7 360\u00b0 FLAT SPIN', duration: 1.5, cooldown: 10 },
-  umbrasr71: { kind: 'dash', name: 'MACH DASH', hint: 'MACH DASH \u00b7 AFTERBURNER SURGE', duration: 4.5, cooldown: 14 },
-  concorde: { kind: 'dash', name: 'SUPERCRUISE', hint: 'SUPERCRUISE \u00b7 FULL POWER', duration: 5, cooldown: 14 },
-  darkstar: { kind: 'ghost', name: 'GHOST', hint: 'GHOST \u00b7 STEALTH ACTIVE', duration: 6, cooldown: 15 },
-  kestrelf16: { kind: 'nineg', name: '9G BREAK', hint: '9G BREAK \u00b7 TIGHT TURN', duration: 3.2, cooldown: 11 }
-};
 let abilityActive = null;   // { kind, name, t, dur }
 let abilityCooldown = 0;
 let abilityCooldownMax = 0;
@@ -994,21 +989,6 @@ function setFlightHudText(node, value) {
 // between the islands, pilot XP/ranks, a hangar with three aircraft and three
 // upgrade tracks. The aerodynamics stay untouched; the career only changes
 // thrust, handling, drag and forgiveness.
-const PILOT_RANKS = ['CADET', 'FIRST OFFICER', 'CAPTAIN', 'SENIOR CAPTAIN', 'CHIEF PILOT', 'ACE'];
-const PILOT_XP_PER_RANK = 600;
-const PLANE_UPGRADE_COSTS = [400, 800, 1400, 2200, 3200];
-// The job board mirrors Airplane Simulator's contract colours: blue passenger
-// bag, yellow celebrity, red politician, yellow cargo and red military cargo.
-// Passenger/VIP work is limited by the aircraft's seats; cargo is not.
-const PILOT_CONTRACT_TYPES = [
-  { id: 'passenger', label: 'PASSENGER RUN', unit: 'PASSENGER', unitPlural: 'PASSENGERS', minSeats: 2, minRank: 1, maxLoad: 3, mult: 1, weight: 4, tone: 'blue' },
-  { id: 'cargo', label: 'CARGO RUN', unit: 'CRATE', unitPlural: 'CRATES', minSeats: 1, minRank: 1, maxLoad: 4, mult: 0.95, weight: 3, tone: 'cargo' },
-  { id: 'celebrity', label: 'CELEBRITY CHARTER', unit: 'VIP', unitPlural: 'VIPS', minSeats: 4, minRank: 2, maxLoad: 4, mult: 1.45, weight: 2, tone: 'gold' },
-  { id: 'military', label: 'MILITARY CARGO', unit: 'CRATE', unitPlural: 'CRATES', minSeats: 1, minRank: 2, maxLoad: 5, mult: 1.3, weight: 1, tone: 'red' },
-  { id: 'government', label: 'GOVERNMENT FLIGHT', unit: 'OFFICIAL', unitPlural: 'OFFICIALS', minSeats: 4, minRank: 3, maxLoad: 4, mult: 1.75, weight: 1, tone: 'red' }
-];
-const PILOT_MISSION_MAX = 3;
-const PILOT_MISSION_SAVE_INTERVAL = 4;
 // Each plane names a 3D style from AIRCRAFT_SHAPES, so the fleet has thirteen
 // different airframes: high wing, taildragger, biplane, floatplane, glider,
 // airliner, four-engine freighter, delta, trijet and supersonic delta.
@@ -1016,70 +996,6 @@ const PILOT_MISSION_SAVE_INTERVAL = 4;
 // cargo planes and specials. Every plane names a real aircraft (or concept
 // aircraft, or the Visitor saucer) built by aircraft-models.js; the legacy
 // sculpted shapes in AIRCRAFT_SHAPES remain only as a fallback.
-const PLANES = [
-  { id: 'skyhawk', style: 'prop', name: 'ZENITH 144', airframe: 'CESSNA 172 SKYHAWK', cost: 0, color: 0xf2f4f6, accent: 0xd8412f, thrust: 1, handling: 1, drag: 1, seats: 3, category: 'TRAINER', tagline: 'Starter trainer · 160 KT',
-    desc: 'A friendly single-engine trainer with soft handling and a tough airframe. The best aircraft to learn takeoffs, landings and first crashes.', has: ['Single propeller', '3 seats', 'Fixed tricycle gear', 'Forgiving low-speed handling'] },
-  { id: 'cub', style: 'taildragger', name: 'TAIGA 23', airframe: 'PIPER J-3 CUB', cost: 700, color: 0xf5d24a, accent: 0x2d5d3a, thrust: 0.92, handling: 1.06, drag: 1.06, seats: 2, category: 'TRAINER', tagline: 'Taildragger · short strips',
-    desc: 'A classic two-seat taildragger built for short, rough strips. It lifts off in a short run and lands almost anywhere.', has: ['Tailwheel landing gear', '2 seats', 'Short takeoff and landing', 'Light on the controls'] },
-  { id: 'seafarer', style: 'seaplane', name: 'TUNDRA 160', airframe: 'DHC-2 BEAVER', cost: 1100, color: 0xe8ecef, accent: 0x1f7ba8, thrust: 1.02, handling: 0.98, drag: 1.1, seats: 4, category: 'SPECIAL', tagline: 'Floatplane · water landings',
-    desc: 'A rugged floatplane that starts and lands on water. Taxi off the sea, pick up friends and splash down beside any island.', has: ['Twin floats for water landings', '4 seats', 'Single propeller', 'Stable at low speed'] },
-  { id: 'sailplane', style: 'glider', name: 'ZEPHYR R', airframe: 'SCHLEICHER ASK 21', cost: 1300, color: 0xf2f4f6, accent: 0x2f8f6b, thrust: 0.5, handling: 1.22, drag: 0.8, seats: 1, category: 'SPECIAL', tagline: 'Glider · long wings, no engine',
-    desc: 'A long-winged glider with no engine. It trades thrust for glide, so keep the nose down and ride the wind.', has: ['No engine · glides', '1 seat', 'Long wings · very low drag', 'Very light controls'] },
-  { id: 'corsair', style: 'jet', name: 'AIRBUS A220', airframe: 'AIRBUS A220-300', cost: 1400, color: 0xe9edf1, accent: 0x2457a6, thrust: 1.3, handling: 1.12, drag: 0.94, seats: 12, jet: true, category: 'AIRLINER', tagline: 'Classic twin-jet airliner',
-    desc: 'A classic twin-jet airliner with a clean, fast airframe. It flies like a big jet but stays easy to handle.', has: ['Twin jet engines', '12 seats', 'Retractable landing gear', 'Fast, smooth cruiser'] },
-  { id: 'barnstormer', style: 'stunt', name: 'SPITFIRE MK IX', airframe: 'SUPERMARINE SPITFIRE MK IX', cost: 1500, color: 0x4f6b3c, accent: 0xd9b04a, thrust: 1.15, handling: 1.42, drag: 0.95, seats: 1, category: 'FIGHTER', tagline: 'Classic prop fighter · agile',
-    desc: 'A classic propeller fighter with sharp, responsive controls. It turns tight and rolls fast in a dogfight.', has: ['Single propeller fighter', '1 seat', 'Very high roll rate', 'Tight turning circle'] },
-  { id: 'ironsidef4', style: 'jet', name: 'VOODOO F-101', airframe: 'MCDONNELL F-101C VOODOO', cost: 1600, color: 0x77838a, accent: 0xb94a32, thrust: 1.52, handling: 1.22, drag: 0.9, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Heavy twin-engine interceptor',
-    desc: 'A heavy twin-engine supersonic interceptor of the Phantom era. It brings speed and a strong airframe in exchange for a little agility.', has: ['Twin jet engines', '1 seat', 'High top speed', 'Heavy, strong airframe'] },
-  { id: 'aerobat', style: 'stunt', name: 'SQUALL EF', airframe: 'EXTRA 330SC', cost: 1700, color: 0xe04a2f, accent: 0xf6f1e7, thrust: 1.12, handling: 1.38, drag: 0.94, seats: 1, category: 'FIGHTER', tagline: 'Aerobatic light fighter',
-    desc: 'A light aerobatic fighter. It rolls and loops on command, ideal for close dogfights and reckless stunts.', has: ['Single propeller', '1 seat', 'Aerobatic controls', 'Light and quick to turn'] },
-  { id: 'meridian', style: 'jet', name: 'DASH 35', airframe: 'LEARJET 35', cost: 1800, color: 0xe8edf2, accent: 0x35c7d6, thrust: 1.4, handling: 1.25, drag: 0.9, seats: 10, jet: true, category: 'AIRLINER', tagline: 'Fast twin-engine business jet',
-    desc: 'A fast twin-engine business jet with lively handling for its size. Good for quick trips and formation flying.', has: ['Twin jet engines', '10 seats', 'Business jet agility', 'Retractable landing gear'] },
-  { id: 'brutea10', style: 'highwing', name: 'BRUTE A-10', airframe: 'A-10C THUNDERBOLT II', cost: 1900, color: 0x66756a, accent: 0xd9c25a, thrust: 1.32, handling: 1.02, drag: 0.96, seats: 1, jet: true, category: 'FIGHTER', tagline: 'High-wing ground attacker',
-    desc: 'A high-wing ground attacker with a wide, steady stance. It is slow to turn but very stable on an attack run.', has: ['Twin jet engines', '1 seat', 'High wing · stable gun platform', 'Strong low-speed control'] },
-  { id: 'hammerfa18', style: 'jet', name: 'HAMMER F/A-18', airframe: 'F/A-18E SUPER HORNET', cost: 2000, color: 0x8a979f, accent: 0x2b4f8a, thrust: 1.62, handling: 1.3, drag: 0.88, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Carrier strike fighter',
-    desc: 'A carrier strike fighter with a great balance of speed and handling. A strong all-round dogfighter.', has: ['Twin jet engines', '2 seats', 'High thrust', 'Balanced turning and roll'] },
-  { id: 'airliner', style: 'airliner', name: 'SHUTTLE 737', airframe: 'BOEING 737-800', cost: 2200, color: 0xf4f6f8, accent: 0xc0392b, thrust: 1.45, handling: 0.92, drag: 0.88, seats: 160, jet: true, category: 'AIRLINER', tagline: 'Short-haul twin-jet airliner',
-    desc: 'A short-haul twin-jet airliner with room for 160. It is fast and heavy, so plan every turn early.', has: ['Twin jet engines', '160 seats', 'Large airliner wings', 'Retractable landing gear'] },
-  { id: 'longhaul777', style: 'airliner', name: 'LONGHAUL 777', airframe: 'BOEING 777-300ER', cost: 2600, color: 0xf2f5f8, accent: 0x1c3f7a, thrust: 1.52, handling: 0.9, drag: 0.87, seats: 320, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet',
-    desc: 'A long-range widebody twinjet. It carries 320 passengers and keeps high speed with smooth, heavy controls.', has: ['Twin jet engines', '320 seats', 'Long-range cruiser', 'Heavy widebody airframe'] },
-  { id: 'jumbo747', style: 'airliner', name: 'JUMBO 747', airframe: 'BOEING 747-400', cost: 3000, color: 0xf7f8fa, accent: 0xd8412f, thrust: 1.55, handling: 0.88, drag: 0.89, seats: 420, jet: true, category: 'AIRLINER', tagline: 'Four-engine widebody queen',
-    desc: 'The four-engine queen of the skies. It is huge, fast and slow to roll, so give it room to turn.', has: ['Four jet engines', '420 seats', 'High speed', 'Slow but steady controls'] },
-  { id: 'starfighter', style: 'delta', name: 'WRAITH F-22', airframe: 'F-22A RAPTOR', cost: 4200, color: 0x4b5560, accent: 0xd8412f, thrust: 1.78, handling: 1.42, drag: 0.84, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth air-dominance fighter',
-    desc: 'A stealth air-dominance fighter with twin canted tails and vectored thrust. It is fast, sharp and built to win dogfights.', has: ['Twin jet engines', '1 seat', 'Stealth airframe · twin canted tails', 'Top speed and high roll rate'] },
-  { id: 'ocelotf14', style: 'jet', name: 'OCELOT F-14', airframe: 'F-14D TOMCAT', cost: 3400, color: 0x8f9aa3, accent: 0xb33a34, thrust: 1.7, handling: 1.28, drag: 0.86, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Variable-sweep fleet defender',
-    desc: 'A fleet defender with long range and heavy thrust. It hunts fast targets and still turns well.', has: ['Twin jet engines', '2 seats', 'Long-range interceptor', 'Strong high-speed turn'] },
-  { id: 'kestrelf16', style: 'delta', name: 'KESTREL F-16', airframe: 'F-16C FIGHTING FALCON', cost: 3800, color: 0x98a3aa, accent: 0xe05a2f, thrust: 1.74, handling: 1.46, drag: 0.85, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Lightweight multirole fighter',
-    desc: 'A lightweight multirole fighter with the sharpest handling in the fleet. It turns on a coin.', has: ['Single jet engine', '1 seat', 'Delta wing', 'Best-in-class agility'] },
-  { id: 'lynxf35', style: 'jet', name: 'LYNX F-35', airframe: 'F-35A LIGHTNING II', cost: 4600, color: 0x6f7a82, accent: 0x5aa6d6, thrust: 1.76, handling: 1.38, drag: 0.86, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Stealth multirole strike fighter',
-    desc: 'A stealth multirole strike fighter. It blends high thrust with smooth, predictable handling.', has: ['Single jet engine', '1 seat', 'Stealth airframe', 'Balanced speed and control'] },
-  { id: 'talonf15e', style: 'jet', name: 'TALON F-15E', airframe: 'F-15E STRIKE EAGLE', cost: 4800, color: 0x525f55, accent: 0xd7a23c, thrust: 1.8, handling: 1.32, drag: 0.84, seats: 2, jet: true, category: 'FIGHTER', tagline: 'Heavy long-range strike fighter',
-    desc: 'A heavy long-range strike fighter. It has the most thrust of the twin-engine fighters and a solid turn.', has: ['Twin jet engines', '2 seats', 'Very high thrust', 'Strong strike airframe'] },
-  { id: 'colossus380', style: 'airliner', name: 'COLOSSUS 380', airframe: 'AIRBUS A380-800', cost: 5500, color: 0xf8f9fb, accent: 0x1d5fa8, thrust: 1.58, handling: 0.84, drag: 0.9, seats: 560, jet: true, category: 'AIRLINER', tagline: 'Full-length double-deck giant',
-    desc: 'The biggest airliner in the sky. It carries 560 passengers and needs wide turns and a long runway.', has: ['Four jet engines', '560 seats', 'Full double-deck size', 'Very heavy · plan ahead'] },
-  { id: 'longbowb52', style: 'cargo', name: 'LONGBOW B-52', airframe: 'B-52H STRATOFORTRESS', cost: 5000, color: 0x6d7770, accent: 0xd1b24e, thrust: 1.55, handling: 0.8, drag: 0.94, seats: 6, jet: true, category: 'BOMBER', tagline: 'Eight-engine strategic bomber',
-    desc: 'A strategic bomber with long wings and a huge airframe. It flies far and steady but turns slowly.', has: ['Eight jet engines', '6 crew seats', 'Long-range bomber', 'Wide, steady wings'] },
-  { id: 'freighter', style: 'cargo', name: 'SPRUCE GOOSE', airframe: 'HUGHES H-4 SPRUCE GOOSE', cost: 3200, color: 0xc8d0d4, accent: 0x2d5f9a, thrust: 1.28, handling: 0.86, drag: 0.98, seats: 8, jet: true, category: 'CARGO', tagline: 'Huge flying-boat cargo hauler',
-    desc: 'A giant flying-boat cargo hauler. It is slow to turn but carries a full load and lands on water.', has: ['Four jet engines', '8 seats', 'Cargo hold', 'Heavy and durable'] },
-  { id: 'titan225', style: 'cargo', name: 'TITAN 124', airframe: 'ANTONOV AN-124 RUSLAN', cost: 6500, color: 0xeef2f5, accent: 0x2d74b8, thrust: 1.62, handling: 0.8, drag: 0.92, seats: 12, jet: true, category: 'CARGO', tagline: 'Four-engine heavy lifter',
-    desc: 'A four-engine heavy lifter with huge wings. It is big, fast for its size and hard to stop turning.', has: ['Four jet engines', '12 seats', 'Heavy cargo lifter', 'Strong thrust and long range'] },
-  { id: 'shadowb2', style: 'delta', name: 'SHADOW B-2', airframe: 'B-2A SPIRIT', cost: 6000, color: 0x24282d, accent: 0x8a96a0, thrust: 1.58, handling: 0.98, drag: 0.82, seats: 2, jet: true, category: 'BOMBER', tagline: 'Flying-wing stealth bomber',
-    desc: 'A flying-wing stealth bomber. Its delta shape is fast and smooth in a straight line but slow to roll.', has: ['Flying-wing delta', '2 seats', 'Stealth bomber', 'Smooth high-speed glide'] },
-  { id: 'frost57', style: 'jet', livery: 'cottoncandy', name: 'FROST TYPHOON', airframe: 'EUROFIGHTER TYPHOON', cost: 0, color: 0xff9ed1, accent: 0x9fe8ff, thrust: 1.42, handling: 1.34, drag: 0.87, seats: 1, jet: true, limitedUntil: '2027-01-15T23:59:59Z', category: 'FIGHTER', tagline: 'Limited winter event jet · free',
-    desc: 'A limited winter-event jet in a real Eurofighter Typhoon airframe. It is quick, agile and free while the event runs.', has: ['Twin jet engines', '1 seat', 'Event livery', 'Quick and agile fighter'] },
-  { id: 'umbrasr71', style: 'sst', name: 'UMBRA SR-71', airframe: 'SR-71 BLACKBIRD', cost: 7500, color: 0x1d2126, accent: 0xb34b2f, thrust: 1.92, handling: 1.12, drag: 0.82, seats: 2, jet: true, category: 'SPECIAL', tagline: 'Mach 3 reconnaissance blackbird',
-    desc: 'A Mach 3 reconnaissance blackbird. It is one of the fastest aircraft in the game and very hard to catch.', has: ['Twin jet engines', '2 seats', 'Mach 3 top speed', 'Long delta wings'] },
-  { id: 'trijet', style: 'airliner', name: 'AIRBUS A330', airframe: 'AIRBUS A330-300', cost: 5200, color: 0xeef2f4, accent: 0x2a6fb0, thrust: 1.58, handling: 0.94, drag: 0.87, seats: 220, jet: true, category: 'AIRLINER', tagline: 'Long-range widebody twinjet',
-    desc: 'A long-range widebody twinjet. It carries 220 passengers with good speed and steady handling.', has: ['Twin jet engines', '220 seats', 'Long-range airliner', 'Smooth, stable controls'] },
-  { id: 'concorde', style: 'sst', name: 'CONCORDE', airframe: 'AEROSPATIALE CONCORDE', cost: 12000, color: 0xf7f8fa, accent: 0x1f4f8a, thrust: 1.95, handling: 1.1, drag: 0.82, seats: 120, jet: true, category: 'AIRLINER', tagline: 'Supersonic delta airliner',
-    desc: 'The supersonic delta airliner. It is the top aircraft in the hangar: the fastest, with a sleek delta wing.', has: ['Four jet engines', '120 seats', 'Supersonic delta wing', 'Top-tier speed and range'] },
-  { id: 'yf23', style: 'delta', name: 'FELON SU-57', airframe: 'SUKHOI SU-57', cost: 7000, color: 0x3b4147, accent: 0x8d99a3, thrust: 1.84, handling: 1.44, drag: 0.83, seats: 1, jet: true, category: 'FIGHTER', tagline: 'Fifth-generation stealth fighter',
-    desc: 'A fifth-generation stealth fighter with twin canted tails and supercruise. It is very fast, very smooth and hard to see on radar.', has: ['Twin jet engines', '1 seat', 'Stealth airframe · twin canted tails', 'Top speed and smooth handling'] },
-  { id: 'darkstar', style: 'sst', name: 'NIGHTHAWK F-117', airframe: 'LOCKHEED F-117A NIGHTHAWK', cost: 9000, color: 0x23272c, accent: 0xd8412f, thrust: 1.98, handling: 1.08, drag: 0.8, seats: 1, jet: true, category: 'SPECIAL', tagline: 'Stealth ground-attack jet',
-    desc: 'A stealth ground-attack jet with faceted panels and twin canted fins. It is hard to see on radar and hard to catch in the dark.', has: ['Twin jet engines', '1 seat', 'Faceted stealth airframe', 'Stealth ground attacker'] },
-  { id: 'visitor', style: 'saucer', name: 'VISITOR', airframe: 'VISITOR SAUCER', cost: 15000, color: 0xd7dde3, accent: 0x62ffb0, thrust: 0.95, handling: 1.5, drag: 0.8, seats: 4, jet: true, category: 'SPECIAL', tagline: 'Extraterrestrial flying saucer',
-    desc: 'An extraterrestrial flying saucer. It has no wings, no propeller and the best handling in the hangar.', has: ['Unknown jet engine', '4 seats', 'No wings · saucer disc', 'Extreme agility'] }
-];
 // Backwards-compatible alias: the winter event aircraft was called COTTON CANDY.
 PLANES.find((plane) => plane.id === 'frost57').tagline = 'Limited winter event jet · free';
 // A limited-time plane is unlocked only while its event date has not passed.
@@ -2579,7 +2495,7 @@ function finishLoadingScreen() {
         cityMapRetryButton.addEventListener('click', () => {
           cityMapRetryButton.style.display = 'none';
           cityMapLoadFailed = false;
-          $('loading-message').textContent = 'Raising Reimagined Isle…';
+          $('loading-message').textContent = 'Raising Open Sky Isle…';
           if (cityRoot?.parent) cityRoot.parent.remove(cityRoot);
           cityRoot = null;
           createOpenCityWorld();
@@ -4615,7 +4531,7 @@ spawnTimer = 0.75;
 showPage('');
 if (gameAudioAllowed()) {
 initAudio();
-audioContext?.resume();
+resumeAudio();
 }
 // A flight starts in the aircraft on the runway, not in a car on the street.
 if (cityWorldReady && cityAirport) enterFlightSim();
@@ -4691,171 +4607,15 @@ function finishGame() {
   // inline display styles, which can override .overlay.hidden on Main Menu.
   showPage('game-over');
 }
-// Game audio plays only when the player wants sound and the portal is not
-// muting the game or playing a video ad.
-function gameAudioAllowed() { return soundEnabled && !cgAudioBlocked(); }
-// One place to mute the whole engine: both the tone layer and the noise wash.
-function silenceEngine() {
-  if (!audioContext) return;
-  try {
-    engineGain?.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
-    engineNoiseGain?.gain.setTargetAtTime(0, audioContext.currentTime, 0.05);
-  } catch { /* the context may already be closed */ }
-}
-function applyGameAudio() {
-  syncSettings();
-  if (gameAudioAllowed()) {
-    initAudio();
-    if (audioContext && audioContext.state === 'suspended') audioContext.resume();
-  } else silenceEngine();
-}
+// Audio engine wrappers (see open-sky-audio.js).
+function gameAudioAllowed() { return gameAudio.gameAudioAllowed(); }
+function silenceEngine() { return gameAudio.silenceEngine(); }
+function initAudio() { return gameAudio.initAudio(); }
+function resumeAudio() { return gameAudio.resumeAudio(); }
+function playTone(frequency, duration, type = 'sine', volume = 0.06) { return gameAudio.playTone(frequency, duration, type, volume); }
+function updateAudio() { return gameAudio.updateAudio(); }
+function applyGameAudio() { syncSettings(); gameAudio.applyGameAudio(); }
 cgOnAudioBlockedChange(applyGameAudio);
-function initAudio() {
-if (!gameAudioAllowed() || audioContext) return;
-const AudioClass = window.AudioContext || window.webkitAudioContext;
-if (!AudioClass) return;
-audioContext = new AudioClass();
-// A master bus with gentle compression keeps layered sounds from clipping.
-masterGain = audioContext.createGain();
-masterGain.gain.value = 0.9;
-const compressor = audioContext.createDynamicsCompressor();
-compressor.threshold.value = -14;
-compressor.knee.value = 18;
-compressor.ratio.value = 5;
-compressor.attack.value = 0.004;
-compressor.release.value = 0.16;
-masterGain.connect(compressor).connect(audioContext.destination);
-// One shared noise buffer feeds the engine wash, gunfire and explosions.
-const length = Math.floor(audioContext.sampleRate * 1.2);
-audioNoiseBuffer = audioContext.createBuffer(1, length, audioContext.sampleRate);
-const data = audioNoiseBuffer.getChannelData(0);
-let brown = 0;
-for (let i = 0; i < length; i++) {
-  const white = Math.random() * 2 - 1;
-  brown = brown * 0.55 + white * 0.45;
-  data[i] = white * 0.65 + brown * 0.35;
-}
-// Engine: a sawtooth core and a soft sub oscillator through one low-pass
-// filter, plus a band-passed noise layer for prop wash or jet hiss.
-engineOscillator = audioContext.createOscillator();
-engineOscillator.type = 'sawtooth';
-engineSubOscillator = audioContext.createOscillator();
-engineSubOscillator.type = 'triangle';
-engineFilter = audioContext.createBiquadFilter();
-engineFilter.type = 'lowpass';
-engineFilter.frequency.value = 190;
-engineFilter.Q.value = 0.9;
-engineGain = audioContext.createGain();
-engineGain.gain.value = 0;
-engineOscillator.connect(engineFilter);
-engineSubOscillator.connect(engineFilter);
-engineFilter.connect(engineGain).connect(masterGain);
-engineOscillator.start();
-engineSubOscillator.start();
-engineNoiseSource = audioContext.createBufferSource();
-engineNoiseSource.buffer = audioNoiseBuffer;
-engineNoiseSource.loop = true;
-engineNoiseFilter = audioContext.createBiquadFilter();
-engineNoiseFilter.type = 'bandpass';
-engineNoiseFilter.frequency.value = 420;
-engineNoiseFilter.Q.value = 0.7;
-engineNoiseGain = audioContext.createGain();
-engineNoiseGain.gain.value = 0;
-engineNoiseSource.connect(engineNoiseFilter).connect(engineNoiseGain).connect(masterGain);
-engineNoiseSource.start();
-}
-// Every cue goes through one layered synth: a filtered main tone, a quiet
-// octave harmonic for body, an attack/decay envelope and, on low or long
-// hits, a short filtered noise burst for punch.
-function playTone(frequency, duration, type = 'sine', volume = 0.06) {
-if (!gameAudioAllowed()) return;
-initAudio();
-if (!audioContext || !masterGain) return;
-const now = audioContext.currentTime;
-const freq = Math.max(20, Number(frequency) || 440);
-const length = Math.max(0.02, Number(duration) || 0.1);
-const level = Math.max(0.0005, Number(volume) || 0.05);
-const filter = audioContext.createBiquadFilter();
-filter.type = 'lowpass';
-filter.frequency.setValueAtTime(Math.min(12000, Math.max(500, freq * 7)), now);
-filter.frequency.exponentialRampToValueAtTime(Math.min(6000, Math.max(220, freq * 2.2)), now + length);
-filter.Q.value = 0.8;
-const envelope = audioContext.createGain();
-envelope.gain.setValueAtTime(0.0001, now);
-envelope.gain.linearRampToValueAtTime(level, now + Math.min(0.012, length * 0.25));
-envelope.gain.exponentialRampToValueAtTime(0.0008, now + length);
-filter.connect(envelope).connect(masterGain);
-const main = audioContext.createOscillator();
-main.type = type;
-main.frequency.setValueAtTime(freq, now);
-// Short tones pitch down slightly at the end, which reads as a strike or a beep.
-if (type === 'sawtooth' || type === 'square') main.frequency.exponentialRampToValueAtTime(Math.max(24, freq * 0.86), now + length);
-main.connect(filter);
-main.start(now);
-main.stop(now + length + 0.02);
-// A quiet octave above adds a metallic shimmer without changing the note.
-const upper = audioContext.createOscillator();
-upper.type = 'sine';
-upper.frequency.setValueAtTime(Math.min(9000, freq * 2), now);
-const upperGain = audioContext.createGain();
-upperGain.gain.setValueAtTime(level * 0.24, now);
-upperGain.gain.exponentialRampToValueAtTime(0.0005, now + length * 0.8);
-upper.connect(upperGain).connect(masterGain);
-upper.start(now);
-upper.stop(now + length + 0.02);
-// Low or long hits get filtered noise: explosions, crashes, heavy impacts.
-if (audioNoiseBuffer && (freq <= 240 || type === 'sawtooth')) {
-  const burstLength = Math.min(length, 0.55);
-  const burst = audioContext.createBufferSource();
-  burst.buffer = audioNoiseBuffer;
-  const burstFilter = audioContext.createBiquadFilter();
-  burstFilter.type = 'bandpass';
-  burstFilter.frequency.setValueAtTime(Math.min(2600, Math.max(180, freq * 5)), now);
-  burstFilter.Q.value = 0.6;
-  const burstGain = audioContext.createGain();
-  burstGain.gain.setValueAtTime(level * (freq <= 200 ? 1.5 : 0.7), now);
-  burstGain.gain.exponentialRampToValueAtTime(0.0005, now + burstLength);
-  burst.connect(burstFilter).connect(burstGain).connect(masterGain);
-  burst.start(now, Math.random() * 0.4, burstLength + 0.02);
-}
-}
-function updateAudio() {
-if (!audioContext || !engineOscillator) return;
-if (!gameAudioAllowed()) {
-  silenceEngine();
-  return;
-}
-if (audioContext.state === 'suspended') audioContext.resume();
-const now = audioContext.currentTime;
-if (flightModeActive) {
-  const spec = selectedPlaneSpec();
-  const jet = !!spec.jet;
-  // Prop RPM follows the throttle, not the airspeed: the note rises as the
-  // engine spools up and only lightly with forward speed. Jets get a wider,
-  // brighter whine and a louder hiss layer.
-  const rpm = 0.2 + flightThrottle * 0.8;
-  const base = (jet ? 58 : 44) + rpm * (jet ? 96 : 52) + Math.abs(planeTas) * 0.1;
-  engineOscillator.frequency.setTargetAtTime(base, now, 0.12);
-  engineSubOscillator?.frequency.setTargetAtTime(base * 0.5, now, 0.14);
-  engineFilter.frequency.setTargetAtTime((jet ? 220 : 140) + rpm * (jet ? 720 : 260) + Math.abs(planeTas) * 1.8, now, 0.14);
-  engineFilter.Q.setTargetAtTime(jet ? 1.6 : 0.8, now, 0.2);
-  engineGain.gain.setTargetAtTime(running ? (jet ? 0.010 : 0.014) + flightThrottle * 0.02 : 0, now, 0.14);
-  if (engineNoiseGain && engineNoiseFilter) {
-    engineNoiseFilter.frequency.setTargetAtTime(jet ? 1900 + rpm * 2600 : 360 + rpm * 420, now, 0.15);
-    engineNoiseFilter.Q.setTargetAtTime(jet ? 0.5 : 0.9, now, 0.2);
-    engineNoiseGain.gain.setTargetAtTime(running ? (jet ? 0.012 + flightThrottle * 0.02 : 0.005 + rpm * 0.006) : 0, now, 0.15);
-  }
-  return;
-}
-engineOscillator.frequency.setTargetAtTime(46 + actualSpeed, now, 0.1);
-engineSubOscillator?.frequency.setTargetAtTime(23 + actualSpeed * 0.5, now, 0.12);
-engineFilter.frequency.setTargetAtTime(140 + actualSpeed * 1.4, now, 0.12);
-engineGain.gain.setTargetAtTime(running ? 0.02 : 0, now, 0.12);
-if (engineNoiseGain && engineNoiseFilter) {
-  engineNoiseFilter.frequency.setTargetAtTime(340 + actualSpeed * 2.2, now, 0.12);
-  engineNoiseGain.gain.setTargetAtTime(running ? 0.006 : 0, now, 0.12);
-}
-}
 // --- dynamic lighting -------------------------------------------------------
 // The sun crosses the sky while the game runs. Its height sets the strength
 // and colour of the light, the sky gradient, the fog, the stars and the moon
@@ -7117,7 +6877,7 @@ function failCityMapLoad(error) {
 
 // --- open ocean world --------------------------------------------------------
 // The old chain of island strips, reclaimed airport slabs and islets is gone.
-// The world is one massive island, Reimagined Isle, built in code: a 3 km
+// The world is one massive island, Open Sky Isle, built in code: a 3 km
 // landmass with a mountain range in the north-west, coastal plains that carry
 // the downtown and every airfield, a sea inlet under the downtown bridge, and
 // forests, beaches and snow above the tree line.
@@ -7263,7 +7023,7 @@ function buildOpenOceanMinimap() {
   }
   cityMinimapMap = canvas;
   cityMinimapTimer = 0;
-  console.info('Prepared Reimagined Isle map:', { width: canvas.width, height: canvas.height });
+  console.info('Prepared Open Sky Isle map:', { width: canvas.width, height: canvas.height });
 }
 
 function createOpenCityWorld() {
@@ -7284,7 +7044,7 @@ function createOpenCityWorld() {
   cityAirport = null;
   cityPlaneHome = null;
   for (const object of [...roads, ...scenery, ...grounds]) object.visible = false;
-  $('loading-message').textContent = 'Raising Reimagined Isle…';
+  $('loading-message').textContent = 'Raising Open Sky Isle…';
   cityRoot = new THREE.Group();
   cityRoot.name = 'open_ocean_world';
   scene.add(cityRoot);
@@ -8168,241 +7928,19 @@ function drawFlightChart() {
   if (!flightChartCanvas || !cityPlaneRig) return;
   const ctx = flightChartCanvas.getContext('2d');
   if (!ctx) return;
-  const size = flightChartCanvas.width;
-  // The chart is a 1024 px canvas drawn into the card. On a phone it is shown
-  // at a third of that width, so type has to be sized for the glass, not the
-  // backing store, or every label lands at 5 px tall.
-  const compact = window.innerWidth <= 680;
-  let minX = cityPlaneRig.position.x - 600, maxX = cityPlaneRig.position.x + 600;
-  let minZ = cityPlaneRig.position.z - 600, maxZ = cityPlaneRig.position.z + 600;
-  for (const site of cityLandingSites) {
-    const reach = Math.max(130, (site.radius || 80) + 80);
-    minX = Math.min(minX, site.x - reach);
-    maxX = Math.max(maxX, site.x + reach);
-    minZ = Math.min(minZ, site.z - reach);
-    maxZ = Math.max(maxZ, site.z + reach);
-  }
-  if (cityMinimapMapBounds) {
-    minX = Math.min(minX, cityMinimapMapBounds.minX - 80);
-    maxX = Math.max(maxX, cityMinimapMapBounds.maxX + 80);
-    minZ = Math.min(minZ, cityMinimapMapBounds.minZ - 80);
-    maxZ = Math.max(maxZ, cityMinimapMapBounds.maxZ + 80);
-  }
-  const spanX = Math.max(600, maxX - minX);
-  const spanZ = Math.max(600, maxZ - minZ);
-  const pad = 58;
-  const scale = Math.min((size - pad * 2) / spanX, (size - pad * 2) / spanZ);
-  const originX = (size - spanX * scale) / 2;
-  const originY = (size - spanZ * scale) / 2;
-  const sx = (x) => originX + (x - minX) * scale;
-  // +Z is north on this chart, so screen Y runs down from the maximum Z.
-  const sy = (z) => originY + (maxZ - z) * scale;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#07141d';
-  ctx.fillRect(0, 0, size, size);
-  ctx.fillStyle = '#0b2634';
-  ctx.fillRect(pad * 0.4, pad * 0.4, size - pad * 0.8, size - pad * 0.8);
-  // One-kilometre graticule.
-  ctx.strokeStyle = 'rgba(120,190,215,.12)';
-  ctx.lineWidth = 1;
-  const gridStep = scale * 1000 >= 26 ? 1000 : 2000;
-  for (let x = Math.ceil(minX / gridStep) * gridStep; x <= maxX; x += gridStep) {
-    ctx.beginPath(); ctx.moveTo(sx(x), pad * 0.4); ctx.lineTo(sx(x), size - pad * 0.4); ctx.stroke();
-  }
-  for (let z = Math.ceil(minZ / gridStep) * gridStep; z <= maxZ; z += gridStep) {
-    ctx.beginPath(); ctx.moveTo(pad * 0.4, sy(z)); ctx.lineTo(size - pad * 0.4, sy(z)); ctx.stroke();
-  }
-  // Bake the city street plan into the chart so the urban island reads exactly
-  // like it does in the cockpit minimap.
-  if (cityMinimapMap && cityMinimapMapBounds) {
-    const bounds = cityMinimapMapBounds;
-    ctx.save();
-    ctx.globalAlpha = 0.78;
-    ctx.drawImage(cityMinimapMap, sx(bounds.minX), sy(bounds.maxZ), (bounds.maxX - bounds.minX) * scale, (bounds.maxZ - bounds.minZ) * scale);
-    ctx.restore();
-  }
-  // The contract strip gets one label with the range; the same strip's plain
-  // name is skipped below so the two do not stack on top of each other.
-  const destination = pilotDestinationSite();
-  const drawRunway = (site, lineWidth) => {
-    const heading = site.heading;
-    const half = (site.length || 160) / 2;
-    const x1 = sx(site.x - Math.sin(heading) * half), y1 = sy(site.z - Math.cos(heading) * half);
-    const x2 = sx(site.x + Math.sin(heading) * half), y2 = sy(site.z + Math.cos(heading) * half);
-    ctx.strokeStyle = 'rgba(238,244,242,.94)';
-    ctx.lineWidth = Math.max(2, lineWidth);
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
-    return { x1, y1, x2, y2 };
-  };
-  for (const site of cityLandingSites) {
-    const px = sx(site.x), py = sy(site.z);
-    if (site.island) {
-      const radius = Math.max(7, (site.radius || 40) * scale);
-      ctx.beginPath();
-      ctx.arc(px, py, radius * 1.16, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(224,210,166,.66)';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(px, py, radius, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(57,94,64,.96)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(160,210,175,.5)';
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      drawRunway(site, Math.max(2, (site.width || 24) * scale * 0.9));
-    } else {
-      ctx.fillStyle = 'rgba(77,96,110,.9)';
-      const w = (site.width || 34) * scale;
-      const l = (site.length || 280) * scale;
-      ctx.save();
-      ctx.translate(px, py);
-      // Canvas y grows downward while the chart's z grows upward, so the pad
-      // takes the un-negated heading to lie along the runway line below.
-      ctx.rotate(site.heading);
-      ctx.fillRect(-w / 2 - 8, -l / 2, w + 16, l);
-      ctx.restore();
-      drawRunway(site, Math.max(2, (site.width || 34) * scale));
-    }
-    // Runway number at each end, so the chart is a real approach briefing.
-    const numberLow = runwayNumber(site.heading);
-    const numberHigh = runwayNumber(site.heading + Math.PI);
-    const hx = Math.sin(site.heading), hz = Math.cos(site.heading);
-    const half = (site.length || 160) / 2;
-    ctx.font = 'bold ' + (compact ? 22 : 12) + 'px Arial';
-    ctx.fillStyle = 'rgba(240,248,252,.92)';
-    ctx.textAlign = 'center';
-    ctx.fillText(numberLow, sx(site.x - hx * half), sy(site.z - hz * half) + 18);
-    ctx.fillText(numberHigh, sx(site.x + hx * half), sy(site.z + hz * half) - 8);
-    const isDestinationSite = destination &&
-      (destination === site ||
-        destination.name.trim().toLowerCase() === site.name.trim().toLowerCase() ||
-        Math.hypot(destination.x - site.x, destination.z - site.z) < 1);
-    if (isDestinationSite) {
-      // One label for the contract strip: the site name and the live range in
-      // the same magenta as the course line, so it can never stack with a
-      // separate destination caption.
-      const range = Math.round(Math.hypot(site.x - cityPlaneRig.position.x, site.z - cityPlaneRig.position.z));
-      const label = site.name + ' · ' + (range >= 1000 ? (range / 1000).toFixed(1) + ' KM' : range + ' M');
-      ctx.font = 'bold ' + (compact ? 30 : 16) + 'px Arial';
-      const labelWidth = ctx.measureText(label).width;
-      const offset = compact ? 14 : 10;
-      const fitsRight = px + offset + labelWidth <= size - 12;
-      const labelX = fitsRight ? px + offset : Math.max(12, px - offset);
-      const labelY = py - (compact ? 16 : 12);
-      ctx.textAlign = fitsRight ? 'left' : 'right';
-      ctx.lineWidth = compact ? 5 : 3;
-      ctx.strokeStyle = 'rgba(4,16,26,.85)';
-      ctx.strokeText(label, labelX, labelY);
-      ctx.fillStyle = '#ffd0ef';
-      ctx.fillText(label, labelX, labelY);
-      ctx.textAlign = 'left';
-    } else {
-      // Smaller type and the label sits above the island, clear of the runway
-      // numbers; a dark halo keeps it readable when labels are close together.
-      ctx.font = 'bold ' + (compact ? (site.island ? 26 : 22) : (site.island ? 15 : 13)) + 'px Arial';
-      const label = site.name;
-      const labelWidth = ctx.measureText(label).width;
-      const offset = compact ? 14 : 10;
-      const fitsRight = px + offset + labelWidth <= size - 12;
-      const labelX = fitsRight ? px + offset : Math.max(12, px - offset);
-      const labelY = py - (site.island
-        ? Math.max(compact ? 16 : 10, (site.radius || 40) * scale * (compact ? 0.95 : 0.7))
-        : (compact ? 13 : 10));
-      ctx.textAlign = fitsRight ? 'left' : 'right';
-      ctx.lineWidth = compact ? 5 : 3;
-      ctx.strokeStyle = 'rgba(4,16,26,.85)';
-      ctx.strokeText(label, labelX, labelY);
-      ctx.fillStyle = site.island ? '#c9f2d7' : '#bfe9ff';
-      ctx.fillText(label, labelX, labelY);
-      ctx.textAlign = 'left';
-    }
-  }
-  // The flight plan: plane to the active contract strip.
-  if (destination) {
-    const ax = sx(cityPlaneRig.position.x), ay = sy(cityPlaneRig.position.z);
-    const bx = sx(destination.x), by = sy(destination.z);
-    ctx.save();
-    ctx.setLineDash([12, 9]);
-    ctx.strokeStyle = 'rgba(255,106,205,.8)';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
-    ctx.restore();
-    ctx.save();
-    ctx.translate(bx, by);
-    ctx.rotate(Math.PI / 4);
-    ctx.fillStyle = '#ff6acd';
-    ctx.fillRect(-8, -8, 16, 16);
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(-8, -8, 16, 16);
-    ctx.restore();
-  }
-  // Aircraft, heading up the page (0 = north / +Z).
-  const px = sx(cityPlaneRig.position.x), py = sy(cityPlaneRig.position.z);
-  for (const ring of [1000, 2000, 3000]) {
-    const radius = ring * scale;
-    if (radius > size * 0.7) continue;
-    ctx.beginPath();
-    ctx.arc(px, py, radius, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(120,210,235,.14)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-  }
-  ctx.save();
-  ctx.translate(px, py);
-  ctx.rotate(planeHeading);
-  ctx.fillStyle = '#45d9ff';
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, -17); ctx.lineTo(12, 13); ctx.lineTo(0, 7); ctx.lineTo(-12, 13);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
-  // Compass rose, wind and scale.
-  ctx.save();
-  ctx.translate(size - 74, 72);
-  ctx.strokeStyle = 'rgba(180,225,240,.55)';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = '#d9f3ff';
-  ctx.font = 'bold ' + (compact ? 26 : 16) + 'px Arial';
-  ctx.textAlign = 'center';
-  ctx.fillText('N', 0, -34);
-  ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(5, 0); ctx.lineTo(-5, 0); ctx.closePath(); ctx.fill();
-  ctx.restore();
-  const wind = flightWindAt();
-  const windKnots = Math.round(Math.hypot(wind.x, wind.z) * 1.944);
-  const windFrom = Math.round(((wind.from * 180 / Math.PI) + 360) % 360) % 360;
-  ctx.save();
-  ctx.translate(72, size - 64);
-  ctx.rotate(Math.atan2(-wind.z, wind.x));
-  ctx.strokeStyle = '#9fe7ff';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(-20, 0); ctx.lineTo(16, 0); ctx.lineTo(6, -8); ctx.moveTo(16, 0); ctx.lineTo(6, 8); ctx.stroke();
-  ctx.restore();
-  ctx.font = 'bold ' + (compact ? 26 : 15) + 'px Arial';
-  ctx.fillStyle = '#9fe7ff';
-  ctx.textAlign = 'left';
-  ctx.fillText('WIND ' + String(windFrom).padStart(3, '0') + '° / ' + String(windKnots).padStart(2, '0') + ' KT', 100, size - 58);
-  const metresPerPixel = 1 / scale;
-  const raw = 150 * metresPerPixel;
-  const step = raw >= 1000 ? Math.max(1000, Math.round(raw / 1000) * 1000) : Math.max(100, Math.round(raw / 100) * 100);
-  const bar = step * scale;
-  ctx.strokeStyle = 'rgba(220,240,250,.85)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(100, size - 34); ctx.lineTo(100 + bar, size - 34);
-  ctx.moveTo(100, size - 40); ctx.lineTo(100, size - 28);
-  ctx.moveTo(100 + bar, size - 40); ctx.lineTo(100 + bar, size - 28);
-  ctx.stroke();
-  ctx.font = 'bold ' + (compact ? 24 : 14) + 'px Arial';
-  ctx.fillStyle = '#dcecf5';
-  ctx.fillText(step >= 1000 ? (step / 1000).toFixed(0) + ' KM' : step + ' M', 100, size - 46);
-  ctx.font = 'bold ' + (compact ? 22 : 13) + 'px Arial';
-  ctx.fillStyle = 'rgba(180,210,225,.75)';
-  ctx.fillText('FLIGHT SIM REIMAGINED · ENROUTE CHART · ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 40, 54);
+  drawEnrouteChart({
+    ctx,
+    size: flightChartCanvas.width,
+    compact: window.innerWidth <= 680,
+    plane: cityPlaneRig,
+    sites: cityLandingSites,
+    map: cityMinimapMap,
+    mapBounds: cityMinimapMapBounds,
+    destination: pilotDestinationSite(),
+    heading: planeHeading,
+    wind: flightWindAt(),
+    runwayNumber
+  });
 }
 
 function updateCityChaseReasonHud() {
@@ -10426,7 +9964,7 @@ function spawnCitySpecialVehicles() {
   }
 }
 
-// --- Reimagined Isle -----------------------------------------------------------
+// --- Open Sky Isle -----------------------------------------------------------
 // The world is open sea around one massive island. The sea is a real water
 // level for the flight model (ditching, landing checks), every runway slab is
 // a registered ground surface, and the island itself is a registered height
@@ -10434,7 +9972,7 @@ function spawnCitySpecialVehicles() {
 const CITY_SEA_LEVEL = 3.16;
 const CITY_SEA_EDGE = 0.5;        // metres the sea plane overlaps the map edge
 const CITY_ISLAND_DECK = 0.55;    // paved strip above the pad
-const ISLAND_NAME = 'REIMAGINED ISLE';
+const ISLAND_NAME = 'OPEN SKY ISLE';
 // Airfield colour themes: walls, roofs and accents for the strip buildings.
 const ISLAND_THEMES = {
   alpine:   { sand: 0xcfc6b0, grass: 0x4f6f4a, rock: 0x87837b, wall: 0xe6e1d5, roof: 0x5c5148, accent: 0xb5483a, strip: 0x474e55, trees: 'pines' },
@@ -10813,7 +10351,7 @@ cLush = new THREE.Color(0x3a6136), cDry = new THREE.Color(0x9c9c5a), cForest = n
   mesh.userData.graphicsShadowReceiver = true;
   cityRoot.add(mesh);
   buildIslandHeightField(bounds, deviceProfile.mobile ? 10 : 8);
-  console.info('Built Reimagined Isle terrain:', { vertices: nx * nz, triangles: indices.length / 3, step });
+  console.info('Built Open Sky Isle terrain:', { vertices: nx * nz, triangles: indices.length / 3, step });
 }
 // Small geometry helpers shared by the island scenery: a flat vertex colour
 // baked into a non-indexed copy, and a matrix placement into a parts list.
@@ -10939,7 +10477,7 @@ function buildIslandForest() {
   addInstanced(coniferGeometry, treeMaterial, conifers, 'island_conifers');
   addInstanced(broadleafGeometry, treeMaterial, broadleaves, 'island_broadleaves');
   addInstanced(rockGeometry, rockMaterial, boulders, 'island_boulders');
-  console.info('Reimagined Isle forest:', { conifers: conifers.length, broadleaves: broadleaves.length, boulders: boulders.length });
+  console.info('Open Sky Isle forest:', { conifers: conifers.length, broadleaves: broadleaves.length, boulders: boulders.length });
 }
 // A red-and-white radio mast on the summit gives the peak a landmark that can
 // be seen from every airfield, and its lamp joins the nightly beacon blink.
@@ -12032,7 +11570,7 @@ function buildCityIslands() {
   // contract here so the departure board is populated before Play is pressed.
   ensurePilotContract();
   refreshPilotMenu();
-  console.info('Built Reimagined Isle:', { airstrips: cityLandingSites.map((site) => site.name) });
+  console.info('Built Open Sky Isle:', { airstrips: cityLandingSites.map((site) => site.name) });
 }
 
 // --- international airports --------------------------------------------------
